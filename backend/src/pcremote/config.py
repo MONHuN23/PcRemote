@@ -131,6 +131,14 @@ def save_config(cfg: ServerConfig, path: Path) -> None:
     path.write_text(json.dumps(config_to_dict(cfg), indent=2) + "\n", encoding="utf-8")
 
 
+def resolve_config_path(path: Path | None = None) -> Path:
+    """``path`` itself, else the first existing candidate, else where a new file goes."""
+    if path is not None:
+        return path
+    existing = [p for p in candidate_paths() if p.is_file()]
+    return existing[0] if existing else candidate_paths()[-1]
+
+
 def load_config(path: Path | None = None) -> ServerConfig:
     """Load config from ``path`` (or the standard lookup order).
 
@@ -138,12 +146,7 @@ def load_config(path: Path | None = None) -> ServerConfig:
     (in %APPDATA%\\PcRemote when available, else ./config.json). A file with an
     empty PIN gets one generated and saved.
     """
-    if path is None:
-        existing = [p for p in candidate_paths() if p.is_file()]
-        if existing:
-            path = existing[0]
-        else:
-            path = candidate_paths()[-1]
+    path = resolve_config_path(path)
     if path.is_file():
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -163,6 +166,26 @@ def load_config(path: Path | None = None) -> ServerConfig:
     return cfg
 
 
+def update_config_file(path: Path, changes: dict[str, Any]) -> None:
+    """Change only ``changes`` in the file (GUI settings), keeping every other key as stored.
+
+    Unlike :func:`save_config` this never writes CLI overrides (``--port``,
+    ``--no-pin``...) into the file. The result is validated before it is written.
+    """
+    data: dict[str, Any] = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ConfigError(f"{path}: invalid JSON: {exc}") from exc
+        if isinstance(loaded, dict):
+            data = loaded
+    data.update(changes)
+    config_from_dict(data)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="pcremote", description="PcRemote Windows backend")
     p.add_argument("--host", default=None, help="bind address (default 0.0.0.0)")
@@ -174,6 +197,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                    help="don't tell the phone when a PC text field is focused (no auto keyboard)")
     p.add_argument("--tray", action="store_true", help="show a system tray icon (needs pystray + Pillow)")
     p.add_argument("--verbose", action="store_true", help="enable DEBUG logging")
+    gui = p.add_mutually_exclusive_group()
+    gui.add_argument("--gui", dest="gui", action="store_true", default=None,
+                     help="show the desktop window + tray icon (default for PcRemote.exe)")
+    gui.add_argument("--no-gui", dest="gui", action="store_false",
+                     help="console only, no window (default for python -m pcremote)")
+    p.add_argument("--minimized", action="store_true",
+                   help="with the window: start hidden in the tray (used by 'Start with Windows')")
     p.add_argument("--config", type=Path, default=None, help="explicit path to config.json")
     return p
 

@@ -1,0 +1,222 @@
+"""Display-free logic behind the desktop window: background server thread, status, IPs.
+
+Nothing here imports tkinter, so it is unit-tested on any OS without a display.
+"""
+from __future__ import annotations
+
+import asyncio
+import errno
+import ipaddress
+import logging
+import socket
+import threading
+from collections.abc import Callable, Coroutine
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .autostart import Autostart
+from .config import ServerConfig, generate_pin, update_config_file
+from .input_backend import InputBackend
+from .server import PcRemoteServer
+
+log = logging.getLogger("pcremote.desktop")
+
+STOP_TIMEOUT_S = 5.0
+
+# pcremote.__main__.run: (cfg, backend, *, stop, on_ready) -> serve until ``stop`` is set
+Runner = Callable[..., Coroutine[Any, Any, None]]
+
+
+@dataclass(frozen=True)
+class ServerStatus:
+    state: str               # "starting" | "running" | "error" | "stopped"
+    port: int | None = None
+    client: str | None = None  # address of the connected phone
+    error: str | None = None
+
+    @property
+    def headline(self) -> str:
+        if self.state == "running":
+            return "Phone connected" if self.client else "Ready - waiting for your phone"
+        if self.state == "error":
+            return self.error or "Server error"
+        return {"starting": "Starting...", "stopped": "Stopped"}.get(self.state, self.state)
+
+    @property
+    def tone(self) -> str:
+        """Colour key for the status dot: ok | idle | busy | bad."""
+        if self.state == "running":
+            return "ok" if self.client else "idle"
+        return "bad" if self.state == "error" else "busy"  # stopped = mid-restart
+
+
+def describe_os_error(exc: OSError, cfg: ServerConfig) -> str:
+    if exc.errno in (errno.EADDRINUSE, 10048) or getattr(exc, "winerror", None) == 10048:
+        return (f"Port {cfg.ws_port} or {cfg.discovery_port} is already in use. "
+                "Is PcRemote already running (e.g. in a console window)?")
+    return f"Could not start the server: {exc}"
+
+
+class ServerThread:
+    """Runs ``runner`` (:func:`pcremote.__main__.run`) on its own asyncio loop in a daemon thread."""
+
+    def __init__(self, cfg: ServerConfig, backend: InputBackend, runner: Runner,
+                 on_change: Callable[[], None] | None = None) -> None:
+        self.cfg = cfg
+        self.backend = backend
+        self.runner = runner
+        self.on_change = on_change
+        self.server: PcRemoteServer | None = None
+        self._state = "stopped"
+        self._error: str | None = None
+        self._thread: threading.Thread | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._stop: asyncio.Event | None = None
+        self._stop_requested = threading.Event()
+        self._lock = threading.Lock()
+
+    # -- lifecycle -------------------------------------------------------------
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop_requested.clear()
+            self._set_state("starting", None)
+            self._thread = threading.Thread(target=self._main, name="pcremote-server", daemon=True)
+            self._thread.start()
+
+    def stop(self, timeout: float = STOP_TIMEOUT_S) -> None:
+        with self._lock:
+            thread = self._thread
+            self._stop_requested.set()
+            loop, stop = self._loop, self._stop
+            if loop is not None and stop is not None:
+                try:
+                    loop.call_soon_threadsafe(stop.set)
+                except RuntimeError:  # loop already closed
+                    pass
+        if thread is not None:
+            thread.join(timeout)
+
+    def restart(self) -> None:
+        """Apply settings that the server only reads at start (blocks up to ~5 s)."""
+        self.stop()
+        self.start()
+
+    def _main(self) -> None:
+        try:
+            asyncio.run(self._serve())
+        except OSError as exc:
+            log.error("server failed: %s", exc)
+            self._set_state("error", describe_os_error(exc, self.cfg))
+        except Exception as exc:  # noqa: BLE001 - shown in the window, never a silent crash
+            log.exception("server crashed")
+            self._set_state("error", f"Server error: {exc}")
+        else:
+            self._set_state("stopped", None)
+        finally:
+            self.server = None
+            self._loop = None
+            self._stop = None
+
+    async def _serve(self) -> None:
+        self._stop = asyncio.Event()
+        self._loop = asyncio.get_running_loop()
+        if self._stop_requested.is_set():
+            return
+
+        def ready(server: PcRemoteServer) -> None:
+            self.server = server
+            self._set_state("running", None)
+
+        await self.runner(self.cfg, self.backend, stop=self._stop, on_ready=ready)
+
+    # -- status ------------------------------------------------------------------
+
+    def _set_state(self, state: str, error: str | None) -> None:
+        self._state, self._error = state, error
+        if self.on_change is not None:
+            try:
+                self.on_change()
+            except Exception:
+                log.exception("status callback failed")
+
+    def status(self) -> ServerStatus:
+        server = self.server
+        port = client = None
+        if server is not None and self._state == "running":
+            try:
+                port = server.port
+            except RuntimeError:
+                port = None
+            conn = server.active
+            if conn is not None:
+                addr = conn.remote_address
+                client = str(addr[0]) if addr else "phone"
+        return ServerStatus(self._state, port, client, self._error)
+
+
+def local_ipv4_addresses(hostname: str | None = None) -> list[str]:
+    """LAN IPv4 addresses the phone can use, the default-route one first."""
+    found: list[str] = []
+    try:  # no packet is sent: connect() on UDP only picks the outgoing interface
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))
+            found.append(s.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        infos = socket.getaddrinfo(hostname or socket.gethostname(), None, socket.AF_INET)
+        found += [str(info[4][0]) for info in infos]
+    except OSError:
+        pass
+    result: list[str] = []
+    for ip in found:
+        try:
+            addr = ipaddress.IPv4Address(ip)
+        except ValueError:
+            continue
+        if addr.is_loopback or addr.is_link_local or addr.is_unspecified or ip in result:
+            continue
+        result.append(ip)
+    return result
+
+
+class SettingsActions:
+    """What the window's PIN button and switches do (saved to config.json, applied live)."""
+
+    def __init__(self, cfg: ServerConfig, config_path: Path, server: ServerThread,
+                 autostart: Autostart | None = None) -> None:
+        self.cfg = cfg
+        self.config_path = config_path
+        self.server = server
+        self.autostart = autostart  # None: not on Windows
+
+    def regenerate_pin(self) -> str:
+        """New PIN, used by the very next phone login (the server reads it live)."""
+        pin = generate_pin()
+        update_config_file(self.config_path, {"pin": pin})
+        self.cfg.pin = pin
+        log.info("new PIN generated")
+        return pin
+
+    def set_pin_required(self, enabled: bool) -> None:
+        update_config_file(self.config_path, {"auth_enabled": enabled})
+        self.cfg.auth_enabled = enabled
+        self._restart_server()  # discovery advertises auth_required at start
+
+    def set_focus_detection(self, enabled: bool) -> None:
+        update_config_file(self.config_path, {"focus_detection_enabled": enabled})
+        self.cfg.focus_detection_enabled = enabled
+        self._restart_server()  # the focus watcher is created at start
+
+    def set_autostart(self, enabled: bool) -> None:
+        if self.autostart is None:
+            raise OSError("Start with Windows is only available on Windows")
+        self.autostart.set_enabled(enabled)
+
+    def _restart_server(self) -> None:
+        # Off the GUI thread: stopping waits for the server loop to finish.
+        threading.Thread(target=self.server.restart, name="pcremote-restart", daemon=True).start()
