@@ -12,6 +12,9 @@ Reuses Android's native IME (Gboard / Samsung Keyboard) — **no custom soft key
 1. **Smart Input Bar (Default):** Focused `OutlinedTextField` (`ImeAction.Send`) supporting Gboard swipe typing, autocorrect, emojis, and voice dictation. Tapping Send dispatches one atomic `text` message (+ optional `key: "enter"`).
 2. **Live Keystroke Toggle:** Auto-correct-disabled sentinel buffer that immediately emits single-character `text` and `key: "backspace"` as typed.
 
+### Automatic Opening (`focus` hint)
+When the backend reports `{"type":"focus","text_input":true}` (a PC text field got focus after a click/key), `RemoteViewModel` opens the sheet and bumps `UiState.keyboardFocusRequest`, which makes `KeyboardSheet` re-focus its field and show the IME again. `text_input: false` closes the sheet only if it was opened this way; a sheet opened with the keyboard button is never closed by the PC. Hints are ignored while the connection or settings sheet is open.
+
 ### Special Keys & TV Browser Shortcut Strip
 One-tap pills above the text bar:
 * Navigation/editing: `Esc`, `Tab`, `Backspace` (hold-repeat), `Enter`, `←`, `↑`, `↓`, `→`.

@@ -1,0 +1,79 @@
+name: Android
+
+# Unit tests + debug APK for the phone app on every push / PR that touches android/.
+# The APK is uploaded as a downloadable artifact ("PcRemote-android"). Pushing a
+# tag like v0.1.1 (or creating a release on GitHub, which creates the tag) also
+# attaches it to that release as PcRemote.apk.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths: ["android/**", ".github/workflows/android.yml"]
+  pull_request:
+    paths: ["android/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Build debug APK
+        run: ./gradlew --no-daemon assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-test-reports
+          path: android/app/build/reports/tests/
+          if-no-files-found: ignore
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk PcRemote.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PcRemote-android
+          path: android/PcRemote.apk
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PcRemote-android
+      - name: Attach APK to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The backend workflow may still be creating the release: wait for it.
+          for i in $(seq 1 60); do
+            if gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+              gh release upload "${{ github.ref_name }}" PcRemote.apk --clobber --repo "${{ github.repository }}"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "No release named ${{ github.ref_name }} appeared within 20 minutes" >&2
+          exit 1

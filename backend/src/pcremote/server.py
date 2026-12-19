@@ -10,7 +10,7 @@ import json
 import logging
 import secrets
 import socket
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from websockets.asyncio.server import Server, ServerConnection, serve
@@ -19,6 +19,7 @@ from websockets.http11 import Request, Response
 
 from .ballistics import PointerBallistics
 from .config import ServerConfig
+from .focus import DEFAULT_CHECK_DELAYS, FocusProbe, FocusWatcher
 from .input_backend import InputBackend
 from .protocol import (
     PROTOCOL_VERSION,
@@ -28,6 +29,7 @@ from .protocol import (
     ClientMessage,
     ConfigMessage,
     ErrorMessage,
+    FocusMessage,
     HelloMessage,
     KeyMessage,
     MediaMessage,
@@ -83,6 +85,8 @@ class PcRemoteServer:
         auth_timeout: float = AUTH_TIMEOUT_S,
         auth_fail_delay: float = AUTH_FAIL_DELAY_S,
         max_auth_attempts: int = MAX_AUTH_ATTEMPTS,
+        focus_probe_factory: Callable[[], FocusProbe] | None = None,
+        focus_check_delays: tuple[float, ...] | None = None,
     ) -> None:
         if config.auth_enabled and not config.pin:
             raise ValueError("auth is enabled but no PIN is configured")
@@ -97,6 +101,11 @@ class PcRemoteServer:
         self.active: ServerConnection | None = None
         self._server: Server | None = None
         self._bg: set[asyncio.Task[None]] = set()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self.focus: FocusWatcher | None = None
+        if focus_probe_factory is not None and config.focus_detection_enabled:
+            self.focus = FocusWatcher(focus_probe_factory, self._focus_changed,
+                                      delays=focus_check_delays or DEFAULT_CHECK_DELAYS)
 
     @property
     def auth_required(self) -> bool:
@@ -112,6 +121,7 @@ class PcRemoteServer:
     # -- lifecycle -------------------------------------------------------------
 
     async def start(self) -> None:
+        self._loop = asyncio.get_running_loop()
         self._server = await serve(
             self.handle_connection, self.config.host, self.config.ws_port,
             process_request=self.process_request,
@@ -121,8 +131,12 @@ class PcRemoteServer:
         log.info("WebSocket server listening on ws://%s:%d%s (auth %s)",
                  self.config.host, self.port, WS_PATH,
                  "PIN" if self.auth_required else "disabled")
+        if self.focus is not None:
+            self.focus.start()
 
     async def stop(self) -> None:
+        if self.focus is not None:
+            await asyncio.to_thread(self.focus.stop)
         if self._server is not None:
             self._server.close()
             await self._server.wait_closed()
@@ -217,6 +231,8 @@ class PcRemoteServer:
             self._bg.add(task)
             task.add_done_callback(self._bg.discard)
         self.sensitivity = 1.0
+        if self.focus is not None:
+            self.focus.reset()
         session_id = secrets.token_hex(4)
         log.info("authenticated %s (%s) session=%s", conn.remote_address,
                  client_name or "unnamed", session_id)
@@ -254,12 +270,16 @@ class PcRemoteServer:
             inp.scroll(msg.dx, msg.dy)
         elif isinstance(msg, ClickMessage):
             inp.mouse_click(msg.button, msg.count)
+            self._focus_trigger(click=True)
         elif isinstance(msg, MouseButtonMessage):
             inp.mouse_button(msg.button, msg.action)
+            if msg.action == "up":
+                self._focus_trigger(click=True)
         elif isinstance(msg, TextMessage):
             inp.send_text(msg.text)
         elif isinstance(msg, KeyMessage):
             inp.send_key(msg.key, list(msg.modifiers))
+            self._focus_trigger(click=False)
         elif isinstance(msg, MediaMessage):
             inp.media_action(msg.action)
         elif isinstance(msg, ConfigMessage):
@@ -279,6 +299,38 @@ class PcRemoteServer:
             log.exception("release_all failed")
         self.ballistics.reset()
         self.sensitivity = 1.0
+        if self.focus is not None:
+            self.focus.reset()
+
+    # -- text-field focus -> phone keyboard -------------------------------------
+
+    def _focus_trigger(self, *, click: bool) -> None:
+        if self.focus is not None:
+            self.focus.trigger(click=click)
+
+    def _focus_changed(self, text_input: bool) -> None:
+        """FocusWatcher callback (watcher thread): hop onto the event loop."""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(self._send_focus, text_input)
+        except RuntimeError:  # loop shutting down
+            pass
+
+    def _send_focus(self, text_input: bool) -> None:
+        conn = self.active
+        if conn is None:
+            return
+        task = asyncio.create_task(self._send_quietly(conn, FocusMessage(text_input)))
+        self._bg.add(task)
+        task.add_done_callback(self._bg.discard)
+
+    async def _send_quietly(self, conn: ServerConnection, msg: ServerMessage) -> None:
+        try:
+            await self._send(conn, msg)
+        except ConnectionClosed:
+            pass
 
     @staticmethod
     async def _send(conn: ServerConnection, msg: ServerMessage) -> None:

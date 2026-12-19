@@ -28,7 +28,7 @@ git push origin v0.1.0
 
 Alternatively, without git: on GitHub open **Releases → Draft a new release → Choose a tag → type
 `v0.1.0` → Create new tag on publish → Publish release**. The tag triggers the workflow, which sees the
-existing release and attaches `PcRemote.exe` to it a few minutes later. Bump the tag (`v0.1.1`, …) for each new build.
+existing release and attaches `PcRemote.exe` to it a few minutes later; `.github/workflows/android.yml` attaches the debug-signed phone app as `PcRemote.apk` to the same release (and uploads it as a `PcRemote-android` artifact on every PR that touches `android/`). Bump the tag (`v0.1.1`, …) for each new build.
 
 ## 3. The Exe at Runtime
 

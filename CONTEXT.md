@@ -317,6 +317,18 @@ All messages are UTF-8 JSON objects containing a top-level `"type"` string (`sna
    * `4001`: Authentication failed or timed out (Android client must **not** auto-retry blindly; prompt user to check PIN).
    * `4002`: Session replaced by a newer authenticated connection (Android client stops auto-reconnecting and shows `"Connected elsewhere / Disconnected"`).
 
+4. **Text-Field Focus Hint (`focus`)** *(added after v0.1.0; optional, backward compatible)*
+   * Sent to the authenticated session when keyboard focus on the PC moves into (`text_input: true`) or out of (`false`) an editable text control (search box, address bar, `<input>`/`<textarea>`, Notepad, ...).
+   * Detected on Windows with UI Automation (plus a system-caret fallback), sampled only shortly after the client sends `click`, `mouse_button` `up`, or `key`. `true` is re-sent after every `click` that lands in a text field (so the phone can reopen a keyboard the user closed); `false` only when it changes.
+   * Advisory only: the client may ignore it (clients that don't know the type drop the frame). Disabled with `"focus_detection_enabled": false` in `config.json` or `--no-focus-detect`.
+   * Android: `true` opens the keyboard sheet + IME (unless another sheet is open); `false` closes it only if it was opened by a `focus` hint.
+   ```json
+   {
+     "type": "focus",
+     "text_input": true
+   }
+   ```
+
 ### 6.6 Mock Backend & Independent Testing Strategy
 * **Backend `--dry-run` Mode:** `python -m pcremote --dry-run` runs the full UDP discovery + WebSocket server using `LoggingMockInputController` instead of `Win32InputController`, allowing automated integration tests and Android emulator testing on the developer's PC without hijacking the physical cursor.
 * **Android `LoopbackMockTransport`:** Implements the `RemoteTransport` Kotlin interface entirely in-memory so Compose UI tests and offline UI development can exercise discovery, PIN pairing, gesture dispatch, and reconnection flows before connecting to a live Windows host.
@@ -407,5 +419,6 @@ PcRemote/
 * **Phase 2 (Windows Backend — Claude):** **COMPLETED** — M2.1–M2.7 implemented and verified (`287 passed, 1 skipped` in `backend/` `pytest`; M2.8 optional/skipped). Config key for PIN toggle is `auth_enabled` (hello/announce wire field remains `auth_required`).
 * **M2.4 notes (no wire change):** `text` line breaks (`\n`, `\r`, `\r\n`) and `\t` are injected as real Enter/Tab key taps (most apps ignore a Unicode `U+000A`); all other characters use `KEYEVENTF_UNICODE` UTF-16 code units. Modifiers map to generic `VK_CONTROL`/`VK_SHIFT`/`VK_MENU` + `VK_LWIN`; `plus`/`minus` map to `VK_OEM_PLUS`/`VK_OEM_MINUS`.
 * **M2.6 notes (no wire change):** Before auth, any non-`auth` message gets `error` `UNAUTHORIZED` (malformed frames get their parse error) and the 10 s auth deadline keeps running; the 10 s deadline is total, not per attempt. Wrong PIN: `error` `AUTH_FAILED`, 500 ms delay, close `4001` (reason `AUTH_FAILED`) on the 3rd failure; timeout sends `error` `AUTH_FAILED` then closes `4001` (reason `AUTH_TIMEOUT`). `GET /health` with an `Origin` header also gets `403`; unknown paths get `404`. An `auth` frame on an already-authenticated session is ignored. Session `sensitivity` resets to `1.0` on every new session. permessage-deflate is disabled (tiny frames, lower latency); max frame size 64 KiB.
+* **Auto keyboard (post-v0.1.0, additive wire change):** New server -> client `focus` message (§6.5 item 4) so the phone keyboard opens when a PC text field is clicked. Backend: `focus.py` (`FocusWatcher`, sampling thread) + `win32_focus.py` (raw-`ctypes` UI Automation `GetFocusedElement`, no new dependency); config key `focus_detection_enabled` (default `true`), CLI `--no-focus-detect`. Android: `FocusMessage`, `RemoteViewModel` auto-open/close of `KeyboardSheet`. Old clients ignore the unknown type (kotlinx decoding error is caught and the frame dropped).
 * **Phase 3 (Android Client — Gemini):** **COMPLETED** — M3.1–M3.6 implemented under `android/`, verified via `./gradlew testDebugUnitTest` (45 passed, 0 failed), `./gradlew assembleDebug` (`app-debug.apk`), live backend integration check (`LiveBackendIntegrationTest` against `python -m pcremote --dry-run` with PIN auth over UDP `9877` and WebSocket `ws://127.0.0.1:9876/ws`), and installed on physical Android test device via `adb`.
 * **Phase 4 (Integration & TV Validation):** **READY TO START** (installed debug APK ready for real-hardware TV testing).

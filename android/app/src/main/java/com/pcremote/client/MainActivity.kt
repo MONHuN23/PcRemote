@@ -86,6 +86,7 @@ class MainActivity : ComponentActivity() {
                             onSendMessage = viewModel::sendTransportMessage,
                             onClose = { viewModel.setKeyboardSheetOpen(false) },
                             modifier = Modifier.align(Alignment.BottomCenter),
+                            focusRequest = uiState.keyboardFocusRequest,
                         )
                     }
 

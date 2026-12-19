@@ -47,6 +47,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -157,6 +158,7 @@ fun KeyboardSheet(
     onSendMessage: (ClientMessage) -> Boolean,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    focusRequest: Int = 0,
 ) {
     val haptic = LocalHapticFeedback.current
     val currentHapticsEnabled by rememberUpdatedState(hapticsEnabled)
@@ -175,8 +177,12 @@ fun KeyboardSheet(
     }
 
     val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(isLiveMode) {
+    val keyboardController = LocalSoftwareKeyboardController.current
+    // focusRequest changes when the PC focuses a text field again: bring the soft
+    // keyboard back even if the user had swiped it away while the sheet stayed open.
+    LaunchedEffect(isLiveMode, focusRequest) {
         runCatching { focusRequester.requestFocus() }
+        keyboardController?.show()
     }
 
     fun emitWithHaptic(message: ClientMessage) {

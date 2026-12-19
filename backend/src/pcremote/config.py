@@ -38,6 +38,7 @@ class ServerConfig:
     mouse_mode: str = "absolute_delta"
     ballistics: BallisticsConfig = field(default_factory=BallisticsConfig)
     precision_assist_enabled: bool = False
+    focus_detection_enabled: bool = True
     # CLI-only (never persisted)
     dry_run: bool = False
     verbose: bool = False
@@ -111,6 +112,10 @@ def config_from_dict(data: dict[str, Any]) -> ServerConfig:
         if not isinstance(data["precision_assist_enabled"], bool):
             raise ConfigError("precision_assist_enabled must be a boolean")
         cfg.precision_assist_enabled = data["precision_assist_enabled"]
+    if "focus_detection_enabled" in data:
+        if not isinstance(data["focus_detection_enabled"], bool):
+            raise ConfigError("focus_detection_enabled must be a boolean")
+        cfg.focus_detection_enabled = data["focus_detection_enabled"]
     return cfg
 
 
@@ -165,6 +170,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--discovery-port", type=int, default=None, help="UDP discovery port (default 9877)")
     p.add_argument("--no-pin", action="store_true", help="disable PIN authentication")
     p.add_argument("--dry-run", action="store_true", help="log input instead of moving the real cursor")
+    p.add_argument("--no-focus-detect", action="store_true",
+                   help="don't tell the phone when a PC text field is focused (no auto keyboard)")
     p.add_argument("--tray", action="store_true", help="show a system tray icon (needs pystray + Pillow)")
     p.add_argument("--verbose", action="store_true", help="enable DEBUG logging")
     p.add_argument("--config", type=Path, default=None, help="explicit path to config.json")
@@ -180,6 +187,8 @@ def apply_cli_overrides(cfg: ServerConfig, args: argparse.Namespace) -> ServerCo
         cfg.discovery_port = _check_port("--discovery-port", args.discovery_port)
     if args.no_pin:
         cfg.auth_enabled = False
+    if getattr(args, "no_focus_detect", False):
+        cfg.focus_detection_enabled = False
     cfg.dry_run = bool(args.dry_run)
     cfg.verbose = bool(args.verbose)
     cfg.tray = bool(getattr(args, "tray", False))

@@ -133,7 +133,14 @@ class ErrorMessage:
     message: str
 
 
-ServerMessage = Union[HelloMessage, AuthOkMessage, PongMessage, ErrorMessage]
+@dataclass(frozen=True)
+class FocusMessage:
+    """Keyboard focus on the PC moved into (``True``) or out of a text field."""
+
+    text_input: bool
+
+
+ServerMessage = Union[HelloMessage, AuthOkMessage, PongMessage, ErrorMessage, FocusMessage]
 
 
 # ---- field validators ----------------------------------------------------
@@ -306,6 +313,8 @@ def serialize_server_message(msg: ServerMessage) -> str:
         return _dumps({"type": "pong", "ts": msg.ts})
     if isinstance(msg, ErrorMessage):
         return _dumps({"type": "error", "code": msg.code, "message": msg.message})
+    if isinstance(msg, FocusMessage):
+        return _dumps({"type": "focus", "text_input": msg.text_input})
     raise TypeError(f"Not a server message: {type(msg).__name__}")
 
 
@@ -352,6 +361,8 @@ def parse_server_message(raw: str) -> ServerMessage:
             return PongMessage(ts=d["ts"])
         if t == "error":
             return ErrorMessage(code=d["code"], message=d["message"])
+        if t == "focus":
+            return FocusMessage(text_input=d["text_input"])
     except KeyError as exc:
         raise _invalid(f"Missing field: {exc}") from exc
     raise ProtocolError("UNKNOWN_TYPE", f"Unknown server message type: {t!r}")

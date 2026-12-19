@@ -9,7 +9,7 @@
 
 `kotlinx.serialization` data classes using `snake_case` (`@SerialName` where needed) matching `CONTEXT.md` §6 byte-for-byte:
 * **Client → Server:** `AuthMessage`, `MoveMessage`, `ClickMessage`, `MouseButtonMessage`, `ScrollMessage`, `TextMessage`, `KeyMessage`, `MediaMessage`, `ConfigMessage`, `PingMessage`.
-* **Server → Client:** `HelloMessage`, `AuthOkMessage`, `PongMessage`, `ErrorMessage`.
+* **Server → Client:** `HelloMessage`, `AuthOkMessage`, `PongMessage`, `ErrorMessage`, `FocusMessage` (optional hint, `CONTEXT.md` §6.5 item 4).
 * **Discovery:** `DiscoverProbe`, `AnnounceReply`.
 
 ---

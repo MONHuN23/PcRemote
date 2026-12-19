@@ -12,6 +12,7 @@ import com.pcremote.client.data.transport.RemoteTransport
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.ConfigMessage
 import com.pcremote.client.protocol.ErrorMessage
+import com.pcremote.client.protocol.FocusMessage
 import com.pcremote.client.protocol.ProtocolConstants
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -34,6 +35,8 @@ data class UiState(
     val isConnectionSheetOpen: Boolean = false,
     val isSettingsSheetOpen: Boolean = false,
     val isKeyboardSheetOpen: Boolean = false,
+    /** Bumped each time the PC reports a focused text field: re-shows the soft keyboard. */
+    val keyboardFocusRequest: Int = 0,
     val errorMessage: String? = null,
 )
 
@@ -61,6 +64,9 @@ class RemoteViewModel(
     private var wasPausedByLifecycle = false
     private var previousConnectionState: ConnectionState = ConnectionState.Disconnected
     private var discoverJob: Job? = null
+
+    /** True while the keyboard sheet is open only because the PC focused a text field. */
+    private var keyboardAutoOpened = false
 
     init {
         observeSettings()
@@ -149,7 +155,33 @@ class RemoteViewModel(
                 if (msg is ErrorMessage && msg.code != "AUTH_FAILED") {
                     _uiState.update { it.copy(errorMessage = msg.message) }
                 }
+                if (msg is FocusMessage) {
+                    onRemoteTextFocus(msg.textInput)
+                }
             }
+        }
+    }
+
+    /**
+     * The PC says a text field gained (true) or lost (false) focus. Opens the keyboard
+     * sheet automatically and closes it again only if it was opened that way, so a
+     * sheet the user opened by hand is never yanked away.
+     */
+    private fun onRemoteTextFocus(textInput: Boolean) {
+        val state = _uiState.value
+        if (textInput) {
+            if (state.connectionState !is ConnectionState.Connected ||
+                state.isConnectionSheetOpen || state.isSettingsSheetOpen
+            ) {
+                return
+            }
+            if (!state.isKeyboardSheetOpen) keyboardAutoOpened = true
+            _uiState.update {
+                it.copy(isKeyboardSheetOpen = true, keyboardFocusRequest = it.keyboardFocusRequest + 1)
+            }
+        } else if (keyboardAutoOpened) {
+            keyboardAutoOpened = false
+            _uiState.update { it.copy(isKeyboardSheetOpen = false) }
         }
     }
 
@@ -270,10 +302,12 @@ class RemoteViewModel(
     }
 
     fun toggleKeyboardSheet() {
+        keyboardAutoOpened = false
         _uiState.update { it.copy(isKeyboardSheetOpen = !it.isKeyboardSheetOpen) }
     }
 
     fun setKeyboardSheetOpen(open: Boolean) {
+        keyboardAutoOpened = false
         _uiState.update { it.copy(isKeyboardSheetOpen = open) }
     }
 
