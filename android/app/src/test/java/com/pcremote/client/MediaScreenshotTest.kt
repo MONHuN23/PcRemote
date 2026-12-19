@@ -1,14 +1,13 @@
 package com.pcremote.client
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.protocol.MediaSessionInfo
 import com.pcremote.client.ui.MediaUiState
@@ -32,7 +31,7 @@ import java.io.File
 class MediaScreenshotTest {
 
     @get:Rule
-    val composeRule = createComposeRule()
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
     fun mediaCardOnMainScreen() {
@@ -77,7 +76,10 @@ class MediaScreenshotTest {
             }
         }
         try {
-            val bitmap = composeRule.onRoot().captureToImage().asAndroidBitmap()
+            composeRule.waitForIdle()
+            val view = composeRule.activity.window.decorView
+            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            view.draw(Canvas(bitmap))
             val out = File("build/reports/tests/screenshots/media-card.png")
             out.parentFile?.mkdirs()
             out.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
