@@ -1,0 +1,592 @@
+package com.pcremote.client.ui.touchpad
+
+import com.pcremote.client.protocol.ClickMessage
+import com.pcremote.client.protocol.ClientMessage
+import com.pcremote.client.protocol.MouseAction
+import com.pcremote.client.protocol.MouseButton
+import com.pcremote.client.protocol.MouseButtonMessage
+import com.pcremote.client.protocol.MoveMessage
+import com.pcremote.client.protocol.ScrollMessage
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+
+data class TouchPointer(
+    val id: Long,
+    val xPx: Float,
+    val yPx: Float,
+    val pressed: Boolean,
+)
+
+data class TouchSample(
+    val uptimeMs: Long,
+    val pointers: List<TouchPointer>,
+)
+
+enum class HapticCue {
+    TAP_LIGHT,
+    TAP_MEDIUM,
+    DRAG_ENGAGE,
+}
+
+sealed interface GestureEvent {
+    data class Message(val message: ClientMessage) : GestureEvent
+    data class Haptic(val cue: HapticCue) : GestureEvent
+}
+
+class GestureProcessor(
+    xdpi: Float,
+    ydpi: Float,
+) {
+    private enum class State {
+        IDLE,
+        ONE_FINGER_DOWN,
+        ONE_FINGER_MOVE,
+        DRAGGING,
+        TWO_FINGER_DOWN,
+        TWO_FINGER_SCROLL,
+        TWO_FINGER_WAIT_ALL_UP,
+    }
+
+    private val safeXdpi: Float = if (xdpi.isFinite() && xdpi > 0f) xdpi else DEFAULT_DPI
+    private val safeYdpi: Float = if (ydpi.isFinite() && ydpi > 0f) ydpi else DEFAULT_DPI
+
+    private var state: State = State.IDLE
+    private var isDragging: Boolean = false
+
+    // Primary / 1-finger tracking
+    private var primaryId: Long = -1L
+    private var primaryDownTimeMs: Long = 0L
+    private var primaryLastTimeMs: Long = 0L
+    private var primaryStartXpx: Float = 0f
+    private var primaryStartYpx: Float = 0f
+    private var primaryPrevXpx: Float = 0f
+    private var primaryPrevYpx: Float = 0f
+    private var primaryMaxTravelMm: Float = 0f
+    private var isDoubleTapCandidate: Boolean = false
+
+    // Last completed 1-finger tap (for double-tap drag detection)
+    private var hasLastTap: Boolean = false
+    private var lastTapUpTimeMs: Long = 0L
+    private var lastTapXpx: Float = 0f
+    private var lastTapYpx: Float = 0f
+
+    // 2-finger tracking
+    private var fingerAId: Long = -1L
+    private var fingerBId: Long = -1L
+    private var fingerAStartXpx: Float = 0f
+    private var fingerAStartYpx: Float = 0f
+    private var fingerAPrevXpx: Float = 0f
+    private var fingerAPrevYpx: Float = 0f
+    private var fingerBStartXpx: Float = 0f
+    private var fingerBStartYpx: Float = 0f
+    private var fingerBPrevXpx: Float = 0f
+    private var fingerBPrevYpx: Float = 0f
+    private var twoFingerStartTimeMs: Long = 0L
+    private var twoFingerMaxTravelMm: Float = 0f
+    private var canEmitTwoFingerTapOnAllUp: Boolean = false
+
+    val isDraggingActive: Boolean
+        get() = isDragging
+
+    fun processFrame(
+        samples: List<TouchSample>,
+        scrollSpeed: Float = 1.0f,
+        naturalScroll: Boolean = true,
+    ): List<GestureEvent> {
+        if (samples.isEmpty()) return emptyList()
+
+        val events = mutableListOf<GestureEvent>()
+        var moveDxMm = 0f
+        var moveDyMm = 0f
+        var moveDtMs = 0
+        var scrollDx = 0f
+        var scrollDy = 0f
+
+        fun flushMove() {
+            if (moveDxMm != 0f || moveDyMm != 0f) {
+                events.add(
+                    GestureEvent.Message(
+                        MoveMessage(
+                            dx = moveDxMm,
+                            dy = moveDyMm,
+                            dt = moveDtMs.coerceAtLeast(1),
+                        ),
+                    ),
+                )
+                moveDxMm = 0f
+                moveDyMm = 0f
+                moveDtMs = 0
+            }
+        }
+
+        fun flushScroll() {
+            if (scrollDx != 0f || scrollDy != 0f) {
+                events.add(
+                    GestureEvent.Message(
+                        ScrollMessage(
+                            dx = scrollDx,
+                            dy = scrollDy,
+                        ),
+                    ),
+                )
+                scrollDx = 0f
+                scrollDy = 0f
+            }
+        }
+
+        for (sample in samples) {
+            val pressedPointers = sample.pointers.filter { it.pressed }
+            val pressedCount = pressedPointers.size
+
+            when (state) {
+                State.IDLE -> {
+                    when {
+                        pressedCount == 1 -> {
+                            startOneFingerDown(pressedPointers[0], sample.uptimeMs)
+                        }
+                        pressedCount >= 2 -> {
+                            startTwoFingerDown(pressedPointers[0], pressedPointers[1], sample.uptimeMs)
+                        }
+                    }
+                }
+
+                State.ONE_FINGER_DOWN -> {
+                    when {
+                        pressedCount >= 2 -> {
+                            val second = pressedPointers.firstOrNull { it.id != primaryId } ?: pressedPointers[1]
+                            val primaryPtr = pressedPointers.firstOrNull { it.id == primaryId } ?: pressedPointers[0]
+                            // Staggered 2-finger touchdown before 1-finger move/drag started.
+                            isDoubleTapCandidate = false
+                            startTwoFingerDown(primaryPtr, second, sample.uptimeMs)
+                        }
+                        pressedCount == 0 -> {
+                            val pointer = sample.pointers.firstOrNull { it.id == primaryId }
+                            if (pointer != null) {
+                                updateOneFingerTravel(pointer)
+                            }
+                            val elapsed = sample.uptimeMs - primaryDownTimeMs
+                            if (elapsed < SINGLE_TAP_MAX_MS && primaryMaxTravelMm < SINGLE_TAP_MAX_MM) {
+                                events.add(GestureEvent.Message(ClickMessage(MouseButton.LEFT, 1)))
+                                events.add(GestureEvent.Haptic(HapticCue.TAP_LIGHT))
+                                hasLastTap = true
+                                lastTapUpTimeMs = sample.uptimeMs
+                                lastTapXpx = pointer?.xPx ?: primaryPrevXpx
+                                lastTapYpx = pointer?.yPx ?: primaryPrevYpx
+                            }
+                            resetActiveTrackingToIdle()
+                        }
+                        else -> {
+                            val pointer = pressedPointers.firstOrNull { it.id == primaryId } ?: pressedPointers[0]
+                            if (pointer.id != primaryId) {
+                                // Unexpected pointer swap while down: restart cleanly.
+                                startOneFingerDown(pointer, sample.uptimeMs)
+                            } else {
+                                val stepDxPx = pointer.xPx - primaryPrevXpx
+                                val stepDyPx = pointer.yPx - primaryPrevYpx
+                                val stepDtMs = (sample.uptimeMs - primaryLastTimeMs).coerceAtLeast(1L).toInt()
+                                updateOneFingerTravel(pointer)
+                                primaryPrevXpx = pointer.xPx
+                                primaryPrevYpx = pointer.yPx
+                                primaryLastTimeMs = sample.uptimeMs
+
+                                if (isDoubleTapCandidate && primaryMaxTravelMm >= DOUBLE_TAP_DRAG_MOVE_MM) {
+                                    state = State.DRAGGING
+                                    isDragging = true
+                                    events.add(
+                                        GestureEvent.Message(
+                                            MouseButtonMessage(MouseButton.LEFT, MouseAction.DOWN),
+                                        ),
+                                    )
+                                    events.add(GestureEvent.Haptic(HapticCue.DRAG_ENGAGE))
+                                    moveDxMm += pxToMmX(stepDxPx)
+                                    moveDyMm += pxToMmY(stepDyPx)
+                                    moveDtMs += stepDtMs
+                                } else if (primaryMaxTravelMm >= SINGLE_TAP_MAX_MM) {
+                                    state = State.ONE_FINGER_MOVE
+                                    isDoubleTapCandidate = false
+                                    moveDxMm += pxToMmX(stepDxPx)
+                                    moveDyMm += pxToMmY(stepDyPx)
+                                    moveDtMs += stepDtMs
+                                } else if ((sample.uptimeMs - primaryDownTimeMs) >= LONG_PRESS_DRAG_MS) {
+                                    state = State.DRAGGING
+                                    isDragging = true
+                                    events.add(
+                                        GestureEvent.Message(
+                                            MouseButtonMessage(MouseButton.LEFT, MouseAction.DOWN),
+                                        ),
+                                    )
+                                    events.add(GestureEvent.Haptic(HapticCue.DRAG_ENGAGE))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                State.ONE_FINGER_MOVE -> {
+                    when {
+                        pressedCount == 0 -> {
+                            val pointer = sample.pointers.firstOrNull { it.id == primaryId }
+                            if (pointer != null) {
+                                val dxPx = pointer.xPx - primaryPrevXpx
+                                val dyPx = pointer.yPx - primaryPrevYpx
+                                val dt = (sample.uptimeMs - primaryLastTimeMs).coerceAtLeast(1L).toInt()
+                                moveDxMm += pxToMmX(dxPx)
+                                moveDyMm += pxToMmY(dyPx)
+                                moveDtMs += dt
+                            }
+                            flushMove()
+                            resetActiveTrackingToIdle()
+                        }
+                        pressedCount >= 2 -> {
+                            // Keep moving with primary or wait? If 2nd finger lands after already moving,
+                            // switch to 2-finger scroll cleanly without emitting a tap.
+                            flushMove()
+                            val pA = pressedPointers.firstOrNull { it.id == primaryId } ?: pressedPointers[0]
+                            val pB = pressedPointers.firstOrNull { it.id != pA.id } ?: pressedPointers[1]
+                            startTwoFingerDown(pA, pB, sample.uptimeMs, allowTap = false)
+                        }
+                        else -> {
+                            val pointer = pressedPointers.firstOrNull { it.id == primaryId }
+                            if (pointer == null) {
+                                flushMove()
+                                resetActiveTrackingToIdle()
+                            } else {
+                                val dxPx = pointer.xPx - primaryPrevXpx
+                                val dyPx = pointer.yPx - primaryPrevYpx
+                                val dt = (sample.uptimeMs - primaryLastTimeMs).coerceAtLeast(1L).toInt()
+                                moveDxMm += pxToMmX(dxPx)
+                                moveDyMm += pxToMmY(dyPx)
+                                moveDtMs += dt
+                                primaryPrevXpx = pointer.xPx
+                                primaryPrevYpx = pointer.yPx
+                                primaryLastTimeMs = sample.uptimeMs
+                            }
+                        }
+                    }
+                }
+
+                State.DRAGGING -> {
+                    // Primary-pointer lock: ignore secondary pointers while dragging so LEFT never sticks.
+                    val primaryPressed = pressedPointers.firstOrNull { it.id == primaryId }
+                    if (primaryPressed == null) {
+                        val liftedPrimary = sample.pointers.firstOrNull { it.id == primaryId }
+                        if (liftedPrimary != null) {
+                            val dxPx = liftedPrimary.xPx - primaryPrevXpx
+                            val dyPx = liftedPrimary.yPx - primaryPrevYpx
+                            val dt = (sample.uptimeMs - primaryLastTimeMs).coerceAtLeast(1L).toInt()
+                            moveDxMm += pxToMmX(dxPx)
+                            moveDyMm += pxToMmY(dyPx)
+                            moveDtMs += dt
+                        }
+                        flushMove()
+                        events.add(
+                            GestureEvent.Message(
+                                MouseButtonMessage(MouseButton.LEFT, MouseAction.UP),
+                            ),
+                        )
+                        isDragging = false
+                        if (pressedCount > 0) {
+                            state = State.TWO_FINGER_WAIT_ALL_UP
+                            canEmitTwoFingerTapOnAllUp = false
+                        } else {
+                            resetActiveTrackingToIdle()
+                        }
+                    } else {
+                        val dxPx = primaryPressed.xPx - primaryPrevXpx
+                        val dyPx = primaryPressed.yPx - primaryPrevYpx
+                        val dt = (sample.uptimeMs - primaryLastTimeMs).coerceAtLeast(1L).toInt()
+                        moveDxMm += pxToMmX(dxPx)
+                        moveDyMm += pxToMmY(dyPx)
+                        moveDtMs += dt
+                        primaryPrevXpx = primaryPressed.xPx
+                        primaryPrevYpx = primaryPressed.yPx
+                        primaryLastTimeMs = sample.uptimeMs
+                    }
+                }
+
+                State.TWO_FINGER_DOWN -> {
+                    when {
+                        pressedCount == 0 -> {
+                            val ptrA = sample.pointers.firstOrNull { it.id == fingerAId }
+                            val ptrB = sample.pointers.firstOrNull { it.id == fingerBId }
+                            if (ptrA != null) updateTwoFingerTravel(ptrA, fingerAStartXpx, fingerAStartYpx)
+                            if (ptrB != null) updateTwoFingerTravel(ptrB, fingerBStartXpx, fingerBStartYpx)
+                            val elapsed = sample.uptimeMs - twoFingerStartTimeMs
+                            if (canEmitTwoFingerTapOnAllUp &&
+                                elapsed < TWO_FINGER_TAP_MAX_MS &&
+                                twoFingerMaxTravelMm < TWO_FINGER_TAP_MAX_MM
+                            ) {
+                                events.add(GestureEvent.Message(ClickMessage(MouseButton.RIGHT, 1)))
+                                events.add(GestureEvent.Haptic(HapticCue.TAP_MEDIUM))
+                            }
+                            resetActiveTrackingToIdle()
+                        }
+                        pressedCount == 1 -> {
+                            // Asymmetric lift: wait for all fingers up before returning to IDLE or evaluating right-tap.
+                            val remaining = pressedPointers[0]
+                            when (remaining.id) {
+                                fingerAId -> updateTwoFingerTravel(remaining, fingerAStartXpx, fingerAStartYpx)
+                                fingerBId -> {
+                                    updateTwoFingerTravel(remaining, fingerBStartXpx, fingerBStartYpx)
+                                    fingerAStartXpx = fingerBStartXpx
+                                    fingerAStartYpx = fingerBStartYpx
+                                }
+                                else -> {
+                                    fingerAStartXpx = remaining.xPx
+                                    fingerAStartYpx = remaining.yPx
+                                }
+                            }
+                            fingerAId = remaining.id
+                            fingerAPrevXpx = remaining.xPx
+                            fingerAPrevYpx = remaining.yPx
+                            state = State.TWO_FINGER_WAIT_ALL_UP
+                        }
+                        else -> {
+                            val ptrA = pressedPointers.firstOrNull { it.id == fingerAId } ?: pressedPointers[0]
+                            val ptrB = pressedPointers.firstOrNull { it.id == fingerBId } ?: pressedPointers[1]
+                            updateTwoFingerTravel(ptrA, fingerAStartXpx, fingerAStartYpx)
+                            updateTwoFingerTravel(ptrB, fingerBStartXpx, fingerBStartYpx)
+
+                            val avgDxMm = (pxToMmX(ptrA.xPx - fingerAPrevXpx) + pxToMmX(ptrB.xPx - fingerBPrevXpx)) * 0.5f
+                            val avgDyMm = (pxToMmY(ptrA.yPx - fingerAPrevYpx) + pxToMmY(ptrB.yPx - fingerBPrevYpx)) * 0.5f
+
+                            fingerAPrevXpx = ptrA.xPx
+                            fingerAPrevYpx = ptrA.yPx
+                            fingerBPrevXpx = ptrB.xPx
+                            fingerBPrevYpx = ptrB.yPx
+
+                            val elapsed = sample.uptimeMs - twoFingerStartTimeMs
+                            if (twoFingerMaxTravelMm >= TWO_FINGER_TAP_MAX_MM ||
+                                (elapsed >= TWO_FINGER_TAP_MAX_MS && twoFingerMaxTravelMm >= 1.5f)
+                            ) {
+                                state = State.TWO_FINGER_SCROLL
+                                canEmitTwoFingerTapOnAllUp = false
+                                val (sdx, sdy) = computeScrollDelta(avgDxMm, avgDyMm, scrollSpeed, naturalScroll)
+                                scrollDx += sdx
+                                scrollDy += sdy
+                            }
+                        }
+                    }
+                }
+
+                State.TWO_FINGER_SCROLL -> {
+                    when {
+                        pressedCount == 0 -> {
+                            flushScroll()
+                            resetActiveTrackingToIdle()
+                        }
+                        pressedCount == 1 -> {
+                            // Asymmetric lift from scroll: ignore remaining finger until all fingers lift.
+                            flushScroll()
+                            state = State.TWO_FINGER_WAIT_ALL_UP
+                            canEmitTwoFingerTapOnAllUp = false
+                        }
+                        else -> {
+                            val ptrA = pressedPointers.firstOrNull { it.id == fingerAId } ?: pressedPointers[0]
+                            val ptrB = pressedPointers.firstOrNull { it.id == fingerBId } ?: pressedPointers[1]
+
+                            val avgDxMm = (pxToMmX(ptrA.xPx - fingerAPrevXpx) + pxToMmX(ptrB.xPx - fingerBPrevXpx)) * 0.5f
+                            val avgDyMm = (pxToMmY(ptrA.yPx - fingerAPrevYpx) + pxToMmY(ptrB.yPx - fingerBPrevYpx)) * 0.5f
+
+                            fingerAPrevXpx = ptrA.xPx
+                            fingerAPrevYpx = ptrA.yPx
+                            fingerBPrevXpx = ptrB.xPx
+                            fingerBPrevYpx = ptrB.yPx
+
+                            val (sdx, sdy) = computeScrollDelta(avgDxMm, avgDyMm, scrollSpeed, naturalScroll)
+                            scrollDx += sdx
+                            scrollDy += sdy
+                        }
+                    }
+                }
+
+                State.TWO_FINGER_WAIT_ALL_UP -> {
+                    if (pressedCount == 0) {
+                        if (canEmitTwoFingerTapOnAllUp) {
+                            val remaining = sample.pointers.firstOrNull { it.id == fingerAId }
+                            if (remaining != null) {
+                                updateTwoFingerTravel(remaining, fingerAStartXpx, fingerAStartYpx)
+                            }
+                            val elapsed = sample.uptimeMs - twoFingerStartTimeMs
+                            if (elapsed < TWO_FINGER_TAP_MAX_MS && twoFingerMaxTravelMm < TWO_FINGER_TAP_MAX_MM) {
+                                events.add(GestureEvent.Message(ClickMessage(MouseButton.RIGHT, 1)))
+                                events.add(GestureEvent.Haptic(HapticCue.TAP_MEDIUM))
+                            }
+                        }
+                        resetActiveTrackingToIdle()
+                    } else if (canEmitTwoFingerTapOnAllUp) {
+                        val remaining = pressedPointers.firstOrNull { it.id == fingerAId }
+                        if (remaining != null) {
+                            updateTwoFingerTravel(remaining, fingerAStartXpx, fingerAStartYpx)
+                        }
+                        val elapsed = sample.uptimeMs - twoFingerStartTimeMs
+                        if (elapsed >= TWO_FINGER_TAP_MAX_MS || twoFingerMaxTravelMm >= TWO_FINGER_TAP_MAX_MM) {
+                            canEmitTwoFingerTapOnAllUp = false
+                        }
+                    }
+                }
+            }
+        }
+
+        flushMove()
+        flushScroll()
+        return events
+    }
+
+    fun onLongPressTick(uptimeMs: Long): List<GestureEvent> {
+        if (state == State.ONE_FINGER_DOWN &&
+            !isDragging &&
+            (uptimeMs - primaryDownTimeMs) >= LONG_PRESS_DRAG_MS &&
+            primaryMaxTravelMm < SINGLE_TAP_MAX_MM
+        ) {
+            state = State.DRAGGING
+            isDragging = true
+            primaryLastTimeMs = uptimeMs
+            return listOf(
+                GestureEvent.Message(MouseButtonMessage(MouseButton.LEFT, MouseAction.DOWN)),
+                GestureEvent.Haptic(HapticCue.DRAG_ENGAGE),
+            )
+        }
+        return emptyList()
+    }
+
+    fun onCancel(): List<GestureEvent> {
+        val events = mutableListOf<GestureEvent>()
+        if (state == State.DRAGGING || isDragging) {
+            events.add(GestureEvent.Message(MouseButtonMessage(MouseButton.LEFT, MouseAction.UP)))
+        }
+        resetAll()
+        return events
+    }
+
+    private fun startOneFingerDown(pointer: TouchPointer, uptimeMs: Long) {
+        state = State.ONE_FINGER_DOWN
+        isDragging = false
+        primaryId = pointer.id
+        primaryDownTimeMs = uptimeMs
+        primaryLastTimeMs = uptimeMs
+        primaryStartXpx = pointer.xPx
+        primaryStartYpx = pointer.yPx
+        primaryPrevXpx = pointer.xPx
+        primaryPrevYpx = pointer.yPx
+        primaryMaxTravelMm = 0f
+
+        isDoubleTapCandidate = if (hasLastTap && (uptimeMs - lastTapUpTimeMs) <= DOUBLE_TAP_WINDOW_MS) {
+            val distMm = hypot(
+                pxToMmX(pointer.xPx - lastTapXpx),
+                pxToMmY(pointer.yPx - lastTapYpx),
+            )
+            distMm < SINGLE_TAP_MAX_MM
+        } else {
+            false
+        }
+        hasLastTap = false
+    }
+
+    private fun startTwoFingerDown(
+        pointerA: TouchPointer,
+        pointerB: TouchPointer,
+        uptimeMs: Long,
+        allowTap: Boolean = true,
+    ) {
+        state = State.TWO_FINGER_DOWN
+        isDragging = false
+        fingerAId = pointerA.id
+        fingerBId = pointerB.id
+        fingerAStartXpx = pointerA.xPx
+        fingerAStartYpx = pointerA.yPx
+        fingerAPrevXpx = pointerA.xPx
+        fingerAPrevYpx = pointerA.yPx
+        fingerBStartXpx = pointerB.xPx
+        fingerBStartYpx = pointerB.yPx
+        fingerBPrevXpx = pointerB.xPx
+        fingerBPrevYpx = pointerB.yPx
+        twoFingerStartTimeMs = uptimeMs
+        twoFingerMaxTravelMm = 0f
+        canEmitTwoFingerTapOnAllUp = allowTap
+        hasLastTap = false
+    }
+
+    private fun updateOneFingerTravel(pointer: TouchPointer) {
+        val travel = hypot(
+            pxToMmX(pointer.xPx - primaryStartXpx),
+            pxToMmY(pointer.yPx - primaryStartYpx),
+        )
+        primaryMaxTravelMm = max(primaryMaxTravelMm, travel)
+    }
+
+    private fun updateTwoFingerTravel(pointer: TouchPointer, startXpx: Float, startYpx: Float) {
+        val travel = hypot(
+            pxToMmX(pointer.xPx - startXpx),
+            pxToMmY(pointer.yPx - startYpx),
+        )
+        twoFingerMaxTravelMm = max(twoFingerMaxTravelMm, travel)
+    }
+
+    private fun computeScrollDelta(
+        avgDxMm: Float,
+        avgDyMm: Float,
+        scrollSpeed: Float,
+        naturalScroll: Boolean,
+    ): Pair<Float, Float> {
+        var effDxMm = avgDxMm
+        var effDyMm = avgDyMm
+
+        val absX = abs(effDxMm)
+        val absY = abs(effDyMm)
+        if (absY > absX * SCROLL_AXIS_LOCK_RATIO || (absY >= SCROLL_AXIS_DEADZONE_FLOOR_MM && absX < SCROLL_MINOR_AXIS_DEADZONE_MM)) {
+            effDxMm = 0f
+        } else if (absX > absY * SCROLL_AXIS_LOCK_RATIO || (absX >= SCROLL_AXIS_DEADZONE_FLOOR_MM && absY < SCROLL_MINOR_AXIS_DEADZONE_MM)) {
+            effDyMm = 0f
+        }
+
+        val safeScrollSpeed = if (scrollSpeed.isFinite()) scrollSpeed else 1.0f
+        val scale = SCROLL_NOTCHES_PER_MM * safeScrollSpeed
+        // Wire sign convention (CONTEXT.md §6.4):
+        // dy > 0 = UP, dy < 0 = DOWN; dx > 0 = RIGHT, dx < 0 = LEFT.
+        val outDy = if (naturalScroll) effDyMm * scale else -effDyMm * scale
+        val outDx = if (naturalScroll) -effDxMm * scale else effDxMm * scale
+        return outDx to outDy
+    }
+
+    private fun pxToMmX(px: Float): Float = px / safeXdpi * MM_PER_INCH
+
+    private fun pxToMmY(px: Float): Float = px / safeYdpi * MM_PER_INCH
+
+    private fun resetActiveTrackingToIdle() {
+        state = State.IDLE
+        isDragging = false
+        primaryId = -1L
+        primaryMaxTravelMm = 0f
+        isDoubleTapCandidate = false
+        fingerAId = -1L
+        fingerBId = -1L
+        twoFingerMaxTravelMm = 0f
+        canEmitTwoFingerTapOnAllUp = false
+    }
+
+    private fun resetAll() {
+        resetActiveTrackingToIdle()
+        hasLastTap = false
+        lastTapUpTimeMs = 0L
+    }
+
+    companion object {
+        const val DEFAULT_DPI = 160f
+        const val MM_PER_INCH = 25.4f
+
+        const val SINGLE_TAP_MAX_MS = 180L
+        const val SINGLE_TAP_MAX_MM = 3.5f
+        const val TWO_FINGER_TAP_MAX_MS = 220L
+        const val TWO_FINGER_TAP_MAX_MM = 4.5f
+        const val LONG_PRESS_DRAG_MS = 320L
+        const val DOUBLE_TAP_WINDOW_MS = 280L
+        const val DOUBLE_TAP_DRAG_MOVE_MM = 1.5f
+        const val SCROLL_NOTCHES_PER_MM = 0.10f
+
+        private const val SCROLL_AXIS_LOCK_RATIO = 2.5f
+        private const val SCROLL_MINOR_AXIS_DEADZONE_MM = 0.15f
+        private const val SCROLL_AXIS_DEADZONE_FLOOR_MM = 0.30f
+    }
+}

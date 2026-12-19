@@ -1,0 +1,151 @@
+package com.pcremote.client
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import com.pcremote.client.data.DiscoveredHost
+import com.pcremote.client.data.transport.ConnectionState
+import com.pcremote.client.ui.UiState
+import com.pcremote.client.ui.connection.ConnectionSheetContent
+import com.pcremote.client.ui.connection.SettingsSheetContent
+import com.pcremote.client.ui.theme.PcRemoteTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class ConnectionSheetTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun connectionSheet_showsDiscoveredHosts_manualConnect_andHidesPinWhenConnected() {
+        var rescanCount = 0
+        var connectedArgs: Triple<String, Int, String?>? = null
+        var disconnectCount = 0
+
+        val state = UiState(
+            connectionState = ConnectionState.Connected("LIVINGROOM-PC", "s1"),
+            currentHost = "192.168.1.10",
+            currentPort = 9876,
+            discoveredHosts = listOf(
+                DiscoveredHost("192.168.1.10", 9876, "LIVINGROOM-PC", authRequired = false),
+            ),
+        )
+
+        composeRule.setContent {
+            PcRemoteTheme {
+                ConnectionSheetContent(
+                    uiState = state,
+                    onRescan = { rescanCount += 1 },
+                    onConnectToHost = { h, p, pin -> connectedArgs = Triple(h, p, pin) },
+                    onSubmitPin = {},
+                    onDisconnect = { disconnectCount += 1 },
+                )
+            }
+        }
+
+        // PIN prompt hidden when Connected
+        composeRule.onNodeWithTag("pin_prompt_section").assertDoesNotExist()
+        composeRule.onNodeWithTag("discovered_host_192.168.1.10_9876").assertIsDisplayed()
+
+        // Rescan
+        composeRule.onNodeWithTag("btn_rescan").performClick()
+        assertEquals(1, rescanCount)
+
+        // Manual IP + Port connect
+        composeRule.onNodeWithTag("manual_host_input").performScrollTo().performTextReplacement("192.168.1.99")
+        composeRule.onNodeWithTag("manual_port_input").performScrollTo().performTextReplacement("9880")
+        composeRule.onNodeWithTag("btn_manual_connect").performScrollTo().performClick()
+        assertEquals(Triple("192.168.1.99", 9880, null), connectedArgs)
+
+        // Disconnect
+        composeRule.onNodeWithTag("btn_disconnect").performScrollTo().performClick()
+        assertEquals(1, disconnectCount)
+    }
+
+    @Test
+    fun connectionSheet_showsPinPromptWithErrorAndSubmitsFourDigitPin() {
+        var submittedPin: String? = null
+
+        val state = UiState(
+            connectionState = ConnectionState.PinRequired(
+                hostname = "LIVINGROOM-PC",
+                errorMessage = "Invalid PIN (attempt 1/3)",
+            ),
+            currentHost = "192.168.1.10",
+            currentPort = 9876,
+        )
+
+        composeRule.setContent {
+            PcRemoteTheme {
+                ConnectionSheetContent(
+                    uiState = state,
+                    onRescan = {},
+                    onConnectToHost = { _, _, _ -> },
+                    onSubmitPin = { submittedPin = it },
+                    onDisconnect = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("pin_prompt_section").assertIsDisplayed()
+        composeRule.onNodeWithTag("pin_error_text").assertIsDisplayed()
+        composeRule.onNodeWithText("Invalid PIN (attempt 1/3)").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("pin_input").performTextReplacement("4829")
+        composeRule.onNodeWithTag("btn_submit_pin").performClick()
+        assertEquals("4829", submittedPin)
+    }
+
+    @Test
+    fun settingsSheet_triggersTogglesReconnectAndSwitchPc() {
+        var naturalScrollSet: Boolean? = null
+        var hapticsSet: Boolean? = null
+        var reconnectClicks = 0
+        var switchPcClicks = 0
+
+        val state = UiState(
+            sensitivity = 1.25f,
+            scrollSpeed = 1.50f,
+            naturalScroll = true,
+            hapticsEnabled = true,
+        )
+
+        composeRule.setContent {
+            PcRemoteTheme {
+                SettingsSheetContent(
+                    uiState = state,
+                    onSensitivityChange = {},
+                    onScrollSpeedChange = {},
+                    onNaturalScrollChange = { naturalScrollSet = it },
+                    onHapticsEnabledChange = { hapticsSet = it },
+                    onReconnect = { reconnectClicks += 1 },
+                    onSwitchPc = { switchPcClicks += 1 },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("slider_sensitivity").assertIsDisplayed()
+        composeRule.onNodeWithTag("slider_scroll_speed").assertIsDisplayed()
+        composeRule.onNodeWithTag("switch_natural_scroll").performClick()
+        composeRule.onNodeWithTag("switch_haptics").performClick()
+        composeRule.onNodeWithTag("btn_reconnect").performClick()
+        composeRule.onNodeWithTag("btn_switch_pc").performClick()
+
+        assertEquals(false, naturalScrollSet)
+        assertEquals(false, hapticsSet)
+        assertTrue(reconnectClicks == 1)
+        assertTrue(switchPcClicks == 1)
+    }
+}

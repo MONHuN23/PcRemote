@@ -1,0 +1,104 @@
+package com.pcremote.client
+
+import com.pcremote.client.data.UdpDiscoveryClient
+import com.pcremote.client.data.transport.ConnectionState
+import com.pcremote.client.data.transport.OkHttpWebSocketTransport
+import com.pcremote.client.protocol.ClickMessage
+import com.pcremote.client.protocol.ConfigMessage
+import com.pcremote.client.protocol.KeyMessage
+import com.pcremote.client.protocol.KeyModifier
+import com.pcremote.client.protocol.MediaAction
+import com.pcremote.client.protocol.MediaMessage
+import com.pcremote.client.protocol.MouseButton
+import com.pcremote.client.protocol.MoveMessage
+import com.pcremote.client.protocol.PingMessage
+import com.pcremote.client.protocol.PongMessage
+import com.pcremote.client.protocol.ScrollMessage
+import com.pcremote.client.protocol.TextMessage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.net.InetAddress
+
+class LiveBackendIntegrationTest {
+
+    @Test
+    fun liveDiscoveryAndWebSocketSession_roundTripsAllCommandsAgainstDryRunBackend() = runBlocking {
+        assumeTrue(
+            "Live integration disabled (pass -Dpcremote.liveIntegration=true to enable)",
+            System.getProperty("pcremote.liveIntegration") == "true",
+        )
+
+        val hostIp = System.getProperty("pcremote.testHost") ?: "127.0.0.1"
+        val wsPort = (System.getProperty("pcremote.testPort") ?: "9876").toInt()
+        val discoveryPort = (System.getProperty("pcremote.discoveryPort") ?: "9877").toInt()
+        val pin = System.getProperty("pcremote.testPin")?.takeIf { it.isNotBlank() }
+
+        // 1. UDP Discovery against live backend
+        val discovery = UdpDiscoveryClient(
+            discoveryPort = discoveryPort,
+            broadcastAddressProvider = { listOf(InetAddress.getByName(hostIp)) },
+        )
+        val hosts = discovery.discover(timeoutMs = 2000L)
+        assertTrue("Expected at least one discovered host on $hostIp:$discoveryPort", hosts.isNotEmpty())
+        val target = hosts.firstOrNull { it.port == wsPort } ?: hosts.first()
+        assertTrue(target.hostname.isNotBlank())
+
+        // 2. OkHttpWebSocketTransport full lifecycle + all ClientMessage commands
+        val transportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val transport = OkHttpWebSocketTransport(
+            scope = transportScope,
+            clientName = "LiveIntegrationTest",
+        )
+
+        try {
+            transport.connect(hostIp, target.port, pin)
+            val connected = withTimeout(5_000L) {
+                transport.connectionState.first {
+                    it is ConnectionState.Connected || it is ConnectionState.PinRequired
+                }
+            }
+            assertTrue("Expected Connected state, got $connected", connected is ConnectionState.Connected)
+
+            assertTrue(transport.send(ConfigMessage(sensitivity = 1.25f)))
+            assertTrue(transport.send(MoveMessage(dx = 2.0f, dy = -1.5f, dt = 8)))
+            assertTrue(transport.send(ClickMessage(button = MouseButton.LEFT, count = 1)))
+            assertTrue(transport.send(ScrollMessage(dx = 0f, dy = -0.5f)))
+            assertTrue(transport.send(TextMessage(text = "hello from live test")))
+            assertTrue(transport.send(KeyMessage(key = "t", modifiers = listOf(KeyModifier.CTRL))))
+            assertTrue(transport.send(MediaMessage(action = MediaAction.VOLUME_UP)))
+
+            val pingTs = System.currentTimeMillis()
+            val pongDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(5_000L) {
+                    transport.incomingMessages
+                        .filterIsInstance<PongMessage>()
+                        .first { it.ts == pingTs }
+                }
+            }
+            assertTrue(transport.send(PingMessage(ts = pingTs)))
+            val pong = pongDeferred.await()
+            assertEquals(pingTs, pong.ts)
+
+            transport.disconnect()
+            val disconnected = withTimeout(3_000L) {
+                transport.connectionState.first { it is ConnectionState.Disconnected }
+            }
+            assertEquals(ConnectionState.Disconnected, disconnected)
+        } finally {
+            transport.disconnect()
+            transportScope.cancel()
+        }
+    }
+}

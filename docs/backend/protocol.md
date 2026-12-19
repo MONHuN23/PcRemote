@@ -1,0 +1,71 @@
+# Backend Config & Wire Protocol (`docs/backend/protocol.md`)
+
+> **Modules:** `config.py`, `protocol.py` | **Milestone:** `M2.1` (implemented)
+> Extras: `serialize_client_message` / `parse_server_message` (test helpers), `ConfigError`, `load_from_argv`, `--config`, `--host`, `--tray`, `--verbose` CLI flags. Messages are frozen dataclasses; `KeyMessage.modifiers` is a de-duplicated tuple. `move.dt` must be an int (floats with fractional part are rejected) and is clamped, not rejected.
+> **Authoritative Wire Contract:** [CONTEXT.md](../../CONTEXT.md) §6
+
+---
+
+## 1. Persistence: Flat JSON Config (No Database)
+
+PcRemote intentionally has **no database** (no SQLite, no ORM, no `database/` folder). All backend settings live in a single flat JSON file (`config.py`):
+
+* **Lookup order:** `./config.json`, then `%APPDATA%\PcRemote\config.json`.
+* **First run:** Auto-creates default config with a randomly generated 4-digit PIN (e.g., `"4829"`).
+* **Key Config Fields (`ServerConfig` dataclass):**
+  * `host: str` (default `"0.0.0.0"`)
+  * `ws_port: int` (default `9876`)
+  * `discovery_port: int` (default `9877`)
+  * `auth_enabled: bool` (default `true`; overridden to `false` by `--no-pin`)
+  * `pin: str` (4 digits; generated once via `secrets.randbelow(10000)` formatted `{:04d}`)
+  * `mouse_mode: Literal["absolute_delta", "relative_raw"]` (default `"absolute_delta"`)
+  * `ballistics`: `v_low` (`12.0`), `v_high` (`140.0`), `g_min` (`1.2`), `g_max` (`14.0`), `power` (`1.15`)
+  * `precision_assist_enabled: bool` (default `false`, optional `M2.8` only)
+* **Planned Functions (`config.py`):**
+  * `load_config(path: Path | None = None) -> ServerConfig` — Reads JSON, applies defaults for missing fields, generates & saves initial config if absent.
+  * `save_config(config: ServerConfig, path: Path) -> None` — Writes formatted UTF-8 JSON.
+
+---
+
+## 2. Protocol Parsing & Serialization (`protocol.py`)
+
+Uses Python `dataclasses` (no `pydantic`). Pure module with zero I/O or Win32 imports.
+
+### Error Type
+* `ProtocolError(Exception)` with fields `code: str` and `message: str`.
+* Standard error codes: `"AUTH_FAILED"`, `"UNAUTHORIZED"`, `"INVALID_JSON"`, `"UNKNOWN_TYPE"`, `"INVALID_PAYLOAD"`.
+
+### Planned Functions
+* `parse_client_message(raw: str) -> ClientMessage`
+  * Parses UTF-8 JSON, requires `dict` with string `"type"`.
+  * Rejects `NaN` / `Infinity` floats, missing required fields, wrong types, unsupported enums.
+  * Clamps `move.dt` safely to `[1, 100]` ms.
+  * Enforces `1 <= len(text) <= 1024` for `text` messages.
+  * Enforces `0.25 <= sensitivity <= 4.0` for `config` messages.
+* `serialize_server_message(msg: ServerMessage) -> str`
+  * Serializes `hello`, `auth_ok`, `pong`, `error` dataclasses to compact UTF-8 JSON.
+
+### Client -> Server Message Dataclasses
+| `type` | Fields & Constraints |
+| :--- | :--- |
+| `auth` | `pin: str`, `client_name: str = ""` |
+| `move` | `dx: float` (mm), `dy: float` (mm), `dt: int` (ms, clamped `1..100`) |
+| `click` | `button: "left"\|"right"\|"middle"`, `count: 1\|2 = 1` |
+| `mouse_button` | `button: "left"\|"right"\|"middle"`, `action: "down"\|"up"` |
+| `scroll` | `dx: float`, `dy: float` (wheel notches; `dy > 0` = UP, `dy < 0` = DOWN) |
+| `text` | `text: str` (`1..1024` chars) |
+| `key` | `key: str` (allowlisted canonical name), `modifiers: list[str] = []` (`ctrl`, `shift`, `alt`, `win`) |
+| `media` | `action: "volume_up"\|"volume_down"\|"volume_mute"\|"play_pause"\|"next_track"\|"prev_track"` |
+| `config` | `sensitivity: float` (`0.25..4.0`) |
+| `ping` | `ts: int` |
+
+### Server -> Client Message Dataclasses
+* `HelloMessage(version=1, hostname, auth_required)`
+* `AuthOkMessage(session_id)`
+* `PongMessage(ts)`
+* `ErrorMessage(code, message)`
+
+### Allowed `key` Identifiers
+* Editing/Nav: `enter`, `escape`, `backspace`, `delete`, `tab`, `space`, `up`, `down`, `left`, `right`, `home`, `end`, `page_up`, `page_down`
+* System/Browser: `browser_back`, `browser_forward`, `win`, `f1`..`f12`
+* Alphanumeric/Symbol: `a`..`z`, `0`..`9`, `plus`, `minus`

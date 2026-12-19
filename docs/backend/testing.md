@@ -1,0 +1,26 @@
+# Backend Testing Strategy (`docs/backend/testing.md`)
+
+> **Framework:** `pytest` + `pytest-asyncio` | **Location:** `backend/tests/`
+> **Golden Rule:** Automated tests must **never** move the real Windows cursor or inject live OS keystrokes. Always use `LoggingMockInputController` or mocked `ctypes`.
+
+---
+
+## 1. Planned Test Files
+
+| Test File | Milestone | Required Coverage |
+| :--- | :--- | :--- |
+| `test_protocol.py` | `M2.1` | Round-trip parsing/serialization for every `CONTEXT.md` §6 example; invalid JSON; `UNKNOWN_TYPE`; `INVALID_PAYLOAD` (bad button/modifier/key, `NaN`/`Inf`, oversized text); `move.dt` clamping; `config.json` auto-creation & PIN loading |
+| `test_win32_mapping.py` | `M2.2`, `M2.4`, `M2.5` | `ctypes.sizeof(INPUT) == 40` on x64; mocked `SendInput`/`GetCursorPos`/`GetSystemMetrics`; `absolute_delta` normalization (incl. negative secondary monitor coords `v_left=-1920`); left/right/middle click & double-click; drag tracking + `release_all()` idempotency; UTF-16LE Unicode & emoji surrogate pairs; atomic shortcut press/reverse-release order + `KEYEVENTF_EXTENDEDKEY`; scroll sign convention & unsigned `DWORD` packing + fractional accumulation; all 6 media `VK_*` codes |
+| `test_ballistics.py` | `M2.3` | Sub-pixel creep (`20 x 0.05 mm @ 10 ms`); continuity & monotonicity at `12 mm/s` and `140 mm/s`; flat cap above `140 mm/s`; direction-reversal EMA & remainder reset; `dt >= 80 ms` reset; linear `dpi_scale` & `sensitivity` scaling |
+| `test_server.py` | `M2.6` ✅ | Real `websockets` client against `PcRemoteServer(input_backend=LoggingMockInputController())`; `GET /health`; `Origin` header `403` reject; `TCP_NODELAY == 1`; valid PIN, `--no-pin`, wrong PIN `4001`, unauthenticated `move` reject; Clean Session Takeover (`4002` + mid-drag `release_all()`); abrupt disconnect cleanup; full message dispatch |
+| `test_discovery.py` | `M2.7` | UDP `discover` probe -> unicast `announce` reply (`< 50 ms`); resilience to non-UTF8, malformed JSON, and wrong `"app"` packets |
+
+---
+
+## 2. Running Tests
+
+```powershell
+pytest backend/tests
+```
+
+A backend milestone is complete only when all tests for that milestone pass with zero errors.

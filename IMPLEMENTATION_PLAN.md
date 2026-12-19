@@ -1,0 +1,298 @@
+# IMPLEMENTATION_PLAN.md — Sequential Multi-Agent Execution Plan
+
+> **Execution Rule:** Milestones must be executed in order. **Claude** executes Phase 2 (`backend/`) first. **Gemini** must not start live backend integration in Phase 3 (`android/`) until Claude has completed Milestones **M2.1 through M2.7** and verified the wire contract in `CONTEXT.md` §6.
+
+---
+
+## Phase 1: Research and Architecture (Owned by Gemini) — COMPLETED
+
+* **Objective:** Evaluate competitors, validate the Python/`SendInput`/WebSocket + Kotlin/Compose stack, design the 3-zone adaptive pointer sensitivity model, assess Windows UI Automation (UIA) feasibility, and freeze the v1 Backend/UI contract.
+* **Deliverables:**
+  * `CONTEXT.md` (Technical reference, competitor synthesis, finalized architecture, and complete JSON wire contract).
+  * `AGENTS.md` (Coding standards, dependency rules, agent boundaries, and anti-complexity guardrails).
+  * `IMPLEMENTATION_PLAN.md` (This sequential milestone roadmap).
+* **Status:** Done.
+
+---
+
+## Phase 2: Windows Backend (Owned by Claude)
+
+All Phase 2 code lives under `backend/` (Python 3.11+). Core runtime dependency: `websockets >= 14.0`. Test dependencies: `pytest`, `pytest-asyncio`.
+
+---
+
+### Milestone M2.1: Backend Structure, Configuration & Protocol Schema — ✅ COMPLETED (105 tests pass)
+
+* **Objective:** Set up the Python package structure, JSON configuration management (including optional 4-digit PIN generation), and strict parser/serializer dataclasses for every wire protocol v1 message defined in `CONTEXT.md` §6.
+* **Expected Deliverables:**
+  * `backend/pyproject.toml` (`pcremote` package, `src/` layout, `websockets>=14.0`, dev `pytest`, `pytest-asyncio`).
+  * `backend/config.example.json` and `backend/src/pcremote/config.py` (loads config from `./config.json` or `%APPDATA%\PcRemote\config.json`; auto-creates default config with a random 4-digit PIN on first run; supports CLI overrides `--port`, `--discovery-port`, `--no-pin`, `--dry-run`).
+  * `backend/src/pcremote/protocol.py` (dataclasses and validation functions for client messages `auth`, `move`, `click`, `mouse_button`, `scroll`, `text`, `key`, `media`, `config`, `ping` and server messages `hello`, `auth_ok`, `pong`, `error`).
+* **Dependencies:** Phase 1 complete.
+* **Acceptance Criteria:**
+  * Valid JSON payloads matching `CONTEXT.md` §6 parse into strongly typed dataclasses.
+  * Malformed JSON, missing required fields, out-of-range numbers (`NaN`, `Inf`, `sensitivity` outside `[0.25, 4.0]`, `text` > 1024 chars), or unknown keys/buttons raise structured `ProtocolError(code, message)` exceptions rather than unhandled crashes.
+  * `dt` in `move` messages is safely clamped to `[1, 100]` ms.
+* **Required Tests (`backend/tests/test_protocol.py`):**
+  * Round-trip parsing/serialization tests for every message example in `CONTEXT.md` §6.
+  * Negative tests for invalid JSON, `UNKNOWN_TYPE`, `INVALID_PAYLOAD` (bad button name, invalid modifier, unsupported key name, `NaN`/`Infinity` floats, oversized text), and config creation/loading.
+
+---
+
+### Milestone M2.2: Input Controller Interface & Win32 Mouse Controls — ✅ COMPLETED (30 win32 mapping tests; 159 backend tests pass)
+
+* **Objective:** Implement the `InputBackend` abstraction, `LoggingMockInputController` (for safe dry-run/CI testing), Per-Monitor DPI Awareness V2 initialization, and `ctypes` Win32 `SendInput` mouse movement, click, and drag operations with guaranteed button-release cleanup.
+* **Expected Deliverables:**
+  * `backend/src/pcremote/input_backend.py` (`InputBackend` `Protocol` class + `LoggingMockInputController` recording every operation and tracking held-button state).
+  * `backend/src/pcremote/win32_input.py` (64-bit safe `ctypes` definitions for `INPUT`, `MOUSEINPUT`, `KEYBDINPUT`, `HARDWAREINPUT`, `POINT`; DPI awareness init; mouse methods `move_cursor_pixels(dx_px: int, dy_px: int)`, `mouse_click(button, count)`, `mouse_button(button, action)`, and `release_all()`).
+* **Dependencies:** M2.1.
+* **Acceptance Criteria:**
+  * `ctypes.sizeof(INPUT)` equals `40` on 64-bit Windows (`28` on 32-bit Windows) and `SendInput` return count is verified.
+  * Default `"absolute_delta"` mode reads `GetCursorPos`, adds `(dx_px, dy_px)`, clamps to virtual desktop bounds (`SM_XVIRTUALSCREEN`..`SM_CYVIRTUALSCREEN`), and dispatches `MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` using pixel-center normalization `((x - v_left) * 65536 + 32768) // v_width`, avoiding Windows OS double-acceleration.
+  * Fallback `"relative_raw"` mode dispatches relative `MOUSEEVENTF_MOVE` when configured.
+  * `Win32InputController` tracks currently held mouse buttons (`down` without `up`) and `release_all()` synthesizes `up` events ONLY for buttons currently held down.
+* **Required Tests (`backend/tests/test_win32_mapping.py`):**
+  * Struct size and alignment verification (`sizeof(INPUT)`).
+  * Unit tests mocking `user32.SendInput` / `GetCursorPos` / `GetSystemMetrics` verifying exact virtual-desktop normalization math (including negative secondary monitor coordinates `v_left = -1920`), left/right/middle click flag sequences, double-click sequence, drag `down`/`up` state tracking, and `release_all()` cleanup idempotency.
+
+---
+
+### Milestone M2.3: Adaptive Pointer Sensitivity & Sub-Pixel Ballistics — ✅ COMPLETED (24 ballistics tests; 129 backend tests pass)
+
+* **Objective:** Implement the 3-zone physical velocity pointer acceleration curve (`mm/s` -> pixel delta) and fractional sub-pixel remainder accumulator so slow movements allow effortless small-target precision while fast thumb flicks traverse a 1080p/4K TV smoothly.
+* **Expected Deliverables:**
+  * `backend/src/pcremote/ballistics.py` (`PointerBallistics` class accepting `(dx_mm, dy_mm, dt_ms)` + `dpi_scale` + `sensitivity` + optional `damp_factor`, returning integer `(step_x_px, step_y_px)`).
+* **Dependencies:** M2.1.
+* **Acceptance Criteria:**
+  * Computes physical speed $v_{\text{raw}} = \frac{\sqrt{dx^2 + dy^2}}{dt / 1000}$ in `mm/s`.
+  * Smooths speed via EMA ($\alpha = 0.5$) and resets EMA + fractional remainders when `dt >= 80` ms or movement direction reverses by $> 90^\circ$ (dot product $< 0$).
+  * Evaluates the continuous 3-zone curve (`v_low = 12.0`, `v_high = 140.0`, `g_min = 1.2`, `g_max = 14.0`, `power = 1.15`, all configurable via `config.json`), multiplied by `dpi_scale * sensitivity * damp_factor`.
+  * Preserves sub-pixel fractional remainders (`rem_x`, `rem_y`) across consecutive frames so steady micro-movements (e.g., `0.35 px/frame`) smoothly emit `1 px` steps every ~3 frames instead of truncating to `0` forever.
+  * Updating `sensitivity` scales output distance without shifting the `12 mm/s` and `140 mm/s` physical velocity zone boundaries.
+* **Required Tests (`backend/tests/test_ballistics.py`):**
+  * Sub-pixel creep test: 20 frames of `dx = 0.05 mm, dt = 10 ms` (`5 mm/s`, Zone 1) produces non-zero accumulated integer pixel movement matching theoretical total within $\pm 1$ px.
+  * Monotonicity & continuity test: gain $G(v)$ has no discontinuous jump at `v = 12 mm/s` or `v = 140 mm/s`, and saturates flat above `140 mm/s`.
+  * Direction-reversal reset test: sudden reversal clears stale velocity momentum and opposite-sign remainder.
+  * Sensitivity & DPI multiplier linearity test.
+
+---
+
+### Milestone M2.4: Win32 Keyboard Controls (Unicode Text & Atomic Shortcuts) — ✅ COMPLETED (109 win32 mapping tests; 238 backend tests pass)
+
+* **Objective:** Extend `Win32InputController` and `LoggingMockInputController` to inject arbitrary Unicode strings (including accented characters and UTF-16 surrogate-pair emojis) and atomic special keys / modifier shortcuts without risking stuck modifier keys.
+* **Expected Deliverables:**
+  * Keyboard injection methods in `win32_input.py` and `input_backend.py`: `send_text(text: str)` and `send_key(key: str, modifiers: list[str])`.
+* **Dependencies:** M2.2.
+* **Acceptance Criteria:**
+  * `send_text` encodes Python strings into UTF-16LE 16-bit code units and emits `KEYBDINPUT` down/up pairs with `wVk = 0`, `wScan = code_unit`, `dwFlags = KEYEVENTF_UNICODE` (and `KEYEVENTF_UNICODE | KEYEVENTF_KEYUP`), batched in a single `SendInput` array call. Surrogate pairs (e.g., `😀`) emit both high and low UTF-16 code units accurately.
+  * `send_key` maps every canonical key and modifier in `CONTEXT.md` §6.4 (`enter`, `escape`, `backspace`, `tab`, arrows, `browser_back`, `browser_forward`, `f1`..`f12`, `a`..`z`, `0`..`9`, `ctrl`, `shift`, `alt`, `win`) to exact Win32 Virtual-Key codes (`VK_*`), sets `KEYEVENTF_EXTENDEDKEY` where required by Win32 (arrow keys, nav cluster, `VK_LWIN`), and dispatches the full `[mods_down..., key_down, key_up, reversed_mods_up...]` sequence in **one atomic `SendInput` call** (or `try/finally` guaranteed release) so modifiers can never stick.
+* **Required Tests (`backend/tests/test_win32_mapping.py`):**
+  * ASCII, accented Latin (`"café Łódź"`), CJK, and emoji (`"🎬🍿"`) UTF-16 `KEYEVENTF_UNICODE` packet generation tests.
+  * Atomic shortcut sequence tests (`Ctrl+T`, `Ctrl+Shift+T`, `Alt+Left` / `browser_back`, `Enter`, `Backspace`) verifying exact press order, reverse modifier release order, and `KEYEVENTF_EXTENDEDKEY` flags on navigation keys.
+
+---
+
+### Milestone M2.5: Scrolling & Volume/Media Controls — ✅ COMPLETED (24 new tests; 263 backend tests pass)
+
+* **Objective:** Implement smooth high-resolution vertical/horizontal scrolling and hardware volume/media key actions.
+* **Expected Deliverables:**
+  * `scroll(dx: float, dy: float)` and `media_action(action: str)` in `win32_input.py` and `input_backend.py`.
+* **Dependencies:** M2.2, M2.4.
+* **Acceptance Criteria:**
+  * `scroll` converts fractional wheel units into Win32 `WHEEL_DELTA` increments (`1.0 -> 120`, e.g. `dy = -0.25 -> -30`) with sub-unit remainder accumulation so gentle 2-finger drags scroll smoothly pixel-by-pixel in modern browsers rather than jumping in coarse 3-line steps.
+  * Respects `CONTEXT.md` §6.4 wire sign convention: `dy > 0` emits positive `MOUSEEVENTF_WHEEL` (scroll up); `dy < 0` emits negative `MOUSEEVENTF_WHEEL` (scroll down); `dx > 0` emits positive `MOUSEEVENTF_HWHEEL` (scroll right); `dx < 0` emits negative `MOUSEEVENTF_HWHEEL` (scroll left).
+  * `media_action` injects `VK_VOLUME_UP` (`0xAF`), `VK_VOLUME_DOWN` (`0xAE`), `VK_VOLUME_MUTE` (`0xAD`), `VK_MEDIA_PLAY_PAUSE` (`0xB3`), `VK_MEDIA_NEXT_TRACK` (`0xB0`), and `VK_MEDIA_PREV_TRACK` (`0xB1`).
+* **Required Tests (`backend/tests/test_win32_mapping.py`):**
+  * Sign-convention tests for vertical and horizontal wheel `mouseData` (note unsigned `DWORD` two's-complement packing of negative `WHEEL_DELTA` values in `ctypes` `MOUSEINPUT.mouseData`!).
+  * Fractional scroll remainder accumulation test (`10 x 0.05` wheel notches).
+  * All 6 media action `VK_*` keycode tests.
+
+---
+
+### Milestone M2.6: WebSocket Server, Auth & Connection Lifecycle — ✅ COMPLETED (22 server tests; 285 backend tests pass)
+
+* **Objective:** Wire protocol parsing, pointer ballistics, and the input controller into an `asyncio` WebSocket server supporting `TCP_NODELAY`, `/health` HTTP check, browser `Origin` rejection, simple PIN auth, clean session takeover, and guaranteed disconnect cleanup.
+* **Expected Deliverables:**
+  * `backend/src/pcremote/server.py` (`PcRemoteServer` built on `websockets.asyncio.server.serve`).
+  * `backend/src/pcremote/__main__.py` (CLI entry point `python -m pcremote` supporting `--host`, `--port`, `--no-pin`, `--dry-run`, `--verbose`).
+* **Dependencies:** M2.1, M2.2, M2.3, M2.4, M2.5.
+* **Acceptance Criteria:**
+  * Sets `socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)` on every connected client socket.
+  * `process_request(connection, request)` serves `GET /health` (`200 OK` JSON) and rejects requests containing an `Origin` header (`403 Forbidden`), passing `ws://<ip>:9876/ws` through.
+  * Enforces the authentication state machine (`hello` -> `auth` within 10s -> `auth_ok`, or immediate `hello` + `auth_ok` when `--no-pin` / `auth_required: false`); rejects unauthenticated input commands and closes with code `4001` after invalid auth/timeout.
+  * Implements **Clean Session Takeover**: when a new client authenticates while a prior session is open, calls `input_backend.release_all()`, closes the old WebSocket with code `4002`, and promotes the new client immediately.
+  * Calls `input_backend.release_all()` and `ballistics.reset()` in a `finally:` block whenever the active client disconnects for any reason.
+  * Non-auth malformed payloads return `{"type": "error", ...}` without disconnecting an authenticated client.
+* **Required Tests (`backend/tests/test_server.py`):**
+  * End-to-end `pytest-asyncio` tests connecting real `websockets` clients against `PcRemoteServer(input_backend=LoggingMockInputController())`:
+    * `GET /health` HTTP check and `Origin` header `403` rejection.
+    * Valid PIN auth flow, `--no-pin` flow, wrong PIN `4001` close, and unauthenticated `move` rejection.
+    * `TCP_NODELAY == 1` verification on the server transport socket.
+    * Clean Session Takeover test (Client B connects & authenticates while Client A is dragging -> Client A receives `4002`, held drag button is released, Client B controls cursor).
+    * Abrupt disconnect mid-drag test verifying `release_all()` fires automatically.
+    * Full dispatch verification for `move`, `click`, `mouse_button`, `scroll`, `text`, `key`, `media`, `config`, and `ping`/`pong`.
+
+---
+
+### Milestone M2.7: UDP Local Network Discovery & Optional System Tray — ✅ COMPLETED (288 backend tests pass)
+
+* **Objective:** Enable zero-configuration LAN server discovery via UDP port `9877` alongside the WebSocket server, plus an optional lightweight system tray runner (`--tray`) for headless living-room startup.
+* **Expected Deliverables:**
+  * `backend/src/pcremote/discovery.py` (`asyncio.DatagramProtocol` listening on `0.0.0.0:9877`, replying unicast `announce` JSON to valid `discover` probes).
+  * `backend/src/pcremote/tray.py` (optional `--tray` flag lazily importing `pystray` + `Pillow` if installed—showing connection status, current 4-digit PIN, and Quit; gracefully falling back to console mode with a clear message if `pystray` is not installed).
+* **Dependencies:** M2.6.
+* **Acceptance Criteria:**
+  * Sending `{"type": "discover", "app": "pcremote", "version": 1}` via UDP to `127.0.0.1:9877` or LAN broadcast receives a unicast `announce` JSON within `< 50 ms` containing `hostname`, `ws_port`, `version`, and `auth_required`.
+  * Invalid/garbage UDP packets on port `9877` are silently ignored without crashing the listener.
+  * `python -m pcremote --dry-run` starts both WebSocket (`9876`) and UDP discovery (`9877`) cleanly and shuts both down gracefully on `Ctrl+C`.
+* **Required Tests (`backend/tests/test_discovery.py`):**
+  * Asyncio UDP probe -> unicast `announce` response verification.
+  * Garbage UDP datagram resilience test (non-UTF8 bytes, invalid JSON, wrong `"app"` name).
+
+---
+
+### Milestone M2.8: Optional Precision Assistance — UIA Gain Dampening *(Optional / Off-by-Default)*
+
+> **Note:** Execute this milestone **only** if explicitly requested by the user. By default, skip M2.8 for the MVP so Chromium browsers never incur UIA accessibility tree overhead; Zone 1 (`< 12 mm/s`) of M2.3 already provides reliable micro-precision.
+
+* **Objective:** Provide an experimental, off-by-default (`"precision_assist_enabled": false`) background STA worker that gently dampens pointer gain (`0.55x` "sticky target" friction—**never** cursor snapping or visual HWND overlays) when creeping slowly over small clickable controls.
+* **Expected Deliverables:**
+  * `backend/src/pcremote/precision_uia.py` (`PrecisionAssistWorker` running on a dedicated daemon STA thread with `CoInitialize`, queried lock-free by `PointerBallistics` via an expiring float multiplier).
+* **Dependencies:** M2.3, M2.6.
+* **Acceptance Criteria:**
+  * Zero COM / UIA calls occur when `"precision_assist_enabled"` is `false` (default) or when pointer speed $v \ge 25\text{ mm/s}$.
+  * Queries `IUIAutomation::ElementFromPoint` with a single `IUIAutomationCacheRequest` (`ControlType`, `BoundingRectangle`) at max `10 Hz`; never blocks the `asyncio` WebSocket thread even if a target window hangs.
+  * Applies `0.55x` gain dampening only when cursor is inside a `Button` or `Hyperlink` element whose width and height are both $\le 40$ logical pixels (explicitly ignoring `Edit`, `Document`, `Pane`, `Window`, and `List`).
+* **Required Tests:**
+  * Classifier unit tests with fake UIA bounding boxes/control types, timeout/hang isolation test proving `PointerBallistics` continues in `< 0.1 ms` if the background worker stalls, and disabled-by-default verification.
+
+---
+
+## Phase 3: Android UI (Owned by Gemini)
+
+> **Phase Gate:** Gemini starts Phase 3 integration only after Claude completes **M2.1–M2.7**, all backend `pytest` suites pass, and `CONTEXT.md` §6 is confirmed stable.
+
+All Phase 3 code lives under `android/` (Kotlin + Jetpack Compose).
+
+---
+
+### Milestone M3.1: Android Project Setup, Protocol Models & Transport Layer
+
+* **Objective:** Scaffold the Gradle Kotlin/Compose project, implement `kotlinx.serialization` protocol models matching `CONTEXT.md` §6 byte-for-byte, and build `RemoteTransport` with both `OkHttpWebSocketTransport` and `LoopbackMockTransport`.
+* **Expected Deliverables:**
+  * Gradle project under `android/` (`minSdk = 26`, Compose Material 3, OkHttp, `kotlinx.serialization-json`, DataStore Preferences).
+  * `protocol/Messages.kt`, `data/SettingsStore.kt`, `data/transport/RemoteTransport.kt`, `OkHttpWebSocketTransport.kt`, and `LoopbackMockTransport.kt`.
+* **Dependencies:** Phase 2 M2.1–M2.7 complete.
+* **Acceptance Criteria:**
+  * Every JSON example in `CONTEXT.md` §6 serializes and deserializes identically.
+  * `OkHttpWebSocketTransport` configures `15s` WebSocket ping keepalive, handles `hello` -> `auth` -> `auth_ok` automatically using the saved PIN, distinguishes close codes `4001` (bad PIN -> halt retry, prompt user) and `4002` (session replaced -> halt retry), and uses capped exponential backoff (`0.5s -> 1s -> 2s -> 5s`) on network drops while the app is in foreground.
+* **Required Tests:**
+  * `ProtocolTest.kt` verifying exact JSON compatibility against `CONTEXT.md` payloads.
+  * Transport state-machine unit tests covering auth handshake, `4001`/`4002` close codes, and auto-reconnect backoff.
+
+---
+
+### Milestone M3.2: Discovery & Connection Management UI
+
+* **Objective:** Build automatic UDP subnet broadcast discovery, saved-PC instant reconnect on app launch, manual IP/PIN fallback sheet, and top status bar indicator.
+* **Expected Deliverables:**
+  * `data/UdpDiscoveryClient.kt` (sends `discover` broadcast on UDP `9877` to subnet broadcast + `255.255.255.255`, collects `announce` replies over a 1.5s scan window).
+  * `ui/RemoteViewModel.kt` and `ui/connection/ConnectionSheet.kt` (modal bottom sheet / initial setup card showing discovered PCs, manual IP:Port field, conditional 4-digit PIN prompt only when `auth_required == true`, and clear status badge: `Connected`, `Reconnecting...`, `PIN Required`, `Disconnected`).
+* **Dependencies:** M3.1.
+* **Acceptance Criteria:**
+  * Discovers a local PC on home Wi-Fi in `< 1s` with one tap to connect.
+  * Remembers the last connected host and PIN; subsequent app launches open directly into the full-screen touchpad and auto-connect in the background with zero extra taps.
+  * Manual IP entry works reliably even if UDP broadcast is blocked by router settings.
+* **Required Tests:**
+  * `RemoteViewModelTest.kt` testing discovery list deduplication, saved-server auto-connect on startup, wrong-PIN prompt trigger, and manual IP fallback.
+
+---
+
+### Milestone M3.3: Full-Screen Touchpad Interface & Gesture Engine
+
+* **Objective:** Implement the core edge-to-edge touchpad surface (~80–85% of screen height) and high-precision multi-touch gesture processor.
+* **Expected Deliverables:**
+  * `ui/touchpad/GestureProcessor.kt` (pure Kotlin multi-touch state machine + `DisplayMetrics.xdpi`/`ydpi` `px -> mm` converter).
+  * `ui/touchpad/TouchpadScreen.kt` (Compose canvas/surface consuming `awaitPointerEventScope` with `PointerInputChange.historical`, `Modifier.systemGestureExclusion()`, subtle touch ripple/feedback, and crisp haptics).
+* **Dependencies:** M3.1, M3.2.
+* **Acceptance Criteria:**
+  * Extracts `change.historical` + `change.position` samples per display frame, converts pixel movement to physical millimeters (`dx`, `dy`) and hardware `dt` (`ms`), and sends at most 1 coalesced `move` message per frame (60–120 Hz).
+  * **1-finger tap** (`< 180 ms`, movement `< 3.5 mm`): sends `click(left)` + light haptic tick.
+  * **2-finger tap** (`< 220 ms`, movement `< 4.5 mm`): sends `click(right)` + medium haptic tick.
+  * **Long-press & drag** (`> 320 ms` stationary hold -> haptic confirmation -> move) **and** **double-tap & drag**: sends `mouse_button(left, down)`, streams `move` deltas, and guarantees `mouse_button(left, up)` on finger release or gesture cancel (`try/finally`).
+  * **2-finger drag**: streams smooth fractional `scroll(dx, dy)` messages respecting the user's Natural Scrolling preference.
+  * Touching near left/right screen edges inside the touchpad exclusion zone moves the cursor smoothly instead of triggering Android's system Back navigation.
+* **Required Tests:**
+  * `GestureProcessorTest.kt` verifying `px -> mm` conversion across 320 dpi and 520 dpi displays, single tap vs move slop, 2-finger tap vs 2-finger scroll disambiguation, long-press drag & cancel `up` guarantee, and historical sample coalescing.
+
+---
+
+### Milestone M3.4: Quick Controls Dock
+
+* **Objective:** Add large, thumb-friendly couch quick controls directly beneath the touchpad without cluttering the screen or requiring screen switches.
+* **Expected Deliverables:**
+  * `ui/controls/QuickControlsDock.kt` integrated into `TouchpadScreen.kt`.
+* **Dependencies:** M3.3.
+* **Acceptance Criteria:**
+  * Provides comfortable thumb-sized buttons ($\ge 52\times 48\text{ dp}$ tap targets) organized cleanly in two compact rows at the bottom dock:
+    * Utility row: `Browser Back` (`key: "browser_back"`), `Browser Forward` (`key: "browser_forward"`), `Scroll Up` (`scroll: dy = +1.0`), `Scroll Down` (`scroll: dy = -1.0`).
+    * Primary row: `Volume Down` (`media: "volume_down"`), `Mute` (`media: "volume_mute"`), `Volume Up` (`media: "volume_up"`), and `Keyboard` toggle button.
+  * Holding `Volume Up`, `Volume Down`, `Scroll Up`, or `Scroll Down` triggers smooth auto-repeat (initial 300 ms delay, then 80 ms interval) with subtle haptic ticks.
+* **Required Tests:**
+  * Compose UI test verifying tap dispatch and press-and-hold auto-repeat emission via `LoopbackMockTransport`.
+
+---
+
+### Milestone M3.5: Native Keyboard Overlay & Shortcut Strip
+
+* **Objective:** Integrate the native Android soft keyboard for effortless TV search typing, special keys, and common browser shortcuts without building a custom keyboard layout.
+* **Expected Deliverables:**
+  * `ui/keyboard/KeyboardSheet.kt` (compact overlay docked directly above the Android soft IME so the touchpad remains partially visible and accessible above it).
+* **Dependencies:** M3.3, M3.4.
+* **Acceptance Criteria:**
+  * **Default Smart Input Bar:** Auto-focuses native Android IME (`ImeAction.Send`); supports full Gboard swipe typing, autocorrect, emojis, and Gboard voice-dictation mic; tapping Send/Enter dispatches `text` (and optional `Enter` toggle) cleanly without corrupting browser URL autocomplete.
+  * **Live Keystrokes Toggle:** Optional toggle switching to immediate character-by-character `text` + `backspace` dispatch (`autoCorrectEnabled = false`) for instant hotkeys or terminal/live typing.
+  * **Special Keys & TV Browser Shortcut Row:** Horizontal pill strip above the text bar providing `Esc`, `Tab`, `Backspace` (hold-repeat), `Enter`, Arrow keys (`←`, `↑`, `↓`, `→`), `Space` (play/pause), `F` (fullscreen), `Ctrl+L` (focus URL/search), `Ctrl+T` (new tab), and `Ctrl+W` (close tab).
+* **Required Tests:**
+  * Unit and Compose UI tests verifying Smart Input batch send, Live Keystroke sentinel diffing (character append + backspace detection on empty buffer), and shortcut pill `key`+`modifiers` payloads.
+
+---
+
+### Milestone M3.6: Live Backend Integration, Error Handling & Couch UI Polish
+
+* **Objective:** Connect the Android client to Claude's running Windows backend, polish dark-room couch ergonomics, add a minimal settings sheet, and verify full automated test suites.
+* **Expected Deliverables:**
+  * Minimal Settings Bottom Sheet (Pointer Sensitivity slider `0.5x..2.5x` sending `config`, Scroll Speed slider `0.5x..2.5x`, Natural Scrolling switch, Haptic Feedback switch, Reconnect/Switch PC button).
+  * Lifecycle-aware connection management (cleanly suspends socket or pauses reconnect drain when phone screen turns off; auto-reconnects within `< 1s` when phone unlocks on the couch).
+  * Low-glare OLED/dark-slate living-room color theme (`ui/theme/Theme.kt`).
+* **Dependencies:** M3.1–M3.5 and Claude's M2.1–M2.7 backend.
+* **Acceptance Criteria:**
+  * Zero crashes or ANRs across Wi-Fi toggle off/on, server restart, wrong PIN entry, screen lock/unlock, and rapid orientation or window resize.
+  * Sensitivity slider immediately updates cursor responsiveness via `{"type": "config", "sensitivity": ...}`.
+  * All Android unit tests (`./gradlew testDebugUnitTest`) and backend tests (`pytest`) pass.
+* **Required Tests:**
+  * End-to-end mocked & live smoke checklist covering reconnect on server bounce, phone lock/unlock resume, and settings persistence across app restarts.
+
+---
+
+## Phase 4: Integration and Real-Hardware TV Validation (Joint Validation Plan)
+
+Once Phases 2 and 3 pass all automated tests, execute the following validation scenarios on a physical **Windows 10/11 PC connected to a TV** and a **real Android phone** over home Wi-Fi:
+
+1. **First-Time Discovery & Pairing Flow:**
+   * Launch `python -m pcremote` on the TV-connected PC.
+   * Open PcRemote on the Android phone -> verify automatic UDP discovery lists the PC hostname within `< 1s` -> enter 4-digit PIN once -> verify immediate `Connected` status.
+   * Force-close and reopen the Android app -> verify zero-tap automatic reconnection.
+2. **TV High-DPI & Multi-Resolution Cursor Feel (1080p & 4K @ 150%–300% Scaling):**
+   * From a 2.5–3.5 meter couch viewing distance:
+     * **Fast Swipe Test:** Verify a single comfortable thumb flick moves the cursor smoothly across 60–100% of a 4K TV width with zero stutter (`TCP_NODELAY` active) and no OS threshold jumps.
+     * **Micro-Precision Test:** Slowly creep the cursor onto tiny browser targets (tab close `×` button, YouTube timeline chapter scrubber, video gear menu, small scroll arrows) -> verify smooth sub-pixel glide without overshooting or staircase stepping.
+3. **Couch Web & Media Browsing Workflow:**
+   * Open Chrome/Edge on the TV -> tap `Ctrl+T` -> focus YouTube search -> swipe-type `"4k nature hdr"` on Gboard and hit Send -> click a video -> test `Volume Up` / `Volume Down` (hold-to-repeat) / `Mute` -> tap `F` for fullscreen -> two-finger scroll down through comments -> tap `Browser Back`.
+4. **Drag & Stuck-Input Resilience Stress Test:**
+   * Long-press drag to select a paragraph of text and drag a browser window across the desktop.
+   * **Mid-Drag Disconnect Test:** Begin a long-press drag on the phone and immediately toggle Airplane Mode ON -> verify on Windows that the left mouse button is **automatically released** (cursor does not stay stuck dragging).
+   * Rapidly tap `Ctrl+T`, `Ctrl+W`, `Ctrl+L` 20 times -> type normal letters afterward -> verify `Ctrl` is never stuck down.
+5. **Sleep / Wake & Idle Recovery:**
+   * Lock the Android phone for 5 minutes while watching a video -> unlock phone -> touch the trackpad -> verify reconnection completes within `< 1 second` and cursor responds smoothly.
+   * Put Windows PC to Sleep and wake it -> verify the server resumes listening and the phone reconnects automatically without manual app restarts.

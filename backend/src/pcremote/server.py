@@ -1,0 +1,285 @@
+"""WebSocket server: /health, Origin rejection, PIN auth, session takeover, dispatch.
+
+Built on the modern ``websockets.asyncio.server`` API (handler takes one
+``connection`` argument; ``process_request(connection, request)``).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import secrets
+import socket
+from typing import Any
+from urllib.parse import urlsplit
+
+from websockets.asyncio.server import Server, ServerConnection, serve
+from websockets.exceptions import ConnectionClosed
+from websockets.http11 import Request, Response
+
+from .ballistics import PointerBallistics
+from .config import ServerConfig
+from .input_backend import InputBackend
+from .protocol import (
+    PROTOCOL_VERSION,
+    AuthMessage,
+    AuthOkMessage,
+    ClickMessage,
+    ClientMessage,
+    ConfigMessage,
+    ErrorMessage,
+    HelloMessage,
+    KeyMessage,
+    MediaMessage,
+    MouseButtonMessage,
+    MoveMessage,
+    PingMessage,
+    PongMessage,
+    ProtocolError,
+    ScrollMessage,
+    ServerMessage,
+    TextMessage,
+    parse_client_message,
+    serialize_server_message,
+)
+
+log = logging.getLogger("pcremote.server")
+
+WS_PATH = "/ws"
+HEALTH_PATH = "/health"
+CLOSE_AUTH_FAILED = 4001
+CLOSE_REPLACED = 4002
+AUTH_TIMEOUT_S = 10.0
+AUTH_FAIL_DELAY_S = 0.5
+MAX_AUTH_ATTEMPTS = 3
+PING_INTERVAL_S = 15.0
+PING_TIMEOUT_S = 10.0
+MAX_FRAME_BYTES = 64 * 1024  # a 1024-char text frame is < 13 KiB even fully \u-escaped
+
+
+def set_tcp_nodelay(connection: Any) -> bool:
+    """Disable Nagle on the connection's TCP socket. Returns True on success."""
+    sock = connection.transport.get_extra_info("socket")
+    if sock is None:
+        return False
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError as exc:
+        log.warning("could not set TCP_NODELAY: %s", exc)
+        return False
+    return True
+
+
+class PcRemoteServer:
+    """Single-active-session remote control server."""
+
+    def __init__(
+        self,
+        config: ServerConfig,
+        input_backend: InputBackend,
+        ballistics: PointerBallistics | None = None,
+        *,
+        hostname: str | None = None,
+        auth_timeout: float = AUTH_TIMEOUT_S,
+        auth_fail_delay: float = AUTH_FAIL_DELAY_S,
+        max_auth_attempts: int = MAX_AUTH_ATTEMPTS,
+    ) -> None:
+        if config.auth_enabled and not config.pin:
+            raise ValueError("auth is enabled but no PIN is configured")
+        self.config = config
+        self.input = input_backend
+        self.ballistics = ballistics or PointerBallistics.from_config(config.ballistics)
+        self.hostname = hostname or socket.gethostname()
+        self.auth_timeout = auth_timeout
+        self.auth_fail_delay = auth_fail_delay
+        self.max_auth_attempts = max_auth_attempts
+        self.sensitivity = 1.0
+        self.active: ServerConnection | None = None
+        self._server: Server | None = None
+        self._bg: set[asyncio.Task[None]] = set()
+
+    @property
+    def auth_required(self) -> bool:
+        return self.config.auth_enabled
+
+    @property
+    def port(self) -> int:
+        """Actually bound TCP port (useful with ``ws_port=0``)."""
+        if self._server is None:
+            raise RuntimeError("server not started")
+        return int(next(iter(self._server.sockets)).getsockname()[1])
+
+    # -- lifecycle -------------------------------------------------------------
+
+    async def start(self) -> None:
+        self._server = await serve(
+            self.handle_connection, self.config.host, self.config.ws_port,
+            process_request=self.process_request,
+            ping_interval=PING_INTERVAL_S, ping_timeout=PING_TIMEOUT_S,
+            max_size=MAX_FRAME_BYTES, compression=None,
+        )
+        log.info("WebSocket server listening on ws://%s:%d%s (auth %s)",
+                 self.config.host, self.port, WS_PATH,
+                 "PIN" if self.auth_required else "disabled")
+
+    async def stop(self) -> None:
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
+        for task in list(self._bg):
+            task.cancel()
+        self._end_session()
+
+    # -- HTTP layer ------------------------------------------------------------
+
+    def process_request(self, connection: ServerConnection, request: Request) -> Response | None:
+        if "Origin" in request.headers:  # browsers always send it; our app never does
+            log.warning("rejected request with Origin %r", request.headers["Origin"])
+            return connection.respond(403, "Forbidden\n")
+        path = urlsplit(request.path).path
+        if path == HEALTH_PATH:
+            body = json.dumps({"status": "ok", "app": "pcremote",
+                               "version": PROTOCOL_VERSION, "hostname": self.hostname})
+            response = connection.respond(200, body)
+            del response.headers["Content-Type"]
+            response.headers["Content-Type"] = "application/json"
+            return response
+        if path == WS_PATH:
+            return None
+        return connection.respond(404, "Not Found\n")
+
+    # -- WebSocket session -----------------------------------------------------
+
+    async def handle_connection(self, conn: ServerConnection) -> None:
+        set_tcp_nodelay(conn)
+        peer = conn.remote_address
+        log.info("client connected: %s", peer)
+        try:
+            await self._send(conn, HelloMessage(self.hostname, self.auth_required))
+            client_name = ""
+            if self.auth_required:
+                name = await self._authenticate(conn)
+                if name is None:
+                    return
+                client_name = name
+            await self._promote(conn, client_name)
+            await self._serve_session(conn)
+        except ConnectionClosed:
+            pass
+        finally:
+            if self.active is conn:
+                self.active = None
+                self._end_session()
+                log.info("session ended: %s", peer)
+            else:
+                log.info("client disconnected: %s", peer)
+
+    async def _authenticate(self, conn: ServerConnection) -> str | None:
+        """Run the PIN exchange: client name on success, None after closing with 4001."""
+        failures = 0
+        try:
+            async with asyncio.timeout(self.auth_timeout):
+                while True:
+                    try:
+                        msg = parse_client_message(await conn.recv())
+                    except ProtocolError as exc:
+                        await self._send(conn, ErrorMessage(exc.code, exc.message))
+                        continue
+                    if not isinstance(msg, AuthMessage):
+                        await self._send(conn, ErrorMessage("UNAUTHORIZED", "Authenticate first"))
+                        continue
+                    if secrets.compare_digest(msg.pin.encode(), self.config.pin.encode()):
+                        return msg.client_name
+                    failures += 1
+                    log.warning("wrong PIN from %s (%d/%d)", conn.remote_address,
+                                failures, self.max_auth_attempts)
+                    await self._send(conn, ErrorMessage("AUTH_FAILED", "Wrong PIN"))
+                    await asyncio.sleep(self.auth_fail_delay)
+                    if failures >= self.max_auth_attempts:
+                        await conn.close(CLOSE_AUTH_FAILED, "AUTH_FAILED")
+                        return None
+        except TimeoutError:
+            log.warning("auth timeout from %s", conn.remote_address)
+            await self._send(conn, ErrorMessage("AUTH_FAILED", "Authentication timed out"))
+            await conn.close(CLOSE_AUTH_FAILED, "AUTH_TIMEOUT")
+            return None
+
+    async def _promote(self, conn: ServerConnection, client_name: str) -> None:
+        """Make ``conn`` the active session, replacing (4002) any previous one."""
+        old = self.active
+        self.active = conn
+        if old is not None and old is not conn:
+            log.info("session %s replaced by %s", old.remote_address, conn.remote_address)
+            self._end_session()
+            # Don't await: a dead old socket could stall the new client for close_timeout.
+            task = asyncio.create_task(old.close(CLOSE_REPLACED, "REPLACED_BY_NEW_SESSION"))
+            self._bg.add(task)
+            task.add_done_callback(self._bg.discard)
+        self.sensitivity = 1.0
+        session_id = secrets.token_hex(4)
+        log.info("authenticated %s (%s) session=%s", conn.remote_address,
+                 client_name or "unnamed", session_id)
+        await self._send(conn, AuthOkMessage(session_id))
+
+    async def _serve_session(self, conn: ServerConnection) -> None:
+        while True:
+            raw = await conn.recv()
+            if self.active is not conn:
+                continue  # replaced: drop buffered frames until our 4002 close lands
+            try:
+                msg = parse_client_message(raw)
+                reply = self._dispatch(msg)
+            except ProtocolError as exc:
+                await self._send(conn, ErrorMessage(exc.code, exc.message))
+                continue
+            except ValueError as exc:
+                await self._send(conn, ErrorMessage("INVALID_PAYLOAD", str(exc)))
+                continue
+            except Exception:  # an OS input failure must not kill the session
+                log.exception("input dispatch failed")
+                continue
+            if reply is not None:
+                await self._send(conn, reply)
+
+    def _dispatch(self, msg: ClientMessage) -> ServerMessage | None:
+        inp = self.input
+        if isinstance(msg, MoveMessage):
+            sx, sy = self.ballistics.process(msg.dx, msg.dy, msg.dt,
+                                             dpi_scale=inp.get_dpi_scale(),
+                                             sensitivity=self.sensitivity)
+            if sx or sy:
+                inp.move_cursor_pixels(sx, sy)
+        elif isinstance(msg, ScrollMessage):
+            inp.scroll(msg.dx, msg.dy)
+        elif isinstance(msg, ClickMessage):
+            inp.mouse_click(msg.button, msg.count)
+        elif isinstance(msg, MouseButtonMessage):
+            inp.mouse_button(msg.button, msg.action)
+        elif isinstance(msg, TextMessage):
+            inp.send_text(msg.text)
+        elif isinstance(msg, KeyMessage):
+            inp.send_key(msg.key, list(msg.modifiers))
+        elif isinstance(msg, MediaMessage):
+            inp.media_action(msg.action)
+        elif isinstance(msg, ConfigMessage):
+            self.sensitivity = msg.sensitivity
+            log.info("session sensitivity set to %.2f", msg.sensitivity)
+        elif isinstance(msg, PingMessage):
+            return PongMessage(msg.ts)
+        elif isinstance(msg, AuthMessage):
+            log.debug("ignoring auth on an authenticated session")
+        return None
+
+    def _end_session(self) -> None:
+        """Release held input and clear pointer state. Never raises."""
+        try:
+            self.input.release_all()
+        except Exception:
+            log.exception("release_all failed")
+        self.ballistics.reset()
+        self.sensitivity = 1.0
+
+    @staticmethod
+    async def _send(conn: ServerConnection, msg: ServerMessage) -> None:
+        await conn.send(serialize_server_message(msg))

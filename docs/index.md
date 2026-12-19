@@ -1,0 +1,63 @@
+# Documentation Index (`docs/index.md`)
+
+> Master navigation guide for **Claude** (Phase 2 backend) and **Gemini** (Phase 1 architecture & Phase 3 Android frontend).
+> **Note:** No application code exists yet. Every `docs/` page describes the *planned* structure, functions, dependencies, and rules so implementation stays minimal and aligned.
+
+---
+
+## 1. Root Documents (Start Here)
+
+| File | Purpose | Primary Reader |
+| :--- | :--- | :--- |
+| [CLAUDE.md](../CLAUDE.md) | Concise Claude Code rules, scope, forbidden packages, and commands | Claude (Backend) |
+| [AGENTS.md](../AGENTS.md) | Shared multi-agent rules, tech choices, coding conventions, anti-complexity constraints | Both |
+| [CONTEXT.md](../CONTEXT.md) | Technical rationale, competitor findings, architecture diagram, and **authoritative wire contract (§6)** | Both |
+| [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md) | Sequential milestone checklist (`M2.1–M2.8`, `M3.1–M3.6`, Phase 4 TV validation) | Both |
+
+---
+
+## 2. Backend Docs (`docs/backend/` — Owned by Claude)
+
+| File | Planned Code Modules | What It Documents |
+| :--- | :--- | :--- |
+| [backend/overview.md](backend/overview.md) | `backend/pyproject.toml`, `__main__.py` | Architecture, module dependency graph, CLI flags, runtime dependencies, startup/shutdown flow |
+| [backend/protocol.md](backend/protocol.md) | `config.py`, `protocol.py` | Config file (`config.json`, **no database**), PIN generation, message dataclasses, validation rules, error codes |
+| [backend/input.md](backend/input.md) | `input_backend.py`, `win32_input.py`, `win32_keys.py`, `ballistics.py`, optional `precision_uia.py` | `InputBackend` protocol, `LoggingMockInputController`, Win32 `SendInput` structs, DPI & `absolute_delta`, Unicode/surrogates, atomic shortcuts, 3-zone velocity curve |
+| [backend/networking.md](backend/networking.md) | `server.py`, `discovery.py`, optional `tray.py` | WebSocket server (`TCP_NODELAY`, `/health`, `Origin` reject, PIN auth, takeover `4002`, `release_all()`), UDP `9877` discovery, optional `--tray` |
+| [backend/testing.md](backend/testing.md) | `backend/tests/test_*.py` | Mock-first test strategy, required test files and coverage checklist per milestone |
+
+---
+
+## 3. Frontend Docs (`docs/frontend/` — Owned by Gemini)
+
+| File | Planned Code Modules | What It Documents |
+| :--- | :--- | :--- |
+| [frontend/overview.md](frontend/overview.md) | `android/build.gradle.kts`, `MainActivity.kt` | Android architecture, unidirectional data flow, manual DI, dependencies, DataStore note (**no database**) |
+| [frontend/networking.md](frontend/networking.md) | `Messages.kt`, `SettingsStore.kt`, `UdpDiscoveryClient.kt`, `transport/*.kt` | Wire serialization, `RemoteTransport` seam, OkHttp WebSocket reconnect/close-code handling, `LoopbackMockTransport`, UDP broadcast client |
+| [frontend/touchpad.md](frontend/touchpad.md) | `GestureProcessor.kt`, `TouchpadScreen.kt`, `QuickControlsDock.kt` | `px -> mm` normalization, `historical` sampling, gesture state machine, drag cleanup, `systemGestureExclusion`, quick controls auto-repeat |
+| [frontend/keyboard-and-ui.md](frontend/keyboard-and-ui.md) | `KeyboardSheet.kt`, `ConnectionSheet.kt`, `RemoteViewModel.kt`, `Theme.kt` | Smart Input vs Live Keystroke modes, shortcut strip, discovery/PIN sheet, status badges, minimal settings, dark TV-room theme |
+| [frontend/testing.md](frontend/testing.md) | `android/app/src/test/...` | JVM unit tests, Compose UI tests via `LoopbackMockTransport`, and link to Phase 4 TV validation |
+
+---
+
+## 4. Why Is There No `database/` Folder or `database.md`?
+
+PcRemote is intentionally a **stateless, single-user home utility with no database** (no SQLite, Room, PostgreSQL, or SQLAlchemy).
+* **Backend state:** One small JSON file (`config.json` — port, optional 4-digit PIN, mouse mode, ballistics tuning). Documented in [backend/protocol.md](backend/protocol.md).
+* **Android state:** Key-value preferences (`DataStore` or `SharedPreferences` — last host IP/port, cached PIN, sensitivity, scroll speed, natural scroll, haptics). Documented in [frontend/networking.md](frontend/networking.md).
+
+---
+
+## 5. Quick Lookup: "I Need To..."
+
+| Task | Read This First |
+| :--- | :--- |
+| Check exact JSON fields, signs, or close codes | [CONTEXT.md](../CONTEXT.md) §6 |
+| Implement or change backend config / PIN / JSON parsing | [backend/protocol.md](backend/protocol.md) |
+| Implement Win32 `SendInput`, scroll, Unicode, or shortcuts | [backend/input.md](backend/input.md) |
+| Tune the 3-zone adaptive pointer curve | [backend/input.md](backend/input.md) |
+| Implement WebSocket lifecycle, auth, takeover, or UDP discovery | [backend/networking.md](backend/networking.md) |
+| Build Android WebSocket client or mock transport | [frontend/networking.md](frontend/networking.md) |
+| Build touchpad gestures (`px -> mm`, tap, scroll, drag) | [frontend/touchpad.md](frontend/touchpad.md) |
+| Build Android IME keyboard overlay & shortcuts | [frontend/keyboard-and-ui.md](frontend/keyboard-and-ui.md) |
+| Check which milestone comes next | [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md) |

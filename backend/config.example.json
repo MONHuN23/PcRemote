@@ -1,0 +1,16 @@
+{
+  "host": "0.0.0.0",
+  "ws_port": 9876,
+  "discovery_port": 9877,
+  "auth_enabled": true,
+  "pin": "4829",
+  "mouse_mode": "absolute_delta",
+  "ballistics": {
+    "v_low": 12.0,
+    "v_high": 140.0,
+    "g_min": 1.2,
+    "g_max": 14.0,
+    "power": 1.15
+  },
+  "precision_assist_enabled": false
+}

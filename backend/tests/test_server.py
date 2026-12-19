@@ -1,0 +1,441 @@
+"""End-to-end tests: real websockets clients against PcRemoteServer + LoggingMockInputController."""
+from __future__ import annotations
+
+import asyncio
+import json
+import socket
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any
+
+import pytest
+from websockets.asyncio.client import ClientConnection, connect
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+
+from pcremote.ballistics import PointerBallistics
+from pcremote.config import ServerConfig
+from pcremote.input_backend import LoggingMockInputController
+from pcremote.server import PcRemoteServer, set_tcp_nodelay
+
+PIN = "4829"
+
+
+class CountingBallistics(PointerBallistics):
+    def __init__(self) -> None:
+        self.resets = 0
+        super().__init__()
+
+    def reset(self) -> None:
+        self.resets = getattr(self, "resets", 0) + 1
+        super().reset()
+
+
+ServerFactory = Callable[..., Awaitable[PcRemoteServer]]
+
+
+@pytest.fixture
+async def make_server() -> AsyncIterator[ServerFactory]:
+    servers: list[PcRemoteServer] = []
+
+    async def factory(*, auth: bool = True, **kw: Any) -> PcRemoteServer:
+        cfg = ServerConfig(host="127.0.0.1", ws_port=0, auth_enabled=auth, pin=PIN)
+        kw.setdefault("auth_fail_delay", 0.01)
+        srv = PcRemoteServer(cfg, LoggingMockInputController(), CountingBallistics(),
+                             hostname="TEST-PC", **kw)
+        await srv.start()
+        servers.append(srv)
+        return srv
+
+    yield factory
+    for srv in servers:
+        await srv.stop()
+
+
+def mock(srv: PcRemoteServer) -> LoggingMockInputController:
+    assert isinstance(srv.input, LoggingMockInputController)
+    return srv.input
+
+
+def ws_connect(srv: PcRemoteServer, **kw: Any) -> Any:
+    return connect(f"ws://127.0.0.1:{srv.port}/ws", proxy=None, open_timeout=5, **kw)
+
+
+async def recv_json(ws: ClientConnection) -> dict[str, Any]:
+    return json.loads(await asyncio.wait_for(ws.recv(), 5))
+
+
+async def send_json(ws: ClientConnection, **msg: Any) -> None:
+    await ws.send(json.dumps(msg))
+
+
+async def login(ws: ClientConnection, pin: str = PIN) -> dict[str, Any]:
+    hello = await recv_json(ws)
+    assert hello["type"] == "hello"
+    if hello["auth_required"]:
+        await send_json(ws, type="auth", pin=pin, client_name="Pixel 9")
+    ok = await recv_json(ws)
+    assert ok["type"] == "auth_ok"
+    return ok
+
+
+async def sync(ws: ClientConnection, ts: int = 1) -> None:
+    """Round-trip a ping: every earlier frame has been dispatched once the pong arrives."""
+    await send_json(ws, type="ping", ts=ts)
+    assert await recv_json(ws) == {"type": "pong", "ts": ts}
+
+
+async def wait_closed(ws: ClientConnection) -> ConnectionClosed:
+    with pytest.raises(ConnectionClosed) as info:
+        while True:
+            await asyncio.wait_for(ws.recv(), 5)
+    return info.value
+
+
+async def http_get(port: int, path: str, extra: str = "") -> tuple[str, dict[str, str], str]:
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{extra}\r\n".encode())
+    await writer.drain()
+    raw = (await asyncio.wait_for(reader.read(), 5)).decode()
+    writer.close()
+    head, _, body = raw.partition("\r\n\r\n")
+    status, *lines = head.split("\r\n")
+    headers = {k.lower(): v.strip() for k, v in (ln.split(":", 1) for ln in lines)}
+    return status, headers, body
+
+
+# ---- HTTP layer --------------------------------------------------------------
+
+async def test_health_returns_json(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    status, headers, body = await http_get(srv.port, "/health")
+    assert status.startswith("HTTP/1.1 200")
+    assert headers["content-type"] == "application/json"
+    assert json.loads(body) == {"status": "ok", "app": "pcremote", "version": 1,
+                                "hostname": "TEST-PC"}
+
+
+async def test_origin_header_rejected_403(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    with pytest.raises(InvalidStatus) as info:
+        async with ws_connect(srv, origin="http://evil.example"):
+            pass
+    assert info.value.response.status_code == 403
+    status, _, _ = await http_get(srv.port, "/health", "Origin: http://evil.example\r\n")
+    assert status.startswith("HTTP/1.1 403")
+    assert mock(srv).events == []
+
+
+async def test_unknown_path_404(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    status, _, _ = await http_get(srv.port, "/nope")
+    assert status.startswith("HTTP/1.1 404")
+
+
+# ---- TCP_NODELAY ---------------------------------------------------------------
+
+async def test_tcp_nodelay_on_server_socket(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        assert srv.active is not None
+        sock = srv.active.transport.get_extra_info("socket")
+        assert sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY) != 0
+
+
+def test_set_tcp_nodelay_calls_setsockopt() -> None:
+    calls: list[tuple[int, ...]] = []
+
+    class FakeSock:
+        def setsockopt(self, *args: int) -> None:
+            calls.append(args)
+
+    class FakeTransport:
+        def get_extra_info(self, name: str) -> Any:
+            return FakeSock() if name == "socket" else None
+
+    class FakeConn:
+        transport = FakeTransport()
+
+    assert set_tcp_nodelay(FakeConn()) is True
+    assert calls == [(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)]
+
+
+# ---- auth state machine ------------------------------------------------------
+
+async def test_valid_pin_flow(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    async with ws_connect(srv) as ws:
+        hello = await recv_json(ws)
+        assert hello == {"type": "hello", "version": 1, "hostname": "TEST-PC",
+                         "auth_required": True}
+        await send_json(ws, type="auth", pin=PIN, client_name="Pixel 9")
+        ok = await recv_json(ws)
+        assert ok["type"] == "auth_ok"
+        assert len(ok["session_id"]) == 8
+        await send_json(ws, type="move", dx=5.0, dy=0.0, dt=8)
+        await sync(ws)
+        assert mock(srv).events and mock(srv).events[0][0] == "move"
+
+
+async def test_no_pin_flow_sends_auth_ok_immediately(make_server: ServerFactory) -> None:
+    srv = await make_server(auth=False)
+    async with ws_connect(srv) as ws:
+        hello = await recv_json(ws)
+        assert hello["auth_required"] is False
+        assert (await recv_json(ws))["type"] == "auth_ok"
+        await send_json(ws, type="click", button="left")
+        await sync(ws)
+        assert mock(srv).events == [("click", "left", 1)]
+
+
+async def test_wrong_pin_closes_4001_after_three_attempts(make_server: ServerFactory) -> None:
+    srv = await make_server(auth_fail_delay=0.05)
+    async with ws_connect(srv) as ws:
+        await recv_json(ws)
+        loop = asyncio.get_running_loop()
+        for _ in range(3):
+            t0 = loop.time()
+            await send_json(ws, type="auth", pin="0000")
+            err = await recv_json(ws)
+            assert err["type"] == "error" and err["code"] == "AUTH_FAILED"
+        closed = await wait_closed(ws)
+        assert loop.time() - t0 >= 0.05  # delay applied before the close
+        assert closed.rcvd is not None and closed.rcvd.code == 4001
+    assert srv.active is None
+
+
+async def test_correct_pin_after_one_wrong_attempt(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    async with ws_connect(srv) as ws:
+        await recv_json(ws)
+        await send_json(ws, type="auth", pin="1111")
+        assert (await recv_json(ws))["code"] == "AUTH_FAILED"
+        await send_json(ws, type="auth", pin=PIN)
+        assert (await recv_json(ws))["type"] == "auth_ok"
+
+
+async def test_auth_timeout_closes_4001(make_server: ServerFactory) -> None:
+    srv = await make_server(auth_timeout=0.2)
+    async with ws_connect(srv) as ws:
+        await recv_json(ws)
+        err = await recv_json(ws)
+        assert err["code"] == "AUTH_FAILED"
+        closed = await wait_closed(ws)
+        assert closed.rcvd is not None and closed.rcvd.code == 4001
+
+
+async def test_unauthenticated_move_rejected(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    async with ws_connect(srv) as ws:
+        await recv_json(ws)
+        await send_json(ws, type="move", dx=3.0, dy=1.0, dt=8)
+        err = await recv_json(ws)
+        assert err["type"] == "error" and err["code"] == "UNAUTHORIZED"
+        await send_json(ws, type="ping", ts=5)
+        assert (await recv_json(ws))["code"] == "UNAUTHORIZED"
+        await ws.send("{not json")
+        assert (await recv_json(ws))["code"] == "INVALID_JSON"
+        await send_json(ws, type="auth", pin=PIN)  # still allowed to authenticate
+        assert (await recv_json(ws))["type"] == "auth_ok"
+    assert mock(srv).events == []
+
+
+def test_auth_enabled_without_pin_refused() -> None:
+    with pytest.raises(ValueError):
+        PcRemoteServer(ServerConfig(auth_enabled=True, pin=""), LoggingMockInputController())
+
+
+# ---- takeover & cleanup -------------------------------------------------------
+
+async def test_clean_session_takeover(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    inp = mock(srv)
+    async with ws_connect(srv) as a:
+        await login(a)
+        await send_json(a, type="mouse_button", button="left", action="down")
+        await send_json(a, type="move", dx=4.0, dy=0.0, dt=8)
+        await sync(a)
+        assert inp.held_buttons == {"left"}
+        resets_before = srv.ballistics.resets  # type: ignore[attr-defined]
+
+        async with ws_connect(srv) as b:
+            await login(b)
+            closed = await wait_closed(a)
+            assert closed.rcvd is not None and closed.rcvd.code == 4002
+            assert closed.rcvd.reason == "REPLACED_BY_NEW_SESSION"
+            assert inp.held_buttons == set()
+            assert ("mouse_button", "left", "up") in inp.events
+            assert srv.ballistics.resets > resets_before  # type: ignore[attr-defined]
+
+            n = len(inp.events)
+            await send_json(b, type="move", dx=-6.0, dy=2.0, dt=8)
+            await sync(b)
+            assert inp.events[n][0] == "move" and inp.events[n][1] < 0
+            assert srv.active is not None
+    await asyncio.sleep(0.05)
+    assert srv.active is None
+
+
+async def test_abrupt_disconnect_mid_drag_releases(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    inp = mock(srv)
+    ws = await ws_connect(srv)
+    await login(ws)
+    await send_json(ws, type="mouse_button", button="left", action="down")
+    await send_json(ws, type="move", dx=0.3, dy=0.1, dt=8)
+    await sync(ws)
+    assert inp.held_buttons == {"left"}
+    resets_before = srv.ballistics.resets  # type: ignore[attr-defined]
+    ws.transport.abort()  # no close frame: simulates Wi-Fi drop
+    for _ in range(100):
+        if srv.active is None:
+            break
+        await asyncio.sleep(0.02)
+    assert srv.active is None
+    assert inp.held_buttons == set()
+    assert inp.events[-1] == ("mouse_button", "left", "up")
+    assert srv.ballistics.resets > resets_before  # type: ignore[attr-defined]
+    assert srv.ballistics.rem_x == 0.0 and srv.ballistics.rem_y == 0.0
+
+
+async def test_pending_unauthenticated_client_does_not_end_active_session(
+        make_server: ServerFactory) -> None:
+    srv = await make_server()
+    inp = mock(srv)
+    async with ws_connect(srv) as a:
+        await login(a)
+        await send_json(a, type="mouse_button", button="left", action="down")
+        await sync(a)
+        async with ws_connect(srv) as b:
+            await recv_json(b)  # hello only; never authenticates
+        await sync(a, 2)
+        assert inp.held_buttons == {"left"}
+
+
+# ---- dispatch ------------------------------------------------------------------
+
+async def test_full_dispatch(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    inp = mock(srv)
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        frames: list[dict[str, Any]] = [
+            {"type": "move", "dx": 10.0, "dy": 5.0, "dt": 8},
+            {"type": "click", "button": "right", "count": 2},
+            {"type": "mouse_button", "button": "middle", "action": "down"},
+            {"type": "mouse_button", "button": "middle", "action": "up"},
+            {"type": "scroll", "dx": 0.0, "dy": -0.35},
+            {"type": "text", "text": "sci-fi 🚀"},
+            {"type": "key", "key": "t", "modifiers": ["ctrl", "shift"]},
+            {"type": "media", "action": "volume_up"},
+        ]
+        for f in frames:
+            await ws.send(json.dumps(f))
+        await sync(ws, 1734601234567)
+        kinds = [e[0] for e in inp.events]
+        assert kinds == ["move", "click", "mouse_button", "mouse_button", "scroll",
+                         "text", "key", "media"]
+        move = inp.events[0]
+        assert move[1] > 0 and move[2] > 0
+        assert inp.events[1:] == [
+            ("click", "right", 2),
+            ("mouse_button", "middle", "down"),
+            ("mouse_button", "middle", "up"),
+            ("scroll", 0.0, -0.35),
+            ("text", "sci-fi 🚀"),
+            ("key", "t", ("ctrl", "shift")),
+            ("media", "volume_up"),
+        ]
+
+
+async def test_config_scales_move_gain(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    inp = mock(srv)
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        await send_json(ws, type="move", dx=10.0, dy=0.0, dt=100)  # dt>=80 resets each time
+        await send_json(ws, type="config", sensitivity=2.0)
+        await send_json(ws, type="move", dx=10.0, dy=0.0, dt=100)
+        await sync(ws)
+        assert srv.sensitivity == 2.0
+        (_, x1, _), (_, x2, _) = inp.events
+        assert x2 == 2 * x1
+
+
+async def test_malformed_payloads_do_not_disconnect(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        await ws.send("{oops")
+        assert (await recv_json(ws))["code"] == "INVALID_JSON"
+        await send_json(ws, type="teleport")
+        assert (await recv_json(ws))["code"] == "UNKNOWN_TYPE"
+        await send_json(ws, type="key", key="capslock")
+        err = await recv_json(ws)
+        assert err["code"] == "INVALID_PAYLOAD" and "capslock" in err["message"]
+        await send_json(ws, type="config", sensitivity=9.0)
+        assert (await recv_json(ws))["code"] == "INVALID_PAYLOAD"
+        await sync(ws, 42)  # still connected and authenticated
+        assert srv.active is not None
+
+
+async def test_input_backend_failure_keeps_session(make_server: ServerFactory) -> None:
+    srv = await make_server()
+
+    def boom(*_: Any) -> None:
+        raise OSError("SendInput blocked")
+
+    mock(srv).send_text = boom  # type: ignore[method-assign,assignment]
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        await send_json(ws, type="text", text="hi")
+        await sync(ws)
+        assert srv.active is not None
+
+
+async def test_stop_releases_held_buttons(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    inp = mock(srv)
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        await send_json(ws, type="mouse_button", button="right", action="down")
+        await sync(ws)
+        await srv.stop()
+        await wait_closed(ws)
+    assert inp.held_buttons == set()
+
+
+# ---- CLI entry point -----------------------------------------------------------
+
+def test_build_input_backend_dry_run_uses_mock() -> None:
+    from pcremote.__main__ import build_input_backend
+
+    cfg = ServerConfig(dry_run=True)
+    assert isinstance(build_input_backend(cfg), LoggingMockInputController)
+
+
+async def test_run_serves_until_cancelled() -> None:
+    from pcremote.__main__ import run
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    inp = LoggingMockInputController()
+    cfg = ServerConfig(host="127.0.0.1", ws_port=port, auth_enabled=False)
+    task = asyncio.create_task(run(cfg, inp))
+    for _ in range(100):
+        try:
+            status, _, _ = await http_get(port, "/health")
+            break
+        except OSError:
+            await asyncio.sleep(0.02)
+    assert status.startswith("HTTP/1.1 200")
+    async with connect(f"ws://127.0.0.1:{port}/ws", proxy=None) as ws:
+        await login(ws)
+        await send_json(ws, type="mouse_button", button="left", action="down")
+        await sync(ws)
+        task.cancel()  # what asyncio.run does on Ctrl+C
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert inp.held_buttons == set()
+    with pytest.raises(OSError):
+        await http_get(port, "/health")

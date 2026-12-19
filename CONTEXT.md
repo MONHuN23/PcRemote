@@ -1,0 +1,411 @@
+# CONTEXT.md — Technical Reference & Communication Contract
+
+## 1. Project Goals & Scope
+
+**PcRemote** is a lightweight, personal Android-to-Windows wireless touchpad and keyboard designed specifically for controlling a Windows PC connected to a living-room television from a couch over home Wi-Fi.
+
+### Core Priorities
+1. **Simplicity:** Minimal dependencies, single-user home LAN focus, zero cloud/account/database bloat.
+2. **Responsiveness:** Smooth 60–120 Hz cursor tracking with `TCP_NODELAY` WebSocket transport and sub-pixel movement precision.
+3. **Adaptive Pointer Feel:** Velocity-based 3-zone pointer ballistics enabling both effortless cross-TV cursor sweeps and micro-precision targeting of small browser UI controls.
+4. **Couch Ergonomics:** Full-screen dark-themed touchpad (~80–85% of screen), thumb-friendly quick controls (volume, mute, scroll, browser back/forward), and frictionless native Android keyboard input.
+5. **Clean Agent Handoff:** Strict wire contract between the Windows Python backend (implemented first by **Claude**) and the Android Jetpack Compose client (implemented second by **Gemini**).
+
+### Explicit Non-Goals (Out of Scope)
+Screen mirroring, remote desktop streaming, IR/NFC controls, voice commands, cloud servers, user accounts, multi-OS backend support, plugin/Lua engines, specialized app remotes, TLS certificate infrastructure, and complex configuration screens.
+
+---
+
+## 2. Competitor Research Summary & Design Takeaways
+
+Research into public documentation, source repositories, CVE advisories, and user forums yielded the following evidence-based lessons:
+
+| Solution | Architecture | Confirmed Issues / CVEs | Reported User Complaints | UX Limitations & Bloat | How PcRemote Improves |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Unified Remote** | C++ Windows server, embedded Lua scripting engine, TCP/UDP `9512`, UDP discovery `9511`, HTTP web UI `9510`, optional custom input driver. | **CVE-2023-52252**: Wildcard CORS on port `9510` + Lua upload enabled unauthenticated RCE via browser visits. | Idle disconnects after PC sleep; cursor stutter/conflicts from the custom Windows input driver; firewall dropouts. | 90+ Lua remotes, cloud accounts, IR/NFC/WoL, cluttered menus, paywalled controls. | No scripting engine, no custom kernel/input driver (pure Win32 `SendInput`), reject browser `Origin` headers, single focused touchpad UI. |
+| **KDE Connect** | Qt/C++ daemon on Windows (`windowsremoteinput.cpp` -> `SendInput`), Kotlin Android app, JSON packets over TLS TCP (`1714–1764`), UDP `1716`. | Stuck modifier keys (`Ctrl`/`Alt`/`Shift`) when state packets drop (`kdeconnect.mousepad.request`); DPI scaling cursor jumps on Windows. | Heavy ~150–300 MB Qt dependency footprint on Windows; wide 50-port firewall range; background sleep drops. | Multi-purpose sync suite (SMS, clipboard, file share, notifications) burying the touchpad 3 taps deep. | Single TCP port (`9876`) + 1 UDP port (`9877`); atomic `key`+`modifiers` packets + mandatory disconnect state release; opens directly into touchpad. |
+| **Remote Mouse** | Proprietary Windows service + mobile client over TCP/UDP. | **CVE-2021-27573** ("Mouse Trap" unauthenticated UDP RCE/keystroke injection); **CVE-2021-35448** & **CVE-2021-47792** (Windows service LPE). | Aggressive paywalls/subscriptions gating landscape mode, media keys, and function keys; pop-up ads. | Runs as an elevated `SYSTEM` service unnecessarily, widening attack/privilege impact. | Runs as standard user process (no `SYSTEM` service), simple optional 4-digit home PIN, zero ads/paywalls. |
+| **Unrud / remote-touchpad** | Go server (`SendInput`) + mobile web browser PWA over single WebSocket (`m dx,dy` stream). | None major; clean lightweight reference showing single-WebSocket viability. | Linear `MoveSpeed` multiplier feels either sluggish on long 4K sweeps or twitchy on tiny buttons. | Mobile browsers hijack edge swipes (Android Back / pull-to-refresh) and lack crisp native haptics. | Native Jetpack Compose app with `systemGestureExclusion`, native haptics, and 3-zone physical `mm/s` adaptive ballistics. |
+
+---
+
+## 3. Finalized Architecture
+
+```mermaid
+flowchart LR
+    subgraph Android["Android Client (Kotlin + Jetpack Compose)"]
+        Touch["Touchpad Gesture Tracker<br/>(Historical samples, px -> mm)"]
+        Controls["Quick Controls &<br/>Native IME Keyboard"]
+        WSClient["OkHttp WebSocket Client<br/>+ UDP Broadcast Discovery"]
+        Touch --> WSClient
+        Controls --> WSClient
+    end
+
+    subgraph Network["Local Home Wi-Fi LAN"]
+        UDP["UDP Port 9877<br/>(Subnet Broadcast -> Unicast Reply)"]
+        WS["WebSocket ws://IP:9876/ws<br/>(JSON frames, TCP_NODELAY=1)"]
+    end
+
+    subgraph Windows["Windows Backend (Python 3.11+)"]
+        Disc["Asyncio UDP Discovery Responder"]
+        WSServer["websockets Asyncio Server<br/>(PIN Auth, Clean Takeover, Health)"]
+        Ballistics["3-Zone Pointer Ballistics<br/>(mm/s velocity + sub-pixel accumulator)"]
+        Input["Win32 ctypes SendInput<br/>(Per-Monitor DPI V2, Unicode, Wheel)"]
+        Disc <--> UDP
+        WS <--> WSServer
+        WSServer --> Ballistics
+        Ballistics --> Input
+        WSServer --> Input
+    end
+
+    WSClient <--> UDP
+    WSClient <--> WS
+```
+
+---
+
+## 4. Technology Decisions & Rationale
+
+### Windows Backend (Claude — Phase 2)
+* **Python 3.11+ with `websockets >= 14.0` (`websockets.asyncio.server`)**: Single required third-party networking package. At 60–120 Hz, JSON parsing + `ctypes` dispatch takes ~0.15 ms per frame (< 2% of a 60 Hz frame budget).
+* **Direct `ctypes` Win32 `SendInput` (`user32.dll`)**: Zero external input libraries. **Do not use `pyautogui` or `pynput`** (`pyautogui` injects a default 100 ms sleep per call and lacks clean high-resolution wheel and surrogate-pair Unicode control).
+* **`TCP_NODELAY = 1` on every WebSocket client socket**: Mandatory. Prevents Nagle's algorithm + Windows TCP Delayed ACK from adding 40–200 ms stutter spikes to small 45-byte movement frames.
+* **UDP Subnet Broadcast + Unicast Reply (Port `9877`, Python `asyncio.DatagramProtocol`)**: Chosen over mDNS (`zeroconf` + Android `NsdManager`). Requires **zero** external packages, avoids Android `MulticastLock` / OEM `NsdManager` resolution bugs, and inherently solves multi-NIC routing on Windows hosts running WSL, Hyper-V, Docker, or VPN virtual adapters (Android reads the routable LAN IP directly from the incoming unicast UDP reply packet).
+* **Lightweight Home Authentication**: Plain `ws://` (no self-signed TLS/certificate pinning overhead on a private home WPA2/WPA3 network) with an optional 4-digit PIN (generated once into `config.json`, entered once on the phone and cached thereafter, disableable via `"auth_enabled": false` or `--no-pin`) plus HTTP `Origin` header rejection to block browser tab Cross-Site WebSocket Hijacking.
+* **Optional System Tray (`pystray` + `Pillow`)**: Kept strictly optional behind `--tray` so core server tests and console execution require only `websockets`.
+
+### Android Client (Gemini — Phase 3)
+* **Kotlin + Jetpack Compose (Material 3)**: Declarative UI, dark OLED/TV-room palette by default, `Modifier.pointerInput` with `PointerInputChange.historical` sub-frame touch access, and `Modifier.systemGestureExclusion()` on touchpad edges.
+* **OkHttp (`4.12+`) WebSocket + `kotlinx.serialization-json`**: Lightweight, battle-tested WebSocket client with native `pingInterval` keepalive and fast reflection-free JSON serialization.
+* **Jetpack DataStore (or `SharedPreferences`)**: Stores last connected host IP/port, saved 4-digit PIN, pointer sensitivity, scroll speed, natural-scroll preference, and haptics toggle. No SQLite/Room database needed.
+
+---
+
+## 5. Important Implementation Decisions
+
+### 5.1 Solving Win32 `SendInput` Double-Acceleration (`absolute_delta` Mode)
+Per Microsoft `MOUSEINPUT` documentation, calling `SendInput` with relative `MOUSEEVENTF_MOVE` passes deltas through Windows' OS pointer ballistics (*"Enhance pointer precision"*, enabled by default on Windows 10/11), multiplying deltas above 6 or 10 units by 2x or 4x. Combining OS threshold jumps with our own adaptive curve causes erratic cursor leaps.
+
+**Solution:**
+1. Call `SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)` (`-4`) at backend startup.
+2. Compute accelerated movement `(dx_px, dy_px)` in floating-point physical pixels and accumulate fractional remainders (`rem_x`, `rem_y`) so slow `< 1 px/frame` movements glide smoothly without integer truncation loss.
+3. Read current physical cursor coordinates via `GetCursorPos(&pt)` (allowing seamless simultaneous use of a physical desktop mouse), add integer `(step_x, step_y)`, clamp to the virtual desktop (`SM_XVIRTUALSCREEN`, `SM_YVIRTUALSCREEN`, `SM_CXVIRTUALSCREEN`, `SM_CYVIRTUALSCREEN`), and inject `SendInput` with `MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` using pixel-center normalization:
+   ```python
+   norm_x = ((target_x - v_left) * 65536 + 32768) // v_width
+   norm_y = ((target_y - v_top) * 65536 + 32768) // v_height
+   ```
+4. Expose `"mouse_mode": "absolute_delta"` (default) and `"relative_raw"` (optional fallback using plain `MOUSEEVENTF_MOVE`) in `config.json`.
+
+### 5.2 Hybrid Split for Adaptive Pointer Sensitivity (3-Zone Ballistics)
+* **Android measures physical distance & hardware time:** Android converts raw touch pixels into physical **millimeters** (`dx_mm = dx_px / xdpi * 25.4`, `dy_mm = dy_px / ydpi * 25.4`) and computes `dt_ms` from hardware touch timestamps (`PointerInputChange.uptimeMillis`, not wall-clock arrival time), batching samples once per display frame (~8–16 ms, 60–120 Hz). This eliminates phone PPI differences and Wi-Fi packet-burst velocity distortion.
+* **Windows computes velocity gain & DPI scaling:** Windows computes instantaneous physical speed $v_{\text{raw}} = \frac{\sqrt{dx^2 + dy^2}}{dt / 1000}$ in **mm/s**, smooths it with a 3-sample EMA ($\alpha = 0.5$, reset if idle $> 80\text{ ms}$ or direction reverses $> 90^\circ$), and evaluates a $C^1$-continuous 3-zone gain curve (in base logical px/mm before multiplying by `dpi_scale * session_sensitivity`):
+  1. **Zone 1 — Micro-Precision ($v < 12\text{ mm/s}$):** Flat low gain $G_{\text{min}} = 1.2\text{ px/mm}$ for effortless sub-pixel targeting of tiny buttons.
+  2. **Zone 2 — Smooth Browsing Ramp ($12 \le v < 140\text{ mm/s}$):**
+     $$G(v) = G_{\text{min}} + (G_{\text{max}} - G_{\text{min}}) \cdot \left(\frac{v - 12}{140 - 12}\right)^{1.15}$$
+  3. **Zone 3 — Fast Traversal Ceiling ($v \ge 140\text{ mm/s}$):** Capped at $G_{\text{max}} = 14.0\text{ px/mm}$ so a 40 mm thumb flick crosses a 1080p/4K TV predictably without overshooting.
+
+### 5.3 Critical Evaluation of UI Automation (UIA) Precision Assistance
+* **Finding:** Calling `IUIAutomation::ElementFromPoint` against Chromium browsers (Chrome, Edge) triggers Chromium's Full Accessibility Mode (`AXMode`), forcing continuous DOM tree serialization and IPC flushing on dynamic pages like YouTube, while completely missing `<canvas>` and custom video player controls. Furthermore, cursor coordinate *snapping* creates frustrating gravity wells around adjacent links, tabs, and search fields, and topmost transparent HWND overlays flicker over fullscreen video.
+* **Decision:** **Do not implement cursor snapping or visual highlight overlays.** Zone 1 of the adaptive ballistics curve provides universal, zero-latency precision across all apps. If Phase 2 Milestone M2.8 (Optional Precision Assistance) is included, it must be **disabled by default (`"precision_assist_enabled": false`)**, execute strictly asynchronously on an isolated STA background thread at $\le 10\text{ Hz}$ only when $v < 25\text{ mm/s}$, and apply subtle **gain dampening** (`0.55x` sticky-target friction over small $\le 40\times 40\text{ logical px}$ buttons/links, excluding text inputs) rather than cursor warping.
+
+### 5.4 Android Native Soft Keyboard Strategy (Dual-Mode Input)
+Android soft keyboards (Gboard, Samsung Keyboard) use `InputConnection` composing spans rather than raw `KeyEvent`s, and predictive backspace sequences break browser address-bar inline autocomplete. The Keyboard Overlay therefore provides:
+1. **Default Smart Text Bar (Swipe / Voice / Autocorrect friendly):** Focused native `OutlinedTextField` where the user types or voice-dictates full queries on the phone and taps Gboard's `Send`/`Enter` action -> dispatches one atomic `text` message (+ optional `key: "enter"`).
+2. **Live Keystroke Toggle:** Switches to an auto-correct-disabled sentinel buffer that immediately streams single typed characters (`text`) and `Backspace` (`key: "backspace"`) as pressed.
+3. **Shortcut & Special Keys Strip:** Direct one-tap pills above the IME for `Esc`, `Tab`, `Backspace` (hold-repeat), `Enter`, Arrows, `Space`, `F` (fullscreen), `Ctrl+T`, `Ctrl+W`, and `Ctrl+L`.
+
+### 5.5 Clean Session Takeover & Mandatory Disconnect Cleanup
+* **Clean Takeover:** Because a phone waking from sleep or switching 2.4/5 GHz Wi-Fi bands often reconnects before the prior TCP socket times out, a newly authenticated WebSocket connection **replaces** any existing active session (closing the old socket with WebSocket close code `4002` `"REPLACED_BY_NEW_SESSION"`).
+* **Mandatory Input Reset:** Whenever a session ends or is replaced (`finally:` block), the backend **must** release any currently depressed mouse buttons (`left`, `right`, `middle`) and reset ballistics state so Windows never suffers a stuck drag or stuck key.
+
+---
+
+## 6. Wire Protocol & Backend/UI Contract (v1)
+
+All messages are UTF-8 JSON objects containing a top-level `"type"` string (`snake_case` keys throughout).
+
+### 6.1 Discovery Protocol (UDP Port `9877`)
+* **Client Broadcast Probe** (sent to active Wi-Fi subnet broadcast address, e.g. `192.168.1.255:9877`, and `255.255.255.255:9877`):
+  ```json
+  {
+    "type": "discover",
+    "app": "pcremote",
+    "version": 1
+  }
+  ```
+* **Server Unicast Reply** (sent directly to sender `(ip, port)`):
+  ```json
+  {
+    "type": "announce",
+    "app": "pcremote",
+    "version": 1,
+    "hostname": "LIVINGROOM-PC",
+    "ws_port": 9876,
+    "auth_required": true
+  }
+  ```
+
+### 6.2 HTTP Health Endpoint & WebSocket Endpoint (TCP Port `9876`)
+* **Health Check:** `GET http://<ip>:9876/health` -> `200 OK` (`application/json`):
+  ```json
+  {
+    "status": "ok",
+    "app": "pcremote",
+    "version": 1,
+    "hostname": "LIVINGROOM-PC"
+  }
+  ```
+* **WebSocket Endpoint:** `ws://<ip>:9876/ws`
+  * Requests containing an HTTP `Origin` header are rejected during handshake with `403 Forbidden`.
+  * Server sets `TCP_NODELAY = 1` on the accepted TCP socket.
+  * Protocol-level WebSocket Ping/Pong keepalive runs every `15s` (`10s` timeout).
+
+### 6.3 Connection & Authentication Lifecycle
+
+1. **`hello` (Server -> Client, sent immediately on connect):**
+   ```json
+   {
+     "type": "hello",
+     "version": 1,
+     "hostname": "LIVINGROOM-PC",
+     "auth_required": true
+   }
+   ```
+   *(If `auth_required` is `false`, the server immediately follows `hello` with `auth_ok` and accepts input commands right away.)*
+
+2. **`auth` (Client -> Server, required within 10s when `auth_required` is `true`):**
+   ```json
+   {
+     "type": "auth",
+     "pin": "4829",
+     "client_name": "Pixel 9"
+   }
+   ```
+
+3. **`auth_ok` (Server -> Client):**
+   ```json
+   {
+     "type": "auth_ok",
+     "session_id": "f47ac10b"
+   }
+   ```
+   *(On wrong PIN: server sends `error` with `"code": "AUTH_FAILED"`, delays 500 ms, and closes with WebSocket code `4001` after 3 failed attempts or auth timeout.)*
+
+### 6.4 Client -> Server Input & Control Messages
+
+1. **Relative Pointer Move (`move`)**
+   * `dx`, `dy`: `float`, finger movement in **millimeters** (`+dx` = right, `+dy` = down).
+   * `dt`: `int`, elapsed hardware touch duration in **milliseconds** (clamped by server to `[1, 100]`).
+   ```json
+   {
+     "type": "move",
+     "dx": 1.85,
+     "dy": -0.62,
+     "dt": 8
+   }
+   ```
+
+2. **Mouse Click (`click`)**
+   * `button`: `"left" | "right" | "middle"`
+   * `count`: `1 | 2` (optional, default `1`)
+   ```json
+   {
+     "type": "click",
+     "button": "left",
+     "count": 1
+   }
+   ```
+
+3. **Mouse Button Press/Release for Dragging (`mouse_button`)**
+   * `button`: `"left" | "right" | "middle"`
+   * `action`: `"down" | "up"`
+   ```json
+   {
+     "type": "mouse_button",
+     "button": "left",
+     "action": "down"
+   }
+   ```
+
+4. **Two-Finger & Button Scroll (`scroll`)**
+   * `dx`, `dy`: `float`, wheel notch units where `1.0` = `120` Win32 `WHEEL_DELTA` (fractional values like `0.25` -> `30` supported for smooth high-resolution scrolling).
+   * **Wire Sign Convention:**
+     * `dy > 0`: Scroll **UP** (toward top of document; positive `MOUSEEVENTF_WHEEL`).
+     * `dy < 0`: Scroll **DOWN** (toward bottom of document; negative `MOUSEEVENTF_WHEEL`).
+     * `dx > 0`: Scroll **RIGHT** (positive `MOUSEEVENTF_HWHEEL`).
+     * `dx < 0`: Scroll **LEFT** (negative `MOUSEEVENTF_HWHEEL`).
+   ```json
+   {
+     "type": "scroll",
+     "dx": 0.0,
+     "dy": -0.35
+   }
+   ```
+
+5. **Unicode Text Injection (`text`)**
+   * `text`: UTF-8 string (`1..1024` chars), injected on Windows via `KEYEVENTF_UNICODE` (including UTF-16 surrogate pairs for emojis/symbols).
+   ```json
+   {
+     "type": "text",
+     "text": "sci-fi movies 4k"
+   }
+   ```
+
+6. **Special Key & Keyboard Shortcut (`key`)**
+   * Atomic tap: presses `modifiers` down in order, taps `key` down/up, releases `modifiers` in reverse order.
+   * `key` allowed values:
+     * Editing/Nav: `"enter"`, `"escape"`, `"backspace"`, `"delete"`, `"tab"`, `"space"`, `"up"`, `"down"`, `"left"`, `"right"`, `"home"`, `"end"`, `"page_up"`, `"page_down"`
+     * System/Browser: `"browser_back"`, `"browser_forward"`, `"win"`, `"f1"`..`"f12"`
+     * Alphanumeric/Symbol (for shortcuts): `"a"`..`"z"`, `"0"`..`"9"`, `"plus"`, `"minus"`
+   * `modifiers`: array of `"ctrl" | "shift" | "alt" | "win"` (optional, default `[]`).
+   ```json
+   {
+     "type": "key",
+     "key": "t",
+     "modifiers": ["ctrl"]
+   }
+   ```
+
+7. **Volume & Media Control (`media`)**
+   * `action`: `"volume_up" | "volume_down" | "volume_mute" | "play_pause" | "next_track" | "prev_track"`
+   ```json
+   {
+     "type": "media",
+     "action": "volume_up"
+   }
+   ```
+
+8. **Session Sensitivity Configuration (`config`)**
+   * `sensitivity`: `float` in `[0.25, 4.0]` (default `1.0`), scales the output gain of the pointer ballistics curve without distorting input `mm/s` zone thresholds.
+   ```json
+   {
+     "type": "config",
+     "sensitivity": 1.25
+   }
+   ```
+
+9. **Application Latency Ping (`ping`)**
+   ```json
+   {
+     "type": "ping",
+     "ts": 1734601234567
+   }
+   ```
+
+### 6.5 Server -> Client Status & Error Messages
+
+1. **Latency Pong (`pong`)**
+   ```json
+   {
+     "type": "pong",
+     "ts": 1734601234567
+   }
+   ```
+
+2. **Error Notification (`error`)**
+   * `code`: `"AUTH_FAILED" | "UNAUTHORIZED" | "INVALID_JSON" | "UNKNOWN_TYPE" | "INVALID_PAYLOAD"`
+   * Non-auth errors (`INVALID_JSON`, `UNKNOWN_TYPE`, `INVALID_PAYLOAD`) return `error` **without** closing an authenticated WebSocket session.
+   ```json
+   {
+     "type": "error",
+     "code": "INVALID_PAYLOAD",
+     "message": "Unsupported key identifier: 'capslock'"
+   }
+   ```
+
+3. **Custom WebSocket Close Codes**
+   * `4001`: Authentication failed or timed out (Android client must **not** auto-retry blindly; prompt user to check PIN).
+   * `4002`: Session replaced by a newer authenticated connection (Android client stops auto-reconnecting and shows `"Connected elsewhere / Disconnected"`).
+
+### 6.6 Mock Backend & Independent Testing Strategy
+* **Backend `--dry-run` Mode:** `python -m pcremote --dry-run` runs the full UDP discovery + WebSocket server using `LoggingMockInputController` instead of `Win32InputController`, allowing automated integration tests and Android emulator testing on the developer's PC without hijacking the physical cursor.
+* **Android `LoopbackMockTransport`:** Implements the `RemoteTransport` Kotlin interface entirely in-memory so Compose UI tests and offline UI development can exercise discovery, PIN pairing, gesture dispatch, and reconnection flows before connecting to a live Windows host.
+
+---
+
+## 7. Proposed Repository Structure
+
+```text
+PcRemote/
+├── AGENTS.md
+├── CONTEXT.md
+├── IMPLEMENTATION_PLAN.md
+├── backend/                      # Phase 2 — Owned by Claude (Python 3.11+)
+│   ├── pyproject.toml
+│   ├── config.example.json
+│   ├── src/
+│   │   └── pcremote/
+│   │       ├── __init__.py
+│   │       ├── __main__.py       # CLI entry (--host, --port, --no-pin, --dry-run, --tray)
+│   │       ├── config.py         # Config load/save & initial 4-digit PIN generation
+│   │       ├── protocol.py       # JSON parsing, schema validation & message dataclasses
+│   │       ├── ballistics.py     # 3-zone velocity curve (mm/s) & sub-pixel accumulator
+│   │       ├── input_backend.py  # InputBackend protocol + LoggingMockInputController
+│   │       ├── win32_input.py    # ctypes SendInput (mouse, wheel, unicode, vk, DPI)
+│   │       ├── win32_keys.py     # canonical key name -> VK_* tables, extended-key set
+│   │       ├── precision_uia.py  # Optional off-by-default STA UIA gain dampener
+│   │       ├── discovery.py      # Asyncio UDP port 9877 discovery responder
+│   │       ├── server.py         # WebSocket server (TCP_NODELAY, auth, takeover, cleanup)
+│   │       └── tray.py           # Optional system tray wrapper (pystray)
+│   └── tests/
+│       ├── test_protocol.py
+│       ├── test_ballistics.py
+│       ├── test_win32_mapping.py
+│       ├── test_discovery.py
+│       └── test_server.py
+└── android/                      # Phase 3 — Owned by Gemini (Kotlin + Compose)
+    ├── build.gradle.kts
+    ├── settings.gradle.kts
+    └── app/
+        ├── build.gradle.kts
+        └── src/
+            ├── main/java/com/pcremote/client/
+            │   ├── MainActivity.kt
+            │   ├── protocol/Messages.kt
+            │   ├── data/
+            │   │   ├── SettingsStore.kt
+            │   │   ├── UdpDiscoveryClient.kt
+            │   │   └── transport/
+            │   │       ├── RemoteTransport.kt
+            │   │       ├── OkHttpWebSocketTransport.kt
+            │   │       └── LoopbackMockTransport.kt
+            │   └── ui/
+            │       ├── RemoteViewModel.kt
+            │       ├── touchpad/TouchpadScreen.kt
+            │       ├── touchpad/GestureProcessor.kt
+            │       ├── controls/QuickControlsDock.kt
+            │       ├── keyboard/KeyboardSheet.kt
+            │       ├── connection/ConnectionSheet.kt
+            │       └── theme/Theme.kt
+            └── test/java/com/pcremote/client/
+                ├── ProtocolTest.kt
+                ├── GestureProcessorTest.kt
+                └── RemoteViewModelTest.kt
+```
+
+---
+
+## 8. Known Limitations
+
+1. **Windows UIPI (User Interface Privilege Isolation):** Because the Python backend runs as a standard (non-elevated) user process for safety and zero-UAC startup friction, Windows blocks `SendInput` when an elevated Administrator window (e.g., Task Manager, Registry Editor, or a UAC prompt) is in the foreground. Users who specifically want to control elevated windows can optionally launch the backend as Administrator.
+2. **Router AP / Client Isolation:** Guest Wi-Fi networks or routers with "AP Isolation" enabled block peer-to-peer LAN traffic (both UDP discovery and WebSocket TCP connections). Both PC and phone must be on the same standard home LAN/VLAN.
+3. **3D Games Using Raw Relative Mouse Input (`WM_INPUT`):** The default `absolute_delta` mode targets desktop/TV web browsing with zero OS double-acceleration; 3D first-person games that ignore cursor coordinates require switching `"mouse_mode"` to `"relative_raw"` in `config.json`.
+
+---
+
+## 9. Open Decisions for User Approval
+
+1. **Optional UIA Precision Assistance (Milestone M2.8):** Recommend **skipping M2.8 for the initial MVP** (or keeping it strictly optional and disabled by default), relying on Zone 1 (`< 12 mm/s`) of the adaptive acceleration curve so Chrome/Edge never incur UIA accessibility serialization overhead during TV video streaming.
+2. **Default Home PIN Behavior:** Default to generating a simple 4-digit PIN once on first server launch (entered once on Android and remembered forever, with `--no-pin` available), **or** default to `auth_required: false` out of the box for instant zero-PIN connection on home Wi-Fi.
+3. **System Tray Wrapper:** Whether a minimal system tray icon (`pystray` + `Pillow` via `--tray`) is desired in Phase 2 M2.7, or if a simple console/shortcut script is preferred.
+
+---
+
+## 10. Current Project Status
+
+* **Phase 1 (Research & Architecture — Gemini):** **COMPLETED.**
+* **Phase 2 (Windows Backend — Claude):** **COMPLETED** — M2.1–M2.7 implemented and verified (`287 passed, 1 skipped` in `backend/` `pytest`; M2.8 optional/skipped). Config key for PIN toggle is `auth_enabled` (hello/announce wire field remains `auth_required`).
+* **M2.4 notes (no wire change):** `text` line breaks (`\n`, `\r`, `\r\n`) and `\t` are injected as real Enter/Tab key taps (most apps ignore a Unicode `U+000A`); all other characters use `KEYEVENTF_UNICODE` UTF-16 code units. Modifiers map to generic `VK_CONTROL`/`VK_SHIFT`/`VK_MENU` + `VK_LWIN`; `plus`/`minus` map to `VK_OEM_PLUS`/`VK_OEM_MINUS`.
+* **M2.6 notes (no wire change):** Before auth, any non-`auth` message gets `error` `UNAUTHORIZED` (malformed frames get their parse error) and the 10 s auth deadline keeps running; the 10 s deadline is total, not per attempt. Wrong PIN: `error` `AUTH_FAILED`, 500 ms delay, close `4001` (reason `AUTH_FAILED`) on the 3rd failure; timeout sends `error` `AUTH_FAILED` then closes `4001` (reason `AUTH_TIMEOUT`). `GET /health` with an `Origin` header also gets `403`; unknown paths get `404`. An `auth` frame on an already-authenticated session is ignored. Session `sensitivity` resets to `1.0` on every new session. permessage-deflate is disabled (tiny frames, lower latency); max frame size 64 KiB.
+* **Phase 3 (Android Client — Gemini):** **COMPLETED** — M3.1–M3.6 implemented under `android/`, verified via `./gradlew testDebugUnitTest` (45 passed, 0 failed), `./gradlew assembleDebug` (`app-debug.apk`), live backend integration check (`LiveBackendIntegrationTest` against `python -m pcremote --dry-run` with PIN auth over UDP `9877` and WebSocket `ws://127.0.0.1:9876/ws`), and installed on physical Android test device via `adb`.
+* **Phase 4 (Integration & TV Validation):** **READY TO START** (installed debug APK ready for real-hardware TV testing).

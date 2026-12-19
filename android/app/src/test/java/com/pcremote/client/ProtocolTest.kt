@@ -1,0 +1,269 @@
+package com.pcremote.client
+
+import com.pcremote.client.protocol.AnnounceReply
+import com.pcremote.client.protocol.AuthMessage
+import com.pcremote.client.protocol.AuthOkMessage
+import com.pcremote.client.protocol.ClickMessage
+import com.pcremote.client.protocol.ClientMessage
+import com.pcremote.client.protocol.ConfigMessage
+import com.pcremote.client.protocol.DiscoverProbe
+import com.pcremote.client.protocol.DiscoveryMessage
+import com.pcremote.client.protocol.ErrorMessage
+import com.pcremote.client.protocol.HelloMessage
+import com.pcremote.client.protocol.KeyMessage
+import com.pcremote.client.protocol.KeyModifier
+import com.pcremote.client.protocol.MediaAction
+import com.pcremote.client.protocol.MediaMessage
+import com.pcremote.client.protocol.MouseAction
+import com.pcremote.client.protocol.MouseButton
+import com.pcremote.client.protocol.MouseButtonMessage
+import com.pcremote.client.protocol.MoveMessage
+import com.pcremote.client.protocol.PingMessage
+import com.pcremote.client.protocol.PongMessage
+import com.pcremote.client.protocol.ProtocolConstants
+import com.pcremote.client.protocol.ProtocolJson
+import com.pcremote.client.protocol.ScrollMessage
+import com.pcremote.client.protocol.ServerMessage
+import com.pcremote.client.protocol.TextMessage
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ProtocolTest {
+
+    private fun assertJsonEquals(expectedJson: String, actualJson: String) {
+        val expectedElement = Json.parseToJsonElement(expectedJson)
+        val actualElement = Json.parseToJsonElement(actualJson)
+        assertEquals(expectedElement, actualElement)
+    }
+
+    @Test
+    fun discoveryMessages_exactContractRoundTrip() {
+        val discoverWire = """
+            {
+              "type": "discover",
+              "app": "pcremote",
+              "version": 1
+            }
+        """.trimIndent()
+        val decodedProbe = ProtocolJson.decodeFromString(DiscoveryMessage.serializer(), discoverWire)
+        assertEquals(DiscoverProbe(app = "pcremote", version = 1), decodedProbe)
+        assertJsonEquals(
+            discoverWire,
+            ProtocolJson.encodeToString(DiscoveryMessage.serializer(), DiscoverProbe()),
+        )
+
+        val announceWire = """
+            {
+              "type": "announce",
+              "app": "pcremote",
+              "version": 1,
+              "hostname": "LIVINGROOM-PC",
+              "ws_port": 9876,
+              "auth_required": true
+            }
+        """.trimIndent()
+        val expectedAnnounce = AnnounceReply(
+            app = "pcremote",
+            version = 1,
+            hostname = "LIVINGROOM-PC",
+            wsPort = 9876,
+            authRequired = true,
+        )
+        val decodedAnnounce = ProtocolJson.decodeFromString(DiscoveryMessage.serializer(), announceWire)
+        assertEquals(expectedAnnounce, decodedAnnounce)
+        assertJsonEquals(
+            announceWire,
+            ProtocolJson.encodeToString(DiscoveryMessage.serializer(), expectedAnnounce),
+        )
+    }
+
+    @Test
+    fun clientMessages_exactContractRoundTrip() {
+        data class Case(val wire: String, val message: ClientMessage)
+
+        val cases = listOf(
+            Case(
+                wire = """{"type":"auth","pin":"4829","client_name":"Pixel 9"}""",
+                message = AuthMessage(pin = "4829", clientName = "Pixel 9"),
+            ),
+            Case(
+                wire = """{"type":"move","dx":1.85,"dy":-0.62,"dt":8}""",
+                message = MoveMessage(dx = 1.85f, dy = -0.62f, dt = 8),
+            ),
+            Case(
+                wire = """{"type":"click","button":"left","count":1}""",
+                message = ClickMessage(button = MouseButton.LEFT, count = 1),
+            ),
+            Case(
+                wire = """{"type":"mouse_button","button":"left","action":"down"}""",
+                message = MouseButtonMessage(button = MouseButton.LEFT, action = MouseAction.DOWN),
+            ),
+            Case(
+                wire = """{"type":"scroll","dx":0.0,"dy":-0.35}""",
+                message = ScrollMessage(dx = 0.0f, dy = -0.35f),
+            ),
+            Case(
+                wire = """{"type":"text","text":"sci-fi movies 4k"}""",
+                message = TextMessage(text = "sci-fi movies 4k"),
+            ),
+            Case(
+                wire = """{"type":"key","key":"t","modifiers":["ctrl"]}""",
+                message = KeyMessage(key = "t", modifiers = listOf(KeyModifier.CTRL)),
+            ),
+            Case(
+                wire = """{"type":"media","action":"volume_up"}""",
+                message = MediaMessage(action = MediaAction.VOLUME_UP),
+            ),
+            Case(
+                wire = """{"type":"config","sensitivity":1.25}""",
+                message = ConfigMessage(sensitivity = 1.25f),
+            ),
+            Case(
+                wire = """{"type":"ping","ts":1734601234567}""",
+                message = PingMessage(ts = 1734601234567L),
+            ),
+        )
+
+        for (case in cases) {
+            val decoded = ProtocolJson.decodeFromString(ClientMessage.serializer(), case.wire)
+            assertEquals(case.message, decoded)
+            val reencoded = ProtocolJson.encodeToString(ClientMessage.serializer(), case.message)
+            assertJsonEquals(case.wire, reencoded)
+        }
+    }
+
+    @Test
+    fun serverMessages_exactContractRoundTrip() {
+        data class Case(val wire: String, val message: ServerMessage)
+
+        val cases = listOf(
+            Case(
+                wire = """{"type":"hello","version":1,"hostname":"LIVINGROOM-PC","auth_required":true}""",
+                message = HelloMessage(version = 1, hostname = "LIVINGROOM-PC", authRequired = true),
+            ),
+            Case(
+                wire = """{"type":"auth_ok","session_id":"f47ac10b"}""",
+                message = AuthOkMessage(sessionId = "f47ac10b"),
+            ),
+            Case(
+                wire = """{"type":"pong","ts":1734601234567}""",
+                message = PongMessage(ts = 1734601234567L),
+            ),
+            Case(
+                wire = """{"type":"error","code":"INVALID_PAYLOAD","message":"Unsupported key identifier: 'capslock'"}""",
+                message = ErrorMessage(
+                    code = "INVALID_PAYLOAD",
+                    message = "Unsupported key identifier: 'capslock'",
+                ),
+            ),
+        )
+
+        for (case in cases) {
+            val decoded = ProtocolJson.decodeFromString(ServerMessage.serializer(), case.wire)
+            assertEquals(case.message, decoded)
+            val reencoded = ProtocolJson.encodeToString(ServerMessage.serializer(), case.message)
+            assertJsonEquals(case.wire, reencoded)
+        }
+    }
+
+    @Test
+    fun defaultFields_areEncodedExplicitly() {
+        assertJsonEquals(
+            """{"type":"auth","pin":"1234","client_name":""}""",
+            ProtocolJson.encodeToString(ClientMessage.serializer(), AuthMessage(pin = "1234")),
+        )
+        assertJsonEquals(
+            """{"type":"click","button":"right","count":1}""",
+            ProtocolJson.encodeToString(ClientMessage.serializer(), ClickMessage(button = MouseButton.RIGHT)),
+        )
+        assertJsonEquals(
+            """{"type":"scroll","dx":0.0,"dy":0.0}""",
+            ProtocolJson.encodeToString(ClientMessage.serializer(), ScrollMessage()),
+        )
+        assertJsonEquals(
+            """{"type":"key","key":"enter","modifiers":[]}""",
+            ProtocolJson.encodeToString(ClientMessage.serializer(), KeyMessage(key = "enter")),
+        )
+        assertJsonEquals(
+            """{"type":"announce","app":"pcremote","version":1,"hostname":"PC","ws_port":9876,"auth_required":false}""",
+            ProtocolJson.encodeToString(
+                DiscoveryMessage.serializer(),
+                AnnounceReply(hostname = "PC", wsPort = 9876, authRequired = false),
+            ),
+        )
+    }
+
+    @Test
+    fun ignoreUnknownKeys_allowsForwardCompatibleFields() {
+        val helloWithExtra = """
+            {"type":"hello","version":1,"hostname":"TV-PC","auth_required":false,"extra_feature":42}
+        """.trimIndent()
+        val decodedHello = ProtocolJson.decodeFromString(ServerMessage.serializer(), helloWithExtra)
+        assertEquals(HelloMessage(version = 1, hostname = "TV-PC", authRequired = false), decodedHello)
+
+        val announceWithExtra = """
+            {"type":"announce","app":"pcremote","version":1,"hostname":"TV-PC","ws_port":9876,"auth_required":true,"os":"win11"}
+        """.trimIndent()
+        val decodedAnnounce = ProtocolJson.decodeFromString(DiscoveryMessage.serializer(), announceWithExtra)
+        assertEquals(
+            AnnounceReply(
+                app = "pcremote",
+                version = 1,
+                hostname = "TV-PC",
+                wsPort = 9876,
+                authRequired = true,
+            ),
+            decodedAnnounce,
+        )
+    }
+
+    @Test
+    fun enumsAndConstants_matchWireContract() {
+        val mediaJson = MediaAction.entries.map {
+            Json.parseToJsonElement(
+                ProtocolJson.encodeToString(ClientMessage.serializer(), MediaMessage(it)),
+            ).jsonObject["action"]?.jsonPrimitive?.content
+        }
+        assertEquals(
+            listOf("volume_up", "volume_down", "volume_mute", "play_pause", "next_track", "prev_track"),
+            mediaJson,
+        )
+
+        val modifierJson = Json.parseToJsonElement(
+            ProtocolJson.encodeToString(
+                ClientMessage.serializer(),
+                KeyMessage(key = "a", modifiers = KeyModifier.entries),
+            ),
+        ).jsonObject["modifiers"].toString()
+        assertEquals("""["ctrl","shift","alt","win"]""", modifierJson)
+
+        val buttonJson = MouseButton.entries.map {
+            Json.parseToJsonElement(
+                ProtocolJson.encodeToString(ClientMessage.serializer(), ClickMessage(button = it)),
+            ).jsonObject["button"]?.jsonPrimitive?.content
+        }
+        assertEquals(listOf("left", "right", "middle"), buttonJson)
+
+        val actionJson = MouseAction.entries.map {
+            Json.parseToJsonElement(
+                ProtocolJson.encodeToString(
+                    ClientMessage.serializer(),
+                    MouseButtonMessage(button = MouseButton.LEFT, action = it),
+                ),
+            ).jsonObject["action"]?.jsonPrimitive?.content
+        }
+        assertEquals(listOf("down", "up"), actionJson)
+
+        assertEquals(9876, ProtocolConstants.DEFAULT_WS_PORT)
+        assertEquals(9877, ProtocolConstants.DEFAULT_DISCOVERY_PORT)
+        assertEquals(4001, ProtocolConstants.CLOSE_AUTH_FAILED)
+        assertEquals(4002, ProtocolConstants.CLOSE_SESSION_REPLACED)
+        assertEquals(1024, ProtocolConstants.MAX_TEXT_LENGTH)
+        assertTrue(ProtocolConstants.ALLOWED_KEYS.containsAll(listOf("enter", "escape", "browser_back", "f12", "plus", "minus", "a", "z", "0", "9")))
+        assertEquals(67, ProtocolConstants.ALLOWED_KEYS.size)
+    }
+}
