@@ -307,7 +307,7 @@ Once Phases 2 and 3 pass all automated tests, execute the following validation s
 > 1. Next big feature: **smart auto-keyboard** (M5.1).
 > 2. Keyboard popup: **three-mode setting `disabled` / `manual` / `smart`, default `smart`**.
 > 3. Multi-monitor: cursor jump/lock (M5.2) **and** guarded display switching from the phone as a second phase (M5.3).
-> 4. **PcRemote stays Windows-only:** no Google TV / Bluetooth HID / Android TV Remote v2 mode.
+> 4. **TV control (revised the same evening):** add a **TCL Google TV remote mode over Wi-Fi** (Android TV Remote protocol v2) as a late phase (Phase 6), starting with D-pad + volume. The Bluetooth mouse/keyboard variant stays optional/later.
 >
 > **Rules (unchanged):** additive wire changes only (`PROTOCOL_VERSION` stays `1`; old clients drop unknown types), update `CONTEXT.md` §6 + §10 and the matching `docs/` file before/with the code, pure stdlib `ctypes` (no `comtypes`/`pycaw`), mocks in all `pytest` runs, the `move` hot path stays COM-free. Run the Phase 4 real-hardware checklist on the TV setup alongside (it is the release gate for each milestone).
 
@@ -379,6 +379,38 @@ Once Phases 2 and 3 pass all automated tests, execute the following validation s
 
 ### Out of Scope (decided)
 
-* **TV control mode** (TCL Google TV via Bluetooth HID, Android TV Remote v2 on 6466/6467, ADB): rejected 2026-12-19, PcRemote stays Windows-only; use the TV remote / Google TV app.
+* **Bluetooth HID TV mode** (phone as Bluetooth mouse/keyboard for the TV) and **ADB over TCP**: not planned; Bluetooth HID may be reconsidered after Phase 6 if a real TV cursor is wanted.
 * **Embedding or running Wiremote** (.NET runtime, auth bypass, no `Origin` check): reuse ideas only.
 * **DriveCinema-specific integration:** not needed; PcRemote already controls DriveCinema desktop through touchpad + keyboard (`Space`, `F`, arrows).
+
+---
+
+## Phase 6: TV Remote Mode — TCL Google TV over Wi-Fi (Decided 2026-12-19, late phase)
+
+> **Source:** research `TCL_GOOGLE_TV_REMOTE_RESEARCH.md` (R4). **Target:** TCL 55C6K Google TV. **Owner:** Android only (`android/**`); the Windows backend is not involved, the phone talks to the TV directly.
+>
+> **Scope exception (user-approved):** the Android TV Remote protocol v2 needs mutual TLS with a client certificate, PIN pairing and Protobuf framing, which `AGENTS.md` §5.1 and `CONTEXT.md` §1/§4 forbid for the PC link. Boss approved this for the TV link only. **Step 0 of M6.1:** record the exception in `AGENTS.md` §5.1 (TV link only; the PC link stays plain `ws://`) and in `CONTEXT.md` §1 + §10. Keep it contained in one package, e.g. `com.pcremote.client.tv`.
+>
+> Start after Phase 5 (or earlier on explicit request). Order: M6.1 -> M6.2.
+
+### Milestone M6.1: Pairing + D-pad / Volume Remote
+
+* **Protocol facts (R4 §4.2):** discovery via mDNS `_androidtvremote2._tcp` (Android `NsdManager`, no library); pairing on TCP **6467**: the client generates and stores an RSA-2048 self-signed certificate (Android Keystore), the TV shows a 6-character code, the client sends a SHA-256 secret over both certificates' modulus/exponent + the code; afterwards control on TCP **6466** over mTLS without a code. Frames are varint-length-delimited Protobuf `RemoteMessage`; keys = `RemoteKeyInject { key_code, direction: SHORT | START_LONG | END_LONG }`; ping/pong keep-alive.
+* **Scope:**
+  * Target switch in the app: **PC** (current touchpad) / **TV**. TV screen: D-pad (up/down/left/right), OK, Back, Home, Volume up/down, Mute, Play/Pause; hold-to-repeat on D-pad and volume via `START_LONG`/`END_LONG`; optional swipe-on-pad -> D-pad steps.
+  * Pairing flow: pick TV from mDNS list (manual IP fallback) -> enter the code shown on the TV -> certificate pinned; reconnect automatically next time.
+  * Protobuf: prefer a small hand-written encoder/decoder for the handful of messages used (varint + length-delimited fields); `protobuf-javalite` only if that grows too big (would need an `AGENTS.md` §8 note).
+  * Seam: a `TvRemoteTransport` interface with a fake for tests (same idea as `RemoteTransport`).
+* **Dependencies:** step 0 (docs exception). Before coding, check on the real TV (R4 open questions): firmware version, and whether ports 6466/6467 answer after the TV has been in standby for 5 minutes ("Networked standby" / "Quick Start" settings). Cold wake from deep standby may still need the IR remote.
+* **Acceptance Criteria:** first pairing with the TV code succeeds; later app starts reconnect without a code; every button works on the TCL 55C6K, holding a D-pad arrow repeats and stops instantly on release; losing Wi-Fi never leaves a key "held" (send `END_LONG` / close cleanly); PC mode is unchanged.
+* **Required Tests:** unit tests for the Protobuf encoder/decoder against known byte vectors, pairing-secret hash against a fixed test vector, key hold/release state machine (release on disconnect), ViewModel tests with the fake transport. Real-TV checklist run by the user.
+* **Risk:** the protocol is reverse-engineered (from `androidtvremote2`); a Google TV Remote Service update could change it. Keep the TV mode isolated so a break can't affect PC mode.
+
+### Milestone M6.2: TV Text Input (IME)
+
+* **Scope:** when a TV search field is focused (`RemoteImeShowRequest` / `RemoteTextFieldStatus`), open the phone keyboard and send text with `RemoteImeBatchEdit` (full Unicode, works with swipe/voice typing), plus Enter/Search.
+* **Dependencies:** M6.1.
+* **Acceptance Criteria:** typing in YouTube / Google TV search from the phone works, including accents (á, ő, ű).
+* **Required Tests:** IME message encode/decode tests, ViewModel test for auto-open on `RemoteImeShowRequest`.
+
+> **Not in Phase 6:** a mouse cursor on the TV (the Wi-Fi protocol has no pointer messages). If a real cursor is wanted later, the Bluetooth HID variant (`BluetoothHidDevice`, API 28+, check `bluetooth.profile.hid.device.enabled` on the phone) is the separate option.
