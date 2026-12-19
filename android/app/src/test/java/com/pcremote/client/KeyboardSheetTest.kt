@@ -1,5 +1,8 @@
 package com.pcremote.client
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -149,5 +152,89 @@ class KeyboardSheetTest {
         composeRule.mainClock.autoAdvance = true
         composeRule.onNodeWithTag("btn_close_keyboard").performClick()
         assertEquals(1, closeCalls)
+    }
+
+    @Test
+    fun sendEnterToggle_showsItsStateAndControlsTrailingEnter() {
+        val transport = LoopbackMockTransport()
+        transport.connect("127.0.0.1", 9876, null)
+
+        composeRule.setContent {
+            PcRemoteTheme {
+                KeyboardSheet(hapticsEnabled = false, onSendMessage = transport::send, onClose = {})
+            }
+        }
+
+        // On by default and visibly selected
+        composeRule.onNodeWithTag("keyboard_send_enter_toggle").assertIsSelected()
+        composeRule.onNodeWithTag("keyboard_mode_hint").assertExists()
+
+        // Empty field + Send presses just Enter while the toggle is on
+        composeRule.onNodeWithTag("keyboard_send_button").performClick()
+        assertEquals(listOf(KeyMessage("enter")), transport.getSentMessages())
+
+        // Switch off: visibly not selected, Send types the text only
+        transport.clearSentMessages()
+        composeRule.onNodeWithTag("keyboard_send_enter_toggle").performClick()
+        composeRule.onNodeWithTag("keyboard_send_enter_toggle").assertIsNotSelected()
+        composeRule.onNodeWithTag("keyboard_smart_input").performTextReplacement("hello")
+        composeRule.onNodeWithTag("keyboard_send_button").performClick()
+        assertEquals(listOf(TextMessage("hello")), transport.getSentMessages())
+    }
+
+    @Test
+    fun heldKeys_repeatUntilReleased_evenIfFingerWandersOutsideThePill() {
+        val transport = LoopbackMockTransport()
+        transport.connect("127.0.0.1", 9876, null)
+
+        composeRule.setContent {
+            PcRemoteTheme {
+                KeyboardSheet(hapticsEnabled = false, onSendMessage = transport::send, onClose = {})
+            }
+        }
+
+        // Arrow keys repeat too; the finger may drift a little (less than 3 touch slops)
+        // even out of the 38dp pill without cancelling the repeat.
+        composeRule.onNodeWithTag("key_left").performScrollTo()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithTag("key_left").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, -viewConfiguration.touchSlop * 2f))
+        }
+        composeRule.mainClock.advanceTimeBy(600L)
+        val leftCount = transport.getSentMessages().count { it == KeyMessage("left") }
+        assertTrue("Expected repeated left arrow on hold, got $leftCount", leftCount >= 4)
+        composeRule.onNodeWithTag("key_left").performTouchInput { up() }
+        composeRule.mainClock.advanceTimeBy(50L)
+        val atRelease = transport.getSentMessages().size
+        composeRule.mainClock.advanceTimeBy(400L)
+        assertEquals(atRelease, transport.getSentMessages().size)
+        composeRule.mainClock.autoAdvance = true
+    }
+
+    @Test
+    fun heldKey_stopsRepeatingWhenFingerDragsAway() {
+        val transport = LoopbackMockTransport()
+        transport.connect("127.0.0.1", 9876, null)
+
+        composeRule.setContent {
+            PcRemoteTheme {
+                KeyboardSheet(hapticsEnabled = false, onSendMessage = transport::send, onClose = {})
+            }
+        }
+
+        // A real drag away (e.g. scrolling the strip) stops the repeat
+        composeRule.onNodeWithTag("key_backspace").performScrollTo()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithTag("key_backspace").performTouchInput {
+            down(center)
+            moveBy(Offset(viewConfiguration.touchSlop * 6f, 0f))
+        }
+        composeRule.mainClock.advanceTimeBy(50L)
+        val afterDrag = transport.getSentMessages().size
+        composeRule.mainClock.advanceTimeBy(600L)
+        assertEquals(afterDrag, transport.getSentMessages().size)
+        composeRule.onNodeWithTag("key_backspace").performTouchInput { up() }
+        composeRule.mainClock.autoAdvance = true
     }
 }
