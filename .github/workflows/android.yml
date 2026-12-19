@@ -9,9 +9,9 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-    paths: ["android/**", ".github/workflows/android.yml"]
+    paths: ["android/**", "backend/src/**", ".github/workflows/android.yml"]
   pull_request:
-    paths: ["android/**", ".github/workflows/android.yml"]
+    paths: ["android/**", "backend/src/**", ".github/workflows/android.yml"]
   workflow_dispatch:
 
 permissions:
@@ -33,8 +33,25 @@ jobs:
       # any missing platform (compileSdk 37) itself.
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Unit tests
-        run: ./gradlew --no-daemon testDebugUnitTest
+      # The live test talks to the real Python backend in --dry-run mode (logged input,
+      # demo media session), so the Kotlin and Python sides of the wire contract meet.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Start the backend (dry run, no PIN)
+        run: |
+          pip install -e ../backend
+          nohup python -m pcremote --dry-run --no-pin --no-gui --config "$RUNNER_TEMP/pcremote.json" \
+            > "$RUNNER_TEMP/backend.log" 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:9876/health && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/backend.log"; exit 1
+
+      - name: Unit tests (+ live test against the backend)
+        run: ./gradlew --no-daemon testDebugUnitTest -Dpcremote.liveIntegration=true
+
+      - name: Backend log
+        if: always()
+        run: cat "$RUNNER_TEMP/backend.log" || true
 
       - name: Build debug APK
         run: ./gradlew --no-daemon assembleDebug

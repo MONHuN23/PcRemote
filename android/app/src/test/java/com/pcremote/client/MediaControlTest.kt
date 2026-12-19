@@ -1,0 +1,285 @@
+package com.pcremote.client
+
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import com.pcremote.client.data.AppSettings
+import com.pcremote.client.data.InMemorySettingsStore
+import com.pcremote.client.data.transport.ConnectionState
+import com.pcremote.client.data.transport.LoopbackMockTransport
+import com.pcremote.client.protocol.ClientMessage
+import com.pcremote.client.protocol.ErrorMessage
+import com.pcremote.client.protocol.FocusMessage
+import com.pcremote.client.protocol.MediaSessionAction
+import com.pcremote.client.protocol.MediaSessionInfo
+import com.pcremote.client.protocol.MediaSessionMessage
+import com.pcremote.client.protocol.MediaStateMessage
+import com.pcremote.client.protocol.ProtocolJson
+import com.pcremote.client.protocol.ServerMessage
+import com.pcremote.client.ui.RemoteViewModel
+import com.pcremote.client.ui.media.formatMediaTime
+import com.pcremote.client.ui.mediaPositionNow
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.serialization.json.Json
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MediaControlTest {
+
+    @get:Rule
+    val mainDispatcherRule = MainDispatcherRule()
+
+    private val stores = mutableListOf<ViewModelStore>()
+    private var nowMs = 1_000L
+
+    private val chrome = MediaSessionInfo(
+        id = "chrome.exe", app = "Chrome", title = "Cat video", status = "playing",
+        position = 10.0, duration = 100.0, canPlayPause = true, canSeek = true,
+    )
+    private val spotify = MediaSessionInfo(
+        id = "Spotify.exe", app = "Spotify", title = "Song", status = "paused",
+        canPlayPause = true, canNext = true, current = true,
+    )
+
+    private fun connectedViewModel(transport: LoopbackMockTransport): RemoteViewModel {
+        val store = ViewModelStore()
+        stores += store
+        val settings = InMemorySettingsStore(AppSettings(lastHost = "192.168.1.100"))
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                RemoteViewModel(transport, settings, { emptyList() }, { nowMs }) as T
+        }
+        val vm = ViewModelProvider(store, factory)[RemoteViewModel::class.java]
+        runPending()
+        assertTrue(vm.uiState.value.connectionState is ConnectionState.Connected)
+        transport.clearSentMessages()
+        return vm
+    }
+
+    private fun runPending() = mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+    private fun advance(ms: Long) {
+        mainDispatcherRule.dispatcher.scheduler.advanceTimeBy(ms)
+        runPending()
+    }
+
+    private fun mediaSent(transport: LoopbackMockTransport): List<MediaSessionMessage> =
+        transport.getSentMessages().filterIsInstance<MediaSessionMessage>()
+
+    @After
+    fun tearDown() {
+        stores.forEach { it.clear() }
+    }
+
+    // ---- wire format -----------------------------------------------------------------
+
+    @Test
+    fun mediaSessionMessage_matchesWireContract() {
+        val json = ProtocolJson.encodeToString(
+            ClientMessage.serializer(),
+            MediaSessionMessage(MediaSessionAction.SEEK, session = "chrome.exe", offset = -15f),
+        )
+        assertEquals(
+            Json.parseToJsonElement("""{"type":"media_session","action":"seek","session":"chrome.exe","offset":-15.0}"""),
+            Json.parseToJsonElement(json),
+        )
+        val actions = MediaSessionAction.entries.map {
+            Json.parseToJsonElement(
+                ProtocolJson.encodeToString(ClientMessage.serializer(), MediaSessionMessage(it)),
+            ).toString()
+        }
+        assertEquals(
+            listOf("query", "play_pause", "play", "pause", "next", "previous", "seek")
+                .map { """{"type":"media_session","action":"$it","session":null,"offset":0.0}""" },
+            actions,
+        )
+    }
+
+    @Test
+    fun mediaStateMessage_decodesServerFrame() {
+        val wire = """
+            {"type":"media_state","available":true,"target":"chrome.exe","result":null,
+             "sessions":[{"id":"chrome.exe","app":"Chrome","title":"Cat video","artist":"",
+             "status":"playing","position":10.0,"duration":100.0,"can_play_pause":true,
+             "can_seek":true,"can_next":false,"can_previous":false,"current":false,
+             "future_field":1}]}
+        """.trimIndent()
+        assertEquals(
+            MediaStateMessage(available = true, sessions = listOf(chrome), target = "chrome.exe"),
+            ProtocolJson.decodeFromString(ServerMessage.serializer(), wire),
+        )
+        assertEquals(
+            MediaStateMessage(available = false),
+            ProtocolJson.decodeFromString(
+                ServerMessage.serializer(),
+                """{"type":"media_state","available":false,"sessions":[],"target":null,"result":null}""",
+            ),
+        )
+    }
+
+    @Test
+    fun positionAndTimeHelpers() {
+        assertEquals(15.0, mediaPositionNow(chrome, receivedAtMs = 0, nowMs = 5_000)!!, 0.001)
+        assertEquals(100.0, mediaPositionNow(chrome, receivedAtMs = 0, nowMs = 500_000)!!, 0.001)
+        assertEquals(10.0, mediaPositionNow(chrome.copy(status = "paused"), 0, 5_000)!!, 0.001)
+        assertNull(mediaPositionNow(spotify, 0, 5_000))
+        assertEquals("0:00", formatMediaTime(0.0))
+        assertEquals("1:05", formatMediaTime(65.4))
+        assertEquals("1:02:03", formatMediaTime(3723.0))
+    }
+
+    // ---- view model --------------------------------------------------------------------
+
+    @Test
+    fun openingMediaSheet_pollsWhileOpenAndStopsWhenClosed() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+
+        vm.setMediaSheetOpen(true)
+        runPending()
+        assertTrue(vm.uiState.value.isMediaSheetOpen)
+        assertTrue(vm.uiState.value.media.loading)
+        assertEquals(listOf(MediaSessionMessage(MediaSessionAction.QUERY)), mediaSent(transport))
+
+        advance(RemoteViewModel.MEDIA_POLL_INTERVAL_MS)
+        assertEquals(2, mediaSent(transport).size)
+
+        vm.setMediaSheetOpen(false)
+        advance(RemoteViewModel.MEDIA_POLL_INTERVAL_MS * 3)
+        assertEquals(2, mediaSent(transport).size)
+    }
+
+    @Test
+    fun mediaState_updatesUiAndCommandsGoToTheShownSession() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        vm.setMediaSheetOpen(true)
+        runPending()
+
+        transport.simulateServerMessage(
+            MediaStateMessage(available = true, sessions = listOf(chrome, spotify), target = "chrome.exe"),
+        )
+        runPending()
+        val media = vm.uiState.value.media
+        assertFalse(media.loading)
+        assertTrue(media.available)
+        assertEquals(chrome, media.targetSession)
+        assertEquals(1_000L, media.receivedAtMs)
+
+        transport.clearSentMessages()
+        vm.sendMediaCommand(MediaSessionAction.SEEK, 15f)
+        vm.sendMediaCommand(MediaSessionAction.PLAY_PAUSE)
+        assertEquals(
+            listOf(
+                MediaSessionMessage(MediaSessionAction.SEEK, session = "chrome.exe", offset = 15f),
+                MediaSessionMessage(MediaSessionAction.PLAY_PAUSE, session = "chrome.exe"),
+            ),
+            mediaSent(transport),
+        )
+        // play/pause flips the shown state at once, before the PC answers
+        assertEquals("paused", vm.uiState.value.media.targetSession?.status)
+    }
+
+    @Test
+    fun pickingASession_pinsItUntilItDisappears() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        vm.setMediaSheetOpen(true)
+        transport.simulateServerMessage(
+            MediaStateMessage(available = true, sessions = listOf(chrome, spotify), target = "chrome.exe"),
+        )
+        runPending()
+        transport.clearSentMessages()
+
+        vm.selectMediaSession("Spotify.exe")
+        assertEquals("Spotify.exe", vm.uiState.value.media.pinnedSession)
+        assertEquals(spotify, vm.uiState.value.media.targetSession)
+        assertEquals(listOf(MediaSessionMessage(MediaSessionAction.QUERY, session = "Spotify.exe")), mediaSent(transport))
+
+        // the PC's answer still names Chrome as its pick, but the user's choice wins
+        transport.simulateServerMessage(
+            MediaStateMessage(available = true, sessions = listOf(chrome, spotify), target = "chrome.exe"),
+        )
+        runPending()
+        assertEquals("Spotify.exe", vm.uiState.value.media.target)
+        vm.sendMediaCommand(MediaSessionAction.NEXT)
+        assertEquals(MediaSessionMessage(MediaSessionAction.NEXT, session = "Spotify.exe"), mediaSent(transport).last())
+
+        // Spotify closed: back to the PC's automatic choice
+        transport.simulateServerMessage(
+            MediaStateMessage(available = true, sessions = listOf(chrome), target = "chrome.exe"),
+        )
+        runPending()
+        assertNull(vm.uiState.value.media.pinnedSession)
+        assertEquals("chrome.exe", vm.uiState.value.media.target)
+
+        vm.selectMediaSession("chrome.exe")
+        vm.selectMediaSession(null)
+        assertNull(vm.uiState.value.media.pinnedSession)
+    }
+
+    @Test
+    fun olderPcWithoutMediaControl_showsUpdateHintInsteadOfErrorBanner() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        vm.setMediaSheetOpen(true)
+        runPending()
+
+        transport.simulateServerMessage(ErrorMessage("UNKNOWN_TYPE", "Unknown message type: 'media_session'"))
+        runPending()
+        assertFalse(vm.uiState.value.media.supported)
+        assertNull(vm.uiState.value.errorMessage)
+
+        transport.clearSentMessages()
+        advance(RemoteViewModel.MEDIA_POLL_INTERVAL_MS * 3)
+        vm.sendMediaCommand(MediaSessionAction.PLAY_PAUSE)
+        assertTrue(mediaSent(transport).isEmpty())
+
+        // other errors still show as before
+        transport.simulateServerMessage(ErrorMessage("INVALID_PAYLOAD", "Unsupported key identifier: 'x'"))
+        runPending()
+        assertEquals("Unsupported key identifier: 'x'", vm.uiState.value.errorMessage)
+    }
+
+    @Test
+    fun mediaAndKeyboardSheets_replaceEachOther_andFocusHintWaitsForMedia() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+
+        vm.toggleKeyboardSheet()
+        vm.toggleMediaSheet()
+        assertTrue(vm.uiState.value.isMediaSheetOpen)
+        assertFalse(vm.uiState.value.isKeyboardSheetOpen)
+
+        transport.simulateServerMessage(FocusMessage(textInput = true))
+        runPending()
+        assertFalse(vm.uiState.value.isKeyboardSheetOpen)
+
+        vm.toggleKeyboardSheet()
+        assertTrue(vm.uiState.value.isKeyboardSheetOpen)
+        assertFalse(vm.uiState.value.isMediaSheetOpen)
+    }
+
+    @Test
+    fun pollingPausesWhileDisconnectedAndResumesOnReconnect() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        vm.setMediaSheetOpen(true)
+        runPending()
+        transport.simulateNetworkDrop()
+        runPending()
+        transport.clearSentMessages()
+        advance(RemoteViewModel.MEDIA_POLL_INTERVAL_MS * 2)
+        assertTrue(mediaSent(transport).isEmpty())
+
+        transport.connect("192.168.1.100", 9876, null)
+        runPending()
+        assertEquals(listOf(MediaSessionMessage(MediaSessionAction.QUERY)), mediaSent(transport))
+    }
+}

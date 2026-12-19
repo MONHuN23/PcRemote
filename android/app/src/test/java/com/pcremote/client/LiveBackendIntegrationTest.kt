@@ -9,6 +9,9 @@ import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.KeyModifier
 import com.pcremote.client.protocol.MediaAction
 import com.pcremote.client.protocol.MediaMessage
+import com.pcremote.client.protocol.MediaSessionAction
+import com.pcremote.client.protocol.MediaSessionMessage
+import com.pcremote.client.protocol.MediaStateMessage
 import com.pcremote.client.protocol.MouseButton
 import com.pcremote.client.protocol.MoveMessage
 import com.pcremote.client.protocol.PingMessage
@@ -90,6 +93,30 @@ class LiveBackendIntegrationTest {
             assertTrue(transport.send(PingMessage(ts = pingTs)))
             val pong = pongDeferred.await()
             assertEquals(pingTs, pong.ts)
+
+            // Media sessions: the --dry-run backend serves one demo "video" session.
+            val stateDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(5_000L) {
+                    transport.incomingMessages.filterIsInstance<MediaStateMessage>().first()
+                }
+            }
+            assertTrue(transport.send(MediaSessionMessage(MediaSessionAction.QUERY)))
+            val state = stateDeferred.await()
+            assertTrue("media control should be available in --dry-run", state.available)
+            val demo = state.sessions.first { it.id == state.target }
+            val seekDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(5_000L) {
+                    transport.incomingMessages.filterIsInstance<MediaStateMessage>().first { it.result != null }
+                }
+            }
+            assertTrue(transport.send(MediaSessionMessage(MediaSessionAction.SEEK, session = demo.id, offset = 15f)))
+            val seeked = seekDeferred.await()
+            assertEquals("ok", seeked.result)
+            val after = seeked.sessions.first { it.id == demo.id }
+            assertTrue(
+                "position should jump about +15 s (${demo.position} -> ${after.position})",
+                after.position!! - demo.position!! in 14.0..20.0,
+            )
 
             transport.disconnect()
             val disconnected = withTimeout(3_000L) {

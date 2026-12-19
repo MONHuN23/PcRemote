@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,6 +71,7 @@ fun TouchpadScreen(
     onToggleKeyboard: () -> Unit,
     onSendMessage: (ClientMessage) -> Boolean,
     modifier: Modifier = Modifier,
+    onToggleMedia: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -115,6 +117,8 @@ fun TouchpadScreen(
             currentHost = uiState.currentHost,
             onOpenConnectionSheet = onOpenConnectionSheet,
             onOpenSettingsSheet = onOpenSettingsSheet,
+            isMediaOpen = uiState.isMediaSheetOpen,
+            onToggleMedia = onToggleMedia,
         )
 
         // Touchpad surface (~80-85% of available height above QuickControlsDock)
@@ -247,6 +251,8 @@ private fun TopStatusBar(
     currentHost: String?,
     onOpenConnectionSheet: () -> Unit,
     onOpenSettingsSheet: () -> Unit,
+    isMediaOpen: Boolean,
+    onToggleMedia: () -> Unit,
 ) {
     val (dotColor, statusLabel, hostLabel) = when (connectionState) {
         is ConnectionState.Connected -> Triple(
@@ -336,6 +342,50 @@ private fun TopStatusBar(
         }
 
         Spacer(modifier = Modifier.width(8.dp))
+
+        // Media: play/pause and +/-15 s for the video playing on the PC (no fullscreen needed).
+        Surface(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .clickable(role = Role.Button, onClick = onToggleMedia)
+                .testTag("btn_media"),
+            shape = RoundedCornerShape(50),
+            color = if (isMediaOpen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+            border = BorderStroke(
+                1.dp,
+                if (isMediaOpen) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant
+                },
+            ),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayCircle,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = if (isMediaOpen) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Media",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isMediaOpen) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                )
+            }
+        }
 
         IconButton(
             onClick = onOpenSettingsSheet,
