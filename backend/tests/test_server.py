@@ -13,6 +13,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from pcremote.ballistics import PointerBallistics
 from pcremote.config import ServerConfig
+from pcremote.focus import UIA_DOCUMENT, UIA_EDIT, FocusInfo
 from pcremote.input_backend import LoggingMockInputController
 from pcremote.server import PcRemoteServer, set_tcp_nodelay
 
@@ -439,3 +440,83 @@ async def test_run_serves_until_cancelled() -> None:
     assert inp.held_buttons == set()
     with pytest.raises(OSError):
         await http_get(port, "/health")
+
+
+# ---- text-field focus -> "focus" message ---------------------------------------
+
+class SwitchProbe:
+    """Fake FocusProbe: ``text`` says whether a text field is focused right now."""
+
+    def __init__(self, text: bool = True) -> None:
+        self.text = text
+
+    def query(self) -> FocusInfo:
+        if self.text:
+            return FocusInfo(UIA_EDIT, value_pattern=True, value_read_only=False)
+        return FocusInfo(UIA_DOCUMENT, value_pattern=True, value_read_only=True)
+
+    def close(self) -> None:
+        pass
+
+
+FAST = (0.0, 0.02)
+
+
+async def test_click_into_text_field_sends_focus(make_server: ServerFactory) -> None:
+    probe = SwitchProbe(True)
+    srv = await make_server(focus_probe_factory=lambda: probe, focus_check_delays=FAST)
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        await send_json(ws, type="click", button="left")
+        assert await recv_json(ws) == {"type": "focus", "text_input": True}
+        probe.text = False
+        await send_json(ws, type="key", key="escape")
+        assert await recv_json(ws) == {"type": "focus", "text_input": False}
+        await send_json(ws, type="mouse_button", button="left", action="down")
+        probe.text = True
+        await send_json(ws, type="mouse_button", button="left", action="up")
+        assert await recv_json(ws) == {"type": "focus", "text_input": True}
+        # moves, scrolls and typed text never trigger a focus check
+        await send_json(ws, type="move", dx=1.0, dy=1.0, dt=8)
+        await send_json(ws, type="scroll", dx=0.0, dy=1.0)
+        await send_json(ws, type="text", text="hi")
+        await asyncio.sleep(0.1)
+        await sync(ws)  # the next frame is the pong, not a focus message
+
+
+async def test_focus_detection_disabled_by_config(make_server: ServerFactory) -> None:
+    cfg = ServerConfig(host="127.0.0.1", ws_port=0, auth_enabled=False, focus_detection_enabled=False)
+    srv = PcRemoteServer(cfg, LoggingMockInputController(), hostname="TEST-PC",
+                         focus_probe_factory=SwitchProbe, focus_check_delays=FAST)
+    assert srv.focus is None
+    await srv.start()
+    try:
+        async with ws_connect(srv) as ws:
+            await login(ws)
+            await send_json(ws, type="click", button="left")
+            await asyncio.sleep(0.1)
+            await sync(ws)
+    finally:
+        await srv.stop()
+
+
+async def test_new_session_hears_current_focus(make_server: ServerFactory) -> None:
+    probe = SwitchProbe(True)
+    srv = await make_server(focus_probe_factory=lambda: probe, focus_check_delays=FAST)
+    async with ws_connect(srv) as ws1:
+        await login(ws1)
+        await send_json(ws1, type="key", key="tab")
+        assert await recv_json(ws1) == {"type": "focus", "text_input": True}
+        async with ws_connect(srv) as ws2:
+            await login(ws2)
+            await wait_closed(ws1)  # 4002 takeover
+            await send_json(ws2, type="key", key="tab")  # unchanged focus, but new phone
+            assert await recv_json(ws2) == {"type": "focus", "text_input": True}
+
+
+async def test_focus_watcher_stopped_with_server(make_server: ServerFactory) -> None:
+    srv = await make_server(focus_probe_factory=SwitchProbe, focus_check_delays=FAST)
+    watcher = srv.focus
+    assert watcher is not None and watcher._thread is not None
+    await srv.stop()
+    assert watcher._thread is None

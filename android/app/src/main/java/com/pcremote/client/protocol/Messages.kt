@@ -216,3 +216,14 @@ data class ErrorMessage(
     val code: String,
     val message: String,
 ) : ServerMessage
+
+/**
+ * Server hint: keyboard focus on the PC moved into ([textInput] = true) or out of a
+ * text field. Optional (backend may not send it); used to open the keyboard sheet.
+ */
+@Serializable
+@SerialName("focus")
+data class FocusMessage(
+    @SerialName("text_input")
+    val textInput: Boolean,
+) : ServerMessage

@@ -56,6 +56,7 @@ Invoked as `python -m pcremote` (starts both WebSocket `9876` and UDP discovery 
 | `--discovery-port` | `9877` | UDP discovery port |
 | `--no-pin` | `false` | Disables PIN prompt (`auth_required: false`) |
 | `--dry-run` | `false` | Uses `LoggingMockInputController` (never moves real cursor) |
+| `--no-focus-detect` | `false` | Don't send `focus` hints (no automatic phone keyboard on PC text fields) |
 | `--tray` | `false` | Lazily loads `tray.py` (`pystray` + `Pillow`); falls back to console if missing |
 | `--verbose` | `false` | Enables `DEBUG` logging (never log every `move` at `INFO`) |
 

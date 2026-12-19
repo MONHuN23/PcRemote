@@ -6,7 +6,7 @@ import pytest
 
 from pcremote import config as cfgmod
 from pcremote.protocol import (
-    AuthMessage, AuthOkMessage, ClickMessage, ConfigMessage, ErrorMessage, HelloMessage,
+    AuthMessage, AuthOkMessage, ClickMessage, ConfigMessage, ErrorMessage, FocusMessage, HelloMessage,
     KeyMessage, MediaMessage, MouseButtonMessage, MoveMessage, PingMessage, PongMessage,
     ProtocolError, ScrollMessage, TextMessage, KEYS, parse_client_message,
     parse_server_message, serialize_client_message, serialize_server_message,
@@ -33,6 +33,8 @@ SERVER_EXAMPLES = [
     ('{"type":"pong","ts":1734601234567}', PongMessage(1734601234567)),
     ('{"type":"error","code":"INVALID_PAYLOAD","message":"Unsupported key identifier: \'capslock\'"}',
      ErrorMessage("INVALID_PAYLOAD", "Unsupported key identifier: 'capslock'")),
+    ('{"type":"focus","text_input":true}', FocusMessage(True)),
+    ('{"type":"focus","text_input":false}', FocusMessage(False)),
 ]
 
 
@@ -210,6 +212,7 @@ def test_missing_pin_generated_and_saved(tmp_path):
     '{"pin": "12"}', '{"pin": 1234}', '{"ws_port": 0}', '{"ws_port": "9876"}', '{"ws_port": 70000}',
     '{"mouse_mode": "teleport"}', '{"auth_enabled": "yes"}', '[]', '{"ballistics": 3}',
     '{"ballistics": {"v_low": 200}}', '{"ballistics": {"power": "x"}}', 'garbage',
+    '{"focus_detection_enabled": 1}',
 ])
 def test_invalid_config_raises(tmp_path, bad):
     p = tmp_path / "config.json"
@@ -260,3 +263,16 @@ def test_first_run_location_uses_appdata(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path / "ad"))
     cfgmod.load_config()
     assert (tmp_path / "ad" / "PcRemote" / "config.json").is_file()
+
+
+def test_focus_detection_config(tmp_path):
+    p = tmp_path / "config.json"
+    p.write_text('{"pin": "1234"}')
+    assert cfgmod.load_config(p).focus_detection_enabled is True  # on by default
+    p.write_text('{"pin": "1234", "focus_detection_enabled": false}')
+    assert cfgmod.load_config(p).focus_detection_enabled is False
+    args = cfgmod.build_arg_parser().parse_args(["--config", str(p), "--no-focus-detect"])
+    p.write_text('{"pin": "1234"}')
+    c = cfgmod.apply_cli_overrides(cfgmod.load_config(args.config), args)
+    assert c.focus_detection_enabled is False
+    assert "focus_detection_enabled" not in p.read_text()  # CLI override not persisted

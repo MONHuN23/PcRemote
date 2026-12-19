@@ -4,11 +4,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from .config import ConfigError, ServerConfig, load_from_argv
 from .input_backend import InputBackend, LoggingMockInputController
 from .discovery import start_discovery_server
+from .focus import FocusProbe
 from .server import PcRemoteServer
 from .tray import start_tray
 
@@ -24,9 +25,18 @@ def build_input_backend(cfg: ServerConfig) -> InputBackend:
     return Win32InputController(cfg.mouse_mode)
 
 
+def build_focus_probe_factory(cfg: ServerConfig) -> Callable[[], FocusProbe] | None:
+    """Text-field focus detection (auto phone keyboard): Windows only, read-only."""
+    if not cfg.focus_detection_enabled or sys.platform != "win32":
+        return None
+    from .win32_focus import Win32FocusProbe
+
+    return Win32FocusProbe
+
+
 async def run(cfg: ServerConfig, backend: InputBackend) -> None:
     """Serve WebSocket + UDP discovery until cancelled/Quit, then shut down cleanly."""
-    server = PcRemoteServer(cfg, backend)
+    server = PcRemoteServer(cfg, backend, focus_probe_factory=build_focus_probe_factory(cfg))
     await server.start()
     discovery = None
     tray = None

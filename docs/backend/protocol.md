@@ -21,6 +21,7 @@ PcRemote intentionally has **no database** (no SQLite, no ORM, no `database/` fo
   * `mouse_mode: Literal["absolute_delta", "relative_raw"]` (default `"absolute_delta"`)
   * `ballistics`: `v_low` (`12.0`), `v_high` (`140.0`), `g_min` (`1.2`), `g_max` (`14.0`), `power` (`1.15`)
   * `precision_assist_enabled: bool` (default `false`, optional `M2.8` only)
+  * `focus_detection_enabled: bool` (default `true`; `--no-focus-detect` turns it off for one run) — sends `focus` hints so the phone keyboard opens on PC text fields (see [focus.md](focus.md))
 * **Planned Functions (`config.py`):**
   * `load_config(path: Path | None = None) -> ServerConfig` — Reads JSON, applies defaults for missing fields, generates & saves initial config if absent.
   * `save_config(config: ServerConfig, path: Path) -> None` — Writes formatted UTF-8 JSON.
@@ -64,6 +65,7 @@ Uses Python `dataclasses` (no `pydantic`). Pure module with zero I/O or Win32 im
 * `AuthOkMessage(session_id)`
 * `PongMessage(ts)`
 * `ErrorMessage(code, message)`
+* `FocusMessage(text_input)` — serialized as `{"type":"focus","text_input":true|false}` (`CONTEXT.md` §6.5 item 4)
 
 ### Allowed `key` Identifiers
 * Editing/Nav: `enter`, `escape`, `backspace`, `delete`, `tab`, `space`, `up`, `down`, `left`, `right`, `home`, `end`, `page_up`, `page_down`

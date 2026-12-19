@@ -1,0 +1,246 @@
+"""Text-field focus detection: classification table + FocusWatcher with a fake probe."""
+from __future__ import annotations
+
+import queue
+import threading
+import time
+
+import pytest
+
+from pcremote.focus import (
+    UIA_COMBOBOX,
+    UIA_DOCUMENT,
+    UIA_EDIT,
+    FocusInfo,
+    FocusWatcher,
+    is_text_input,
+)
+
+UIA_BUTTON, UIA_PANE, UIA_LIST_ITEM = 50000, 50033, 50007
+
+EDIT = FocusInfo(UIA_EDIT, value_pattern=True, value_read_only=False)
+PAGE = FocusInfo(UIA_DOCUMENT, value_pattern=True, value_read_only=True)
+BUTTON = FocusInfo(UIA_BUTTON)
+
+
+@pytest.mark.parametrize("info,expected", [
+    (EDIT, True),                                                          # <input>, Notepad
+    (FocusInfo(UIA_EDIT), True),                                           # edit without ValuePattern
+    (FocusInfo(UIA_EDIT, value_pattern=True, value_read_only=True), False),  # read-only box
+    (FocusInfo(UIA_EDIT, is_enabled=False), False),
+    (PAGE, False),                                                         # web page body
+    (FocusInfo(UIA_DOCUMENT, value_pattern=True, value_read_only=False), True),  # contenteditable
+    (FocusInfo(UIA_DOCUMENT, has_caret=True), True),                       # Word
+    (FocusInfo(UIA_DOCUMENT), False),
+    (FocusInfo(UIA_COMBOBOX, value_pattern=True, value_read_only=False), True),  # Google search
+    (FocusInfo(UIA_COMBOBOX, value_pattern=True, value_read_only=True), False),  # <select>
+    (BUTTON, False),
+    (FocusInfo(UIA_LIST_ITEM), False),
+    (FocusInfo(UIA_PANE, has_caret=True), True),                           # legacy app, caret only
+    (FocusInfo(None, has_caret=True), True),                               # UIA unavailable
+    (FocusInfo(None), False),
+])
+def test_is_text_input(info: FocusInfo, expected: bool) -> None:
+    assert is_text_input(info) is expected
+
+
+class FakeProbe:
+    """Reports whatever ``focus`` currently is; ``None`` simulates a failed query."""
+
+    def __init__(self, focus: FocusInfo | None = BUTTON) -> None:
+        self.focus = focus
+        self.script: list[FocusInfo] = []  # one-shot answers, used before ``focus``
+        self.queries = 0
+        self.closed = threading.Event()
+        self.thread: threading.Thread | None = None
+
+    def query(self) -> FocusInfo | None:
+        self.thread = threading.current_thread()
+        self.queries += 1
+        if self.script:
+            return self.script.pop(0)
+        if isinstance(self.focus, Exception):
+            raise self.focus
+        return self.focus
+
+    def close(self) -> None:
+        self.closed.set()
+
+
+DELAYS = (0.0, 0.03, 0.06)
+
+
+@pytest.fixture
+def watcher():
+    made: list[FocusWatcher] = []
+
+    def factory(probe: FakeProbe, delays: tuple[float, ...] = DELAYS):
+        results: queue.Queue[bool] = queue.Queue()
+        w = FocusWatcher(lambda: probe, results.put, delays=delays)
+        w.start()
+        made.append(w)
+        return w, results
+
+    yield factory
+    for w in made:
+        w.stop()
+
+
+def settle(w: FocusWatcher) -> None:
+    """Wait until the current schedule has been fully sampled."""
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        with w._cond:
+            if not w._schedule:
+                break
+        time.sleep(0.005)
+    time.sleep(0.03)
+
+
+def drain(results: queue.Queue[bool]) -> list[bool]:
+    out = []
+    while True:
+        try:
+            out.append(results.get_nowait())
+        except queue.Empty:
+            return out
+
+
+def test_reports_text_field_after_click(watcher) -> None:
+    probe = FakeProbe(EDIT)
+    w, results = watcher(probe)
+    w.trigger(click=True)
+    assert results.get(timeout=2) is True
+    settle(w)
+    assert drain(results) == []  # one report, not one per sample
+    assert probe.thread is not threading.current_thread()  # probing is off the caller's thread
+
+
+def test_no_reports_without_trigger(watcher) -> None:
+    probe = FakeProbe(EDIT)
+    _w, results = watcher(probe)
+    time.sleep(0.1)
+    assert probe.queries == 0 and drain(results) == []
+
+
+def test_false_needs_two_samples_or_end_of_schedule(watcher) -> None:
+    probe = FakeProbe(EDIT)
+    w, results = watcher(probe)
+    w.trigger(click=True)
+    assert results.get(timeout=2) is True
+    settle(w)
+    probe.focus = PAGE
+    w.trigger(click=True)
+    assert results.get(timeout=2) is False
+    settle(w)
+    assert drain(results) == []
+
+
+def test_single_sample_schedule_reports_false(watcher) -> None:
+    w, results = watcher(FakeProbe(BUTTON), delays=(0.0,))
+    w.trigger()
+    assert results.get(timeout=2) is False
+
+
+def test_momentary_false_does_not_flicker(watcher) -> None:
+    probe = FakeProbe(EDIT)
+    w, results = watcher(probe)
+    w.trigger(click=True)
+    assert results.get(timeout=2) is True
+    settle(w)
+
+    probe.script = [PAGE]  # focus hops away for one sample during the next schedule
+    w.trigger(click=False)
+    settle(w)
+    assert drain(results) == []  # stayed "text field" throughout
+
+
+def test_click_reasserts_true_but_keys_do_not(watcher) -> None:
+    probe = FakeProbe(EDIT)
+    w, results = watcher(probe)
+    w.trigger(click=True)
+    assert results.get(timeout=2) is True
+    settle(w)
+    w.trigger(click=False)  # e.g. typing arrows in the same field
+    settle(w)
+    assert drain(results) == []
+    w.trigger(click=True)  # clicking the field again reopens the phone keyboard
+    assert results.get(timeout=2) is True
+    settle(w)
+    assert drain(results) == []
+
+
+def test_late_focus_is_caught_by_later_sample(watcher) -> None:
+    probe = FakeProbe(BUTTON)
+    w, results = watcher(probe, delays=(0.0, 0.05, 0.15))
+    w.trigger(click=True)
+    time.sleep(0.08)  # page "loads" and focuses its search box after the click
+    probe.focus = EDIT
+    got = [results.get(timeout=2), results.get(timeout=2)]
+    assert got == [False, True]
+
+
+def test_failed_queries_are_skipped(watcher) -> None:
+    probe = FakeProbe(None)
+    w, results = watcher(probe)
+    w.trigger(click=True)
+    settle(w)
+    probe.focus = RuntimeError("UIA timeout")  # type: ignore[assignment]
+    w.trigger(click=True)
+    settle(w)
+    assert probe.queries >= 6 and drain(results) == []
+
+
+def test_reset_forgets_state(watcher) -> None:
+    probe = FakeProbe(EDIT)
+    w, results = watcher(probe)
+    w.trigger(click=False)
+    assert results.get(timeout=2) is True
+    settle(w)
+    w.reset()  # new session: the new phone must hear about the focused field
+    w.trigger(click=False)
+    assert results.get(timeout=2) is True
+
+
+def test_stop_closes_probe_and_survives_factory_failure() -> None:
+    probe = FakeProbe(EDIT)
+    w = FocusWatcher(lambda: probe, lambda _v: None, delays=DELAYS)
+    w.start()
+    w.stop()
+    assert probe.closed.wait(2)
+
+    def broken() -> FakeProbe:
+        raise OSError("no COM here")
+
+    w2 = FocusWatcher(broken, lambda _v: None)
+    w2.start()
+    w2.trigger(click=True)  # must not raise even though the thread exited
+    w2.stop()
+
+
+def test_callback_errors_do_not_kill_watcher() -> None:
+    calls: list[bool] = []
+
+    def flaky(v: bool) -> None:
+        calls.append(v)
+        if len(calls) == 1:
+            raise RuntimeError("boom")
+
+    probe = FakeProbe(EDIT)
+    w = FocusWatcher(lambda: probe, flaky, delays=DELAYS)
+    w.start()
+    try:
+        w.trigger(click=True)
+        settle(w)
+        w.trigger(click=True)
+        settle(w)
+        assert calls == [True, True]
+    finally:
+        w.stop()
+
+
+def test_bad_delays_rejected() -> None:
+    with pytest.raises(ValueError):
+        FocusWatcher(FakeProbe, lambda _v: None, delays=())
+    with pytest.raises(ValueError):
+        FocusWatcher(FakeProbe, lambda _v: None, delays=(-1.0,))

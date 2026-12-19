@@ -9,6 +9,7 @@ import com.pcremote.client.protocol.ConfigMessage
 import com.pcremote.client.protocol.DiscoverProbe
 import com.pcremote.client.protocol.DiscoveryMessage
 import com.pcremote.client.protocol.ErrorMessage
+import com.pcremote.client.protocol.FocusMessage
 import com.pcremote.client.protocol.HelloMessage
 import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.KeyModifier
@@ -159,6 +160,14 @@ class ProtocolTest {
                     code = "INVALID_PAYLOAD",
                     message = "Unsupported key identifier: 'capslock'",
                 ),
+            ),
+            Case(
+                wire = """{"type":"focus","text_input":true}""",
+                message = FocusMessage(textInput = true),
+            ),
+            Case(
+                wire = """{"type":"focus","text_input":false}""",
+                message = FocusMessage(textInput = false),
             ),
         )
 

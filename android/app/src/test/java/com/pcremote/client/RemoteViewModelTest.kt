@@ -9,6 +9,7 @@ import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.LoopbackMockTransport
 import com.pcremote.client.protocol.ConfigMessage
 import com.pcremote.client.protocol.ErrorMessage
+import com.pcremote.client.protocol.FocusMessage
 import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.ui.RemoteViewModel
 import kotlinx.coroutines.Dispatchers
@@ -256,5 +257,71 @@ class RemoteViewModelTest {
         assertFalse(vm.uiState.value.naturalScroll)
         assertFalse(vm.uiState.value.hapticsEnabled)
         assertEquals("Bad key", vm.uiState.value.errorMessage)
+    }
+
+    private fun connectedViewModel(transport: LoopbackMockTransport): RemoteViewModel {
+        val vm = createViewModel(transport, InMemorySettingsStore(AppSettings(lastHost = "192.168.1.100")))
+        runPending()
+        assertTrue(vm.uiState.value.connectionState is ConnectionState.Connected)
+        return vm
+    }
+
+    @Test
+    fun pcTextFieldFocus_opensKeyboardSheetAndClosesItWhenFocusLeaves() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        assertFalse(vm.uiState.value.isKeyboardSheetOpen)
+
+        transport.simulateServerMessage(FocusMessage(textInput = true))
+        runPending()
+        assertTrue(vm.uiState.value.isKeyboardSheetOpen)
+        assertEquals(1, vm.uiState.value.keyboardFocusRequest)
+
+        transport.simulateServerMessage(FocusMessage(textInput = true))
+        runPending()
+        assertTrue(vm.uiState.value.isKeyboardSheetOpen)
+        assertEquals(2, vm.uiState.value.keyboardFocusRequest)
+
+        transport.simulateServerMessage(FocusMessage(textInput = false))
+        runPending()
+        assertFalse(vm.uiState.value.isKeyboardSheetOpen)
+    }
+
+    @Test
+    fun pcFocusLeavingTextField_neverClosesManuallyOpenedKeyboard() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+
+        vm.toggleKeyboardSheet()
+        transport.simulateServerMessage(FocusMessage(textInput = true))
+        transport.simulateServerMessage(FocusMessage(textInput = false))
+        runPending()
+        assertTrue(vm.uiState.value.isKeyboardSheetOpen)
+
+        // Auto-opened, then the user closes it by hand: a later "false" changes nothing,
+        // and the next focused field opens it again.
+        vm.setKeyboardSheetOpen(false)
+        transport.simulateServerMessage(FocusMessage(textInput = true))
+        runPending()
+        assertTrue(vm.uiState.value.isKeyboardSheetOpen)
+        vm.setKeyboardSheetOpen(false)
+        transport.simulateServerMessage(FocusMessage(textInput = false))
+        runPending()
+        assertFalse(vm.uiState.value.isKeyboardSheetOpen)
+        transport.simulateServerMessage(FocusMessage(textInput = true))
+        runPending()
+        assertTrue(vm.uiState.value.isKeyboardSheetOpen)
+    }
+
+    @Test
+    fun pcTextFieldFocus_ignoredWhileOtherSheetsOpen() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+
+        vm.openSettingsSheet()
+        transport.simulateServerMessage(FocusMessage(textInput = true))
+        runPending()
+        assertFalse(vm.uiState.value.isKeyboardSheetOpen)
+        assertEquals(0, vm.uiState.value.keyboardFocusRequest)
     }
 }
