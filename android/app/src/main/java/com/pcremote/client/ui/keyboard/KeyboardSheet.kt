@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,8 +44,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -69,8 +71,16 @@ import kotlinx.coroutines.launch
 
 const val LIVE_SENTINEL: String = "\u200B"
 
-private const val BACKSPACE_REPEAT_INITIAL_DELAY_MS = 300L
-private const val BACKSPACE_REPEAT_INTERVAL_MS = 80L
+// Hold-to-repeat keys (Backspace, arrows): one press at once, then after a short
+// delay a fast auto-repeat until the finger is lifted.
+private const val KEY_REPEAT_INITIAL_DELAY_MS = 350L
+private const val KEY_REPEAT_INTERVAL_MS = 50L
+
+// The repeat only stops when the finger lifts, or drifts this many touch slops away
+// from where it came down (a swipe to scroll the key strip). Merely leaving the
+// pill's bounds -- e.g. because the layout moved while the phone keyboard opened --
+// must not stop it.
+private const val KEY_REPEAT_MAX_DRIFT_SLOPS = 3f
 
 fun diffLiveInput(previous: String, next: String): List<ClientMessage> {
     if (next == LIVE_SENTINEL) return emptyList()
@@ -141,10 +151,10 @@ private val SHORTCUT_KEYS = listOf(
     ShortcutKeySpec("Tab", "key_tab", KeyMessage("tab")),
     ShortcutKeySpec("Backspace", "key_backspace", KeyMessage("backspace"), holdRepeat = true),
     ShortcutKeySpec("Enter", "key_enter", KeyMessage("enter")),
-    ShortcutKeySpec("←", "key_left", KeyMessage("left")),
-    ShortcutKeySpec("↑", "key_up", KeyMessage("up")),
-    ShortcutKeySpec("↓", "key_down", KeyMessage("down")),
-    ShortcutKeySpec("→", "key_right", KeyMessage("right")),
+    ShortcutKeySpec("←", "key_left", KeyMessage("left"), holdRepeat = true),
+    ShortcutKeySpec("↑", "key_up", KeyMessage("up"), holdRepeat = true),
+    ShortcutKeySpec("↓", "key_down", KeyMessage("down"), holdRepeat = true),
+    ShortcutKeySpec("→", "key_right", KeyMessage("right"), holdRepeat = true),
     ShortcutKeySpec("Space", "key_space", KeyMessage("space")),
     ShortcutKeySpec("F", "key_f", KeyMessage("f")),
     ShortcutKeySpec("Ctrl+L", "key_ctrl_l", KeyMessage("l", listOf(KeyModifier.CTRL))),
@@ -185,9 +195,9 @@ fun KeyboardSheet(
         keyboardController?.show()
     }
 
-    fun emitWithHaptic(message: ClientMessage) {
+    fun emitWithHaptic(message: ClientMessage, withHaptic: Boolean = true) {
         currentOnSendMessage(message)
-        if (currentHapticsEnabled) {
+        if (withHaptic && currentHapticsEnabled) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
     }
@@ -241,18 +251,23 @@ fun KeyboardSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    // Off (default) = compose a message, then Send. On = every key goes
+                    // to the PC instantly.
                     FilterChip(
                         selected = isLiveMode,
                         onClick = { isLiveMode = !isLiveMode },
-                        label = { Text(if (isLiveMode) "Mode: Live" else "Mode: Smart") },
+                        label = { Text("Live typing") },
+                        leadingIcon = if (isLiveMode) CheckIcon else null,
                         modifier = Modifier.testTag("keyboard_mode_toggle"),
                     )
 
                     if (!isLiveMode) {
+                        // On-off switch (not an action): when on, Send also presses Enter.
                         FilterChip(
                             selected = sendWithEnter,
                             onClick = { sendWithEnter = !sendWithEnter },
-                            label = { Text("Send + Enter") },
+                            label = { Text("Enter after send") },
+                            leadingIcon = if (sendWithEnter) CheckIcon else null,
                             modifier = Modifier.testTag("keyboard_send_enter_toggle"),
                         )
                     }
@@ -282,7 +297,7 @@ fun KeyboardSheet(
                         RepeatableKeyPill(
                             label = spec.label,
                             testTag = spec.testTag,
-                            onTrigger = { emitWithHaptic(spec.message) },
+                            onTrigger = { isRepeat -> emitWithHaptic(spec.message, withHaptic = !isRepeat) },
                         )
                     } else {
                         KeyPill(
@@ -342,6 +357,16 @@ fun KeyboardSheet(
                         }
                     }
                 }
+                Text(
+                    text = if (sendWithEnter) {
+                        "Type or dictate, then tap Send: the text is typed on the PC, then Enter is pressed."
+                    } else {
+                        "Type or dictate, then tap Send: the text is typed on the PC (no Enter)."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("keyboard_mode_hint"),
+                )
             } else {
                 OutlinedTextField(
                     value = liveValue,
@@ -373,9 +398,23 @@ fun KeyboardSheet(
                         onDone = { emitWithHaptic(KeyMessage(key = "enter")) },
                     ),
                 )
+                Text(
+                    text = "Live typing: every key you press goes to the PC instantly.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("keyboard_mode_hint"),
+                )
             }
         }
     }
+}
+
+private val CheckIcon: @Composable () -> Unit = {
+    Icon(
+        imageVector = Icons.Default.Done,
+        contentDescription = null,
+        modifier = Modifier.size(18.dp),
+    )
 }
 
 @Composable
@@ -408,7 +447,7 @@ private fun KeyPill(
 private fun RepeatableKeyPill(
     label: String,
     testTag: String,
-    onTrigger: () -> Unit,
+    onTrigger: (isRepeat: Boolean) -> Unit,
 ) {
     val shape = RoundedCornerShape(10.dp)
     val currentOnTrigger by rememberUpdatedState(onTrigger)
@@ -428,15 +467,27 @@ private fun RepeatableKeyPill(
                         down.consume()
                         isPressed = true
                         val repeatJob = launch {
-                            currentOnTrigger()
-                            delay(BACKSPACE_REPEAT_INITIAL_DELAY_MS)
+                            currentOnTrigger(false)
+                            delay(KEY_REPEAT_INITIAL_DELAY_MS)
                             while (isActive) {
-                                currentOnTrigger()
-                                delay(BACKSPACE_REPEAT_INTERVAL_MS)
+                                currentOnTrigger(true)
+                                delay(KEY_REPEAT_INTERVAL_MS)
                             }
                         }
                         try {
-                            waitForUpOrCancellation()
+                            // Hold until the finger lifts (or the gesture is cancelled).
+                            // Deliberately not waitForUpOrCancellation(): that gives up as
+                            // soon as the finger is outside the pill or another handler
+                            // consumed the event, which stopped the repeat after one key.
+                            val maxDrift = viewConfiguration.touchSlop * KEY_REPEAT_MAX_DRIFT_SLOPS
+                            var drift = Offset.Zero
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null || !change.pressed) break
+                                drift += change.positionChangeIgnoreConsumed()
+                                if (drift.getDistance() > maxDrift) break
+                            }
                         } finally {
                             repeatJob.cancel()
                             isPressed = false
