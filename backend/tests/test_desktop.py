@@ -1,0 +1,546 @@
+"""Desktop app logic without a display: server thread, settings, single instance, autostart."""
+from __future__ import annotations
+
+import json
+import socket
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+from pcremote import __main__ as cli
+from pcremote import autostart as autostart_mod
+from pcremote import config as cfgmod
+from pcremote import desktop
+from pcremote.autostart import VALUE_NAME, Autostart, launch_command
+from pcremote.config import ConfigError, ServerConfig
+from pcremote.desktop import (
+    ServerStatus,
+    ServerThread,
+    SettingsActions,
+    local_ipv4_addresses,
+)
+from pcremote.input_backend import LoggingMockInputController
+from pcremote.single_instance import SingleInstance, notify_running_instance
+from pcremote.tray import start_tray
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def wait_for(pred, timeout: float = 5.0) -> bool:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return pred()
+
+
+def local_cfg(**kw: object) -> ServerConfig:
+    base: dict[str, object] = dict(host="127.0.0.1", ws_port=0, discovery_port=0, pin="1234")
+    base.update(kw)
+    return ServerConfig(**base)  # type: ignore[arg-type]
+
+
+def http_get(url: str) -> bytes:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(url, timeout=3) as resp:
+        return resp.read()
+
+
+# -- ServerStatus ---------------------------------------------------------------
+
+
+def test_status_headline_and_tone() -> None:
+    assert ServerStatus("running", 9876).headline == "Ready - waiting for your phone"
+    assert ServerStatus("running", 9876).tone == "idle"
+    connected = ServerStatus("running", 9876, client="192.168.1.50")
+    assert connected.headline == "Phone connected" and connected.tone == "ok"
+    assert ServerStatus("starting").tone == "busy"
+    assert ServerStatus("stopped").tone == "busy"
+    err = ServerStatus("error", error="Port 9876 is already in use.")
+    assert err.headline == "Port 9876 is already in use." and err.tone == "bad"
+
+
+# -- ServerThread -----------------------------------------------------------------
+
+
+def test_server_thread_runs_serves_health_and_stops() -> None:
+    backend = LoggingMockInputController()
+    st = ServerThread(local_cfg(), backend, cli.run)
+    st.start()
+    try:
+        assert wait_for(lambda: st.status().state == "running")
+        port = st.status().port
+        assert port
+        body = json.loads(http_get(f"http://127.0.0.1:{port}/health"))
+        assert body["status"] == "ok"
+        assert st.status().client is None
+    finally:
+        st.stop()
+    assert st.status().state == "stopped"
+    assert st.server is None
+
+
+def test_server_thread_reports_connected_client() -> None:
+    from websockets.sync.client import connect
+
+    st = ServerThread(local_cfg(), LoggingMockInputController(), cli.run)
+    st.start()
+    try:
+        assert wait_for(lambda: st.status().state == "running")
+        port = st.status().port
+        with connect(f"ws://127.0.0.1:{port}/ws", proxy=None) as ws:
+            ws.recv()  # hello
+            ws.send(json.dumps({"type": "auth", "pin": "1234", "client_name": "Pixel"}))
+            assert json.loads(ws.recv())["type"] == "auth_ok"
+            assert wait_for(lambda: st.status().client == "127.0.0.1")
+            assert st.status().tone == "ok"
+        assert wait_for(lambda: st.status().client is None)
+    finally:
+        st.stop()
+
+
+def test_server_thread_port_in_use_is_reported_not_raised() -> None:
+    blocker = socket.socket()
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    try:
+        port = blocker.getsockname()[1]
+        st = ServerThread(local_cfg(ws_port=port), LoggingMockInputController(), cli.run)
+        st.start()
+        assert wait_for(lambda: st.status().state == "error")
+        assert "already in use" in (st.status().error or "")
+        assert st.status().tone == "bad"
+        st.stop()
+    finally:
+        blocker.close()
+
+
+def test_server_thread_restart_applies_new_settings() -> None:
+    cfg = local_cfg()
+    st = ServerThread(cfg, LoggingMockInputController(), cli.run)
+    st.start()
+    try:
+        assert wait_for(lambda: st.status().state == "running")
+        first = st.server
+        cfg.auth_enabled = False
+        st.restart()
+        assert wait_for(lambda: st.status().state == "running" and st.server is not first)
+        assert st.server is not None and st.server.auth_required is False
+    finally:
+        st.stop()
+
+
+def test_server_thread_stop_right_after_start_does_not_hang() -> None:
+    st = ServerThread(local_cfg(), LoggingMockInputController(), cli.run)
+    st.start()
+    st.stop()
+    assert st.status().state == "stopped"  # never stuck in "starting"
+    assert not wait_for(lambda: st._thread is not None and st._thread.is_alive(), 0.2)
+
+
+def test_describe_os_error_port_in_use() -> None:
+    import errno
+
+    msg = desktop.describe_os_error(OSError(errno.EADDRINUSE, "in use"), ServerConfig())
+    assert "9876" in msg and "already in use" in msg
+    assert "boom" in desktop.describe_os_error(OSError("boom"), ServerConfig())
+
+
+# -- SettingsActions ----------------------------------------------------------------
+
+
+class FakeServerThread:
+    def __init__(self) -> None:
+        self.restarts = 0
+        self.restarted = threading.Event()
+
+    def restart(self) -> None:
+        self.restarts += 1
+        self.restarted.set()
+
+
+def make_actions(tmp_path: Path, autostart: Autostart | None = None):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"pin": "1111", "ws_port": 9876, "custom": "kept"}), "utf-8")
+    cfg = cfgmod.load_config(path)
+    cfg.ws_port = 5555  # a CLI override: must never be written back
+    fake = FakeServerThread()
+    return cfg, path, fake, SettingsActions(cfg, path, fake, autostart)  # type: ignore[arg-type]
+
+
+def test_regenerate_pin_is_live_and_saved_without_cli_overrides(tmp_path: Path) -> None:
+    cfg, path, fake, actions = make_actions(tmp_path)
+    pin = actions.regenerate_pin()
+    assert cfg.pin == pin and len(pin) == 4 and pin.isdigit()
+    saved = json.loads(path.read_text("utf-8"))
+    assert saved == {"pin": pin, "ws_port": 9876, "custom": "kept"}
+    assert fake.restarts == 0  # the server reads the PIN live
+
+
+def test_focus_and_pin_switches_save_and_restart(tmp_path: Path) -> None:
+    cfg, path, fake, actions = make_actions(tmp_path)
+    actions.set_focus_detection(False)
+    assert fake.restarted.wait(2)
+    assert cfg.focus_detection_enabled is False
+    fake.restarted.clear()
+    actions.set_pin_required(False)
+    assert fake.restarted.wait(2)
+    assert cfg.auth_enabled is False
+    saved = json.loads(path.read_text("utf-8"))
+    assert saved["focus_detection_enabled"] is False and saved["auth_enabled"] is False
+    assert saved["ws_port"] == 9876
+
+
+def test_autostart_switch_without_windows_raises(tmp_path: Path) -> None:
+    *_, actions = make_actions(tmp_path)
+    with pytest.raises(OSError):
+        actions.set_autostart(True)
+
+
+def test_autostart_switch_uses_run_key(tmp_path: Path) -> None:
+    key = FakeRunKey()
+    *_, actions = make_actions(tmp_path, Autostart(key, command='"C:\\PcRemote.exe" --minimized'))
+    actions.set_autostart(True)
+    assert key.values[VALUE_NAME] == '"C:\\PcRemote.exe" --minimized'
+    actions.set_autostart(False)
+    assert VALUE_NAME not in key.values
+
+
+# -- config helpers ---------------------------------------------------------------
+
+
+def test_update_config_file_validates_before_writing(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    path.write_text('{"pin": "1234"}', "utf-8")
+    with pytest.raises(ConfigError):
+        cfgmod.update_config_file(path, {"pin": "12"})
+    assert json.loads(path.read_text("utf-8")) == {"pin": "1234"}
+    new = tmp_path / "sub" / "new.json"
+    cfgmod.update_config_file(new, {"auth_enabled": False})
+    assert json.loads(new.read_text("utf-8")) == {"auth_enabled": False}
+
+
+def test_gui_flags_parse() -> None:
+    p = cfgmod.build_arg_parser()
+    assert p.parse_args([]).gui is None
+    assert p.parse_args(["--gui"]).gui is True
+    assert p.parse_args(["--no-gui"]).gui is False
+    assert p.parse_args(["--minimized"]).minimized is True
+    with pytest.raises(SystemExit):
+        p.parse_args(["--gui", "--no-gui"])
+
+
+def test_resolve_config_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    assert cfgmod.resolve_config_path() == tmp_path / "appdata" / "PcRemote" / "config.json"
+    (tmp_path / "config.json").write_text("{}", "utf-8")
+    assert cfgmod.resolve_config_path() == tmp_path / "config.json"
+    assert cfgmod.resolve_config_path(tmp_path / "x.json") == tmp_path / "x.json"
+
+
+# -- main(): window vs console ----------------------------------------------------
+
+
+@pytest.fixture
+def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
+    import logging
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    yield tmp_path
+    root = logging.getLogger()
+    for h in list(root.handlers):  # main() may have added pcremote.log: release the file
+        if isinstance(h, logging.FileHandler):
+            root.removeHandler(h)
+            h.close()
+
+
+def test_main_default_gui_runs_window(isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pcremote import gui
+
+    calls: list[dict[str, object]] = []
+
+    def fake_run_gui(cfg, backend, config_path, *, runner, start_hidden=False):  # type: ignore[no-untyped-def]
+        calls.append(dict(path=config_path, runner=runner, hidden=start_hidden, dry=cfg.dry_run))
+        return 0
+
+    monkeypatch.setattr(gui, "run_gui", fake_run_gui)
+    assert cli.main(["--dry-run", "--minimized"], default_gui=True) == 0
+    assert calls and calls[0]["runner"] is cli.run and calls[0]["hidden"] is True
+    assert calls[0]["path"] == isolated / "appdata" / "PcRemote" / "config.json"
+    assert (isolated / "appdata" / "PcRemote" / "pcremote.log").is_file()
+
+
+def test_main_no_gui_stays_console(isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pcremote import gui
+
+    monkeypatch.setattr(gui, "run_gui", lambda *a, **k: pytest.fail("window opened"))
+    ran: list[bool] = []
+
+    async def fake_run(cfg, backend, **_kw):  # type: ignore[no-untyped-def]
+        ran.append(True)
+
+    monkeypatch.setattr(cli, "run", fake_run)
+    assert cli.main(["--dry-run", "--no-gui"], default_gui=True) == 0
+    assert cli.main(["--dry-run"]) == 0  # python -m pcremote: console by default
+    assert ran == [True, True]
+
+
+def test_main_config_error_in_gui_mode_shows_box(isolated: Path,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    from pcremote import gui
+
+    shown: list[str] = []
+    monkeypatch.setattr(gui, "show_error_box", shown.append)
+    (isolated / "config.json").write_text('{"pin": "1"}', "utf-8")
+    assert cli.main([], default_gui=True) == 2
+    assert shown and "pin" in shown[0]
+
+
+# -- single instance ------------------------------------------------------------------
+
+
+def test_single_instance_second_launch_activates_first() -> None:
+    port = free_port()
+    activated = threading.Event()
+    first = SingleInstance(activated.set, port)
+    assert first.acquire()
+    try:
+        second = SingleInstance(lambda: None, port)
+        assert not second.acquire()
+        assert notify_running_instance(port) is True
+        assert activated.wait(2)
+    finally:
+        first.close()
+    again = SingleInstance(lambda: None, port)  # released on close
+    assert again.acquire()
+    again.close()
+
+
+def test_notify_without_instance_or_with_foreign_listener() -> None:
+    port = free_port()
+    assert notify_running_instance(port) is False
+    foreign = socket.socket()
+    foreign.bind(("127.0.0.1", port))
+    foreign.listen(1)
+
+    def answer_garbage() -> None:
+        conn, _ = foreign.accept()
+        with conn:
+            conn.recv(64)
+            conn.sendall(b"HTTP/1.0 400 Bad\r\n")
+
+    t = threading.Thread(target=answer_garbage, daemon=True)
+    t.start()
+    try:
+        assert notify_running_instance(port) is False
+    finally:
+        t.join(2)
+        foreign.close()
+
+
+def test_single_instance_ignores_wrong_request() -> None:
+    port = free_port()
+    activated = threading.Event()
+    lock = SingleInstance(activated.set, port)
+    assert lock.acquire()
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=2) as c:
+            c.sendall(b"GET / HTTP/1.0\n")
+            assert c.recv(64) == b""
+        assert not activated.wait(0.3)
+    finally:
+        lock.close()
+
+
+# -- autostart -----------------------------------------------------------------------
+
+
+class FakeRunKey:
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+        self.fail = False
+
+    def get(self, name: str) -> str | None:
+        if self.fail:
+            raise OSError("denied")
+        return self.values.get(name)
+
+    def set(self, name: str, value: str) -> None:
+        if self.fail:
+            raise OSError("denied")
+        self.values[name] = value
+
+    def delete(self, name: str) -> None:
+        self.values.pop(name, None)
+
+
+def test_launch_command_frozen_exe() -> None:
+    cmd = launch_command(r"C:\Program Files\PcRemote\PcRemote.exe", frozen=True)
+    assert cmd == '"C:\\Program Files\\PcRemote\\PcRemote.exe" --minimized'
+
+
+def test_launch_command_python_prefers_pythonw(tmp_path: Path) -> None:
+    py = tmp_path / "python.exe"
+    py.write_text("")
+    assert launch_command(str(py), frozen=False).endswith("python.exe -m pcremote --gui --minimized")
+    (tmp_path / "pythonw.exe").write_text("")
+    cmd = launch_command(str(py), frozen=False)
+    assert "pythonw.exe" in cmd and cmd.endswith("-m pcremote --gui --minimized")
+
+
+def test_autostart_enable_disable_and_repair() -> None:
+    key = FakeRunKey()
+    auto = Autostart(key, command="new")
+    assert not auto.is_enabled()
+    auto.repair()
+    assert key.values == {}  # repair never enables
+    auto.set_enabled(True)
+    assert auto.is_enabled() and key.values[VALUE_NAME] == "new"
+    key.values[VALUE_NAME] = "old location"
+    auto.repair()
+    assert key.values[VALUE_NAME] == "new"
+    auto.set_enabled(False)
+    assert not auto.is_enabled()
+    auto.set_enabled(False)  # idempotent
+
+
+def test_autostart_registry_errors() -> None:
+    key = FakeRunKey()
+    key.fail = True
+    auto = Autostart(key, command="x")
+    assert auto.is_enabled() is False
+    auto.repair()  # logged, not raised
+    with pytest.raises(OSError):
+        auto.set_enabled(True)
+
+
+def test_autostart_supported_only_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(autostart_mod.sys, "platform", "linux")
+    assert autostart_mod.is_supported() is False
+    monkeypatch.setattr(autostart_mod.sys, "platform", "win32")
+    assert autostart_mod.is_supported() is True
+
+
+# -- misc --------------------------------------------------------------------------
+
+
+def test_local_ipv4_addresses_filters_and_orders(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeSock:
+        def __enter__(self) -> FakeSock:
+            return self
+
+        def __exit__(self, *a: object) -> None:
+            pass
+
+        def connect(self, addr: object) -> None:
+            pass
+
+        def getsockname(self) -> tuple[str, int]:
+            return ("192.168.1.23", 5000)
+
+    infos = [(0, 0, 0, "", (ip, 0)) for ip in
+             ("127.0.1.1", "169.254.3.4", "10.0.0.7", "192.168.1.23", "10.0.0.7")]
+    monkeypatch.setattr(desktop.socket, "socket", lambda *a, **k: FakeSock())
+    monkeypatch.setattr(desktop.socket, "getaddrinfo", lambda *a, **k: infos)
+    assert local_ipv4_addresses("pc") == ["192.168.1.23", "10.0.0.7"]
+
+
+def test_local_ipv4_addresses_offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*a: object, **k: object) -> object:
+        raise OSError("no network")
+
+    monkeypatch.setattr(desktop.socket, "socket", boom)
+    monkeypatch.setattr(desktop.socket, "getaddrinfo", boom)
+    assert local_ipv4_addresses("pc") == []
+
+
+def test_start_tray_without_pystray_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    monkeypatch.setitem(sys.modules, "pystray", None)  # import fails
+    assert start_tray("pc", lambda: "1234", lambda: False, lambda: None,
+                      on_open=lambda: None) is None
+
+
+def test_app_icon_sizes() -> None:
+    pytest.importorskip("PIL")
+    from pcremote.app_icon import icon_png_base64, make_icon
+
+    assert make_icon(32).size == (32, 32)
+    assert make_icon(64, connected=True).getpixel((54, 54))[1] > 150  # green badge
+    assert icon_png_base64(16)
+
+
+def test_write_ico(tmp_path: Path) -> None:
+    pytest.importorskip("PIL")
+    from pcremote.app_icon import write_ico
+
+    out = tmp_path / "PcRemote.ico"
+    write_ico(out)
+    assert out.read_bytes()[:4] == b"\x00\x00\x01\x00"
+
+
+# -- run_gui without a window ------------------------------------------------------------
+
+
+def test_run_gui_second_launch_hands_off_and_exits(tmp_path: Path) -> None:
+    from pcremote import gui
+
+    port = free_port()
+    activated = threading.Event()
+    first = SingleInstance(activated.set, port)
+    assert first.acquire()
+    try:
+        async def never(*a: object, **k: object) -> None:
+            pytest.fail("second instance must not start a server")
+
+        code = gui.run_gui(local_cfg(), LoggingMockInputController(), tmp_path / "c.json",
+                           runner=never, instance_port=port)
+        assert code == 0 and activated.wait(2)
+    finally:
+        first.close()
+
+
+def test_run_gui_without_window_toolkit_falls_back_to_tray(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    from pcremote import gui
+
+    monkeypatch.setitem(sys.modules, "customtkinter", None)
+    seen: list[bool] = []
+
+    async def runner(cfg: ServerConfig, backend: object, **_k: object) -> None:
+        seen.append(cfg.tray)
+
+    port = free_port()
+    assert gui.run_gui(local_cfg(), LoggingMockInputController(), tmp_path / "c.json",
+                       runner=runner, instance_port=port) == 0
+    assert seen == [True]
+    lock = SingleInstance(lambda: None, port)  # released afterwards
+    assert lock.acquire()
+    lock.close()
+
+
+@pytest.mark.skipif(not autostart_mod.is_supported(), reason="real registry: Windows only")
+def test_winreg_run_key_roundtrip() -> None:
+    key = autostart_mod.WinRegRunKey()
+    name = "PcRemoteTestValue"
+    try:
+        assert key.get(name) is None
+        key.set(name, '"C:\\x\\PcRemote.exe" --minimized')
+        assert key.get(name) == '"C:\\x\\PcRemote.exe" --minimized'
+    finally:
+        key.delete(name)
+    assert key.get(name) is None
+    key.delete(name)  # missing value: no error

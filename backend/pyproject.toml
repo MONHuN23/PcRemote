@@ -12,6 +12,7 @@ dependencies = ["websockets>=14.0"]
 [project.optional-dependencies]
 dev = ["pytest", "pytest-asyncio"]
 tray = ["pystray", "Pillow"]
+gui = ["customtkinter>=5.2", "pystray", "Pillow"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

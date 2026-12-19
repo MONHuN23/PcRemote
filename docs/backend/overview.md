@@ -17,7 +17,8 @@ The Windows backend receives low-latency JSON commands from the Android client o
 | :--- | :--- | :--- |
 | `websockets >= 14.0` | Async WebSocket + HTTP `/health` server (`websockets.asyncio.server`) | **Required** (sole runtime dependency) |
 | Python stdlib (`asyncio`, `ctypes`, `dataclasses`, `json`, `logging`, `socket`, `secrets`) | UDP discovery, Win32 API calls, config, validation | Built-in |
-| `pystray` + `Pillow` | Optional `--tray` system tray icon | Optional extra |
+| `pystray` + `Pillow` | Optional `--tray` system tray icon | Optional extra (`[tray]`) |
+| `customtkinter` + `pystray` + `Pillow` | Desktop window + tray (`--gui`, default for `PcRemote.exe`); see [desktop.md](desktop.md) | Optional extra (`[gui]`), bundled in the exe |
 | `comtypes` | Optional `M2.8` UIA gain dampener (off by default; recommended skip for MVP) | Optional extra (only if requested) |
 | `pytest`, `pytest-asyncio` | Automated unit & integration tests | Dev only |
 
@@ -33,6 +34,11 @@ flowchart TD
     Main --> Server["server.py<br/>(WebSocket lifecycle)"]
     Main --> Discovery["discovery.py<br/>(UDP 9877 responder)"]
     Main --> Tray["tray.py<br/>(optional --tray)"]
+    Main -.--gui.-> Gui["gui.py + gui_window.py<br/>(window, hide-to-tray)"]
+    Gui --> Desktop["desktop.py<br/>(ServerThread, settings)"]
+    Gui --> Tray
+    Gui --> Single["single_instance.py"]
+    Gui --> Auto["autostart.py<br/>(HKCU Run)"]
     Main --> Win32["win32_input.py<br/>(ctypes SendInput)"]
     Main --> Mock["input_backend.py<br/>(InputBackend + Mock)"]
 
@@ -47,7 +53,7 @@ flowchart TD
 
 ## 4. CLI Entry (`__main__.py`, M2.6 ✅)
 
-Invoked as `python -m pcremote` (starts both WebSocket `9876` and UDP discovery `9877`, shuts down cleanly on `Ctrl+C`):
+`main(argv, *, default_gui=False)`; `run(cfg, backend, *, stop=None, on_ready=None)` also serves the desktop window's background thread. Invoked as `python -m pcremote` (starts both WebSocket `9876` and UDP discovery `9877`, shuts down cleanly on `Ctrl+C`):
 
 | Flag | Default | Purpose |
 | :--- | :--- | :--- |
@@ -59,6 +65,8 @@ Invoked as `python -m pcremote` (starts both WebSocket `9876` and UDP discovery 
 | `--no-focus-detect` | `false` | Don't send `focus` hints (no automatic phone keyboard on PC text fields) |
 | `--tray` | `false` | Lazily loads `tray.py` (`pystray` + `Pillow`); falls back to console if missing |
 | `--verbose` | `false` | Enables `DEBUG` logging (never log every `move` at `INFO`) |
+| `--gui` / `--no-gui` | console for `python -m pcremote`, window for `PcRemote.exe` | Desktop window + tray; closing the window keeps the server running ([desktop.md](desktop.md)) |
+| `--minimized` | `false` | With the window: start hidden in the tray (Start with Windows uses it) |
 
 ---
 

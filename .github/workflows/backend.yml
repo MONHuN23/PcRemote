@@ -29,8 +29,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install --upgrade pip
-      - run: pip install -e ".[dev]"
-      - run: python -m pytest -q
+      - run: pip install -e ".[dev,gui]"
+      - name: Tests (window smoke test runs on a virtual display)
+        run: |
+          command -v xvfb-run >/dev/null || (sudo apt-get update && sudo apt-get install -y xvfb)
+          xvfb-run -a python -m pytest -q
 
   build-windows:
     needs: test
@@ -57,38 +60,62 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install ".[tray]" pyinstaller
+          pip install ".[gui]" pyinstaller
 
-      - name: Focus detection tests on real Windows (UI Automation, read-only)
+      - name: Focus detection + desktop app tests on real Windows (UI Automation read-only, test registry value)
         run: |
           pip install pytest pytest-asyncio
-          python -m pytest -v tests/test_focus.py tests/test_win32_focus.py tests/test_win32_focus_live.py
+          python -m pytest -v tests/test_focus.py tests/test_win32_focus.py tests/test_win32_focus_live.py tests/test_desktop.py
 
       - name: Build PcRemote.exe
-        run: >
-          pyinstaller --noconfirm --clean --onefile --console
-          --name PcRemote
-          --paths src
-          --hidden-import pystray._win32
-          packaging/pcremote_exe.py
+        run: |
+          python packaging/make_icon.py PcRemote.ico
+          pyinstaller --noconfirm --clean --onefile --windowed `
+            --name PcRemote --icon PcRemote.ico `
+            --paths src `
+            --hidden-import pystray._win32 `
+            --collect-data customtkinter `
+            packaging/pcremote_exe.py
 
-      - name: Smoke test (dry run, /health must answer)
+      - name: Smoke test (window app, single instance, console mode; /health must answer)
         run: |
           $env:APPDATA = "$env:RUNNER_TEMP\appdata"
-          $proc = Start-Process -FilePath dist\PcRemote.exe -ArgumentList "--dry-run" -PassThru `
-            -RedirectStandardOutput "$env:RUNNER_TEMP\out.txt" -RedirectStandardError "$env:RUNNER_TEMP\err.txt"
-          $ok = $false
-          for ($i = 0; $i -lt 30 -and -not $ok; $i++) {
-            Start-Sleep -Seconds 1
-            try {
-              $r = Invoke-WebRequest -Uri http://127.0.0.1:9876/health -UseBasicParsing -TimeoutSec 2
-              Write-Host "health: $($r.StatusCode) $($r.Content)"
-              $ok = $r.StatusCode -eq 200
-            } catch { }
+          $log = "$env:APPDATA\PcRemote\pcremote.log"
+          function Wait-Health {
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Seconds 1
+              try {
+                $r = Invoke-WebRequest -Uri http://127.0.0.1:9876/health -UseBasicParsing -TimeoutSec 2
+                if ($r.StatusCode -eq 200) { Write-Host "health: $($r.Content)"; return $true }
+              } catch { }
+            }
+            return $false
           }
-          if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
-          Get-Content "$env:RUNNER_TEMP\out.txt", "$env:RUNNER_TEMP\err.txt" -ErrorAction SilentlyContinue
-          if (-not $ok) { throw "PcRemote.exe did not answer on /health" }
+          # onefile = bootloader + child process: kill the whole tree
+          function Stop-Tree($p) { if (-not $p.HasExited) { taskkill /PID $p.Id /T /F | Out-Null } }
+
+          # 1) default double-click mode: window + tray, server in the background
+          $gui = Start-Process -FilePath dist\PcRemote.exe -ArgumentList "--dry-run" -PassThru
+          $ok = Wait-Health
+          # 2) a second launch must hand over to the first one and exit 0
+          $second = Start-Process -FilePath dist\PcRemote.exe -ArgumentList "--dry-run" -PassThru
+          $null = $second.Handle
+          $second | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue
+          $handedOver = $second.HasExited -and $second.ExitCode -eq 0
+          $stillUp = Wait-Health
+          Stop-Tree $gui
+          Start-Sleep -Seconds 2
+          # 3) headless console mode
+          $con = Start-Process -FilePath dist\PcRemote.exe -ArgumentList "--no-gui","--dry-run" -PassThru `
+            -RedirectStandardOutput "$env:RUNNER_TEMP\out.txt" -RedirectStandardError "$env:RUNNER_TEMP\err.txt"
+          $consoleOk = Wait-Health
+          Stop-Tree $con
+          Get-Content $log, "$env:RUNNER_TEMP\out.txt", "$env:RUNNER_TEMP\err.txt" -ErrorAction SilentlyContinue
+          $windowOpened = (Test-Path $log) -and (Select-String -Path $log -Pattern "desktop window ready" -Quiet)
+          Write-Host "gui=$ok windowOpened=$windowOpened secondLaunchHandedOver=$handedOver stillUp=$stillUp console=$consoleOk"
+          if (-not ($ok -and $windowOpened -and $handedOver -and $stillUp -and $consoleOk)) {
+            throw "PcRemote.exe smoke test failed"
+          }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -112,10 +139,12 @@ jobs:
           cat > notes.md <<'EOF'
           **Download `PcRemote.exe` below and double-click it.** No Python needed.
 
-          - The console window shows the 4-digit PIN to type into the phone app. Keep the window open while you use the remote; close it (or press Ctrl+C) to stop.
+          - The PcRemote window shows this PC's address and the 4-digit PIN to type into the phone app.
+          - Closing the window keeps PcRemote running in the system tray (bottom-right, near the clock). Use **Quit PcRemote** in the window or the tray menu to stop it. Starting the exe again just brings the window back.
+          - "Start with Windows" in the window makes it start hidden in the tray when you sign in.
           - First run: Windows SmartScreen may say "Windows protected your PC" (the exe is not code-signed): click **More info -> Run anyway**. When Windows Firewall asks, allow access on **Private networks** so the phone can find and reach the PC (TCP 9876, UDP 9877).
           - Settings and the PIN are kept in `%APPDATA%\PcRemote\config.json`.
-          - Optional flags (from a terminal or a shortcut): `--no-pin`, `--tray`, `--dry-run`, `--verbose`, `--no-focus-detect` (don't open the phone keyboard automatically).
+          - Optional flags (from a terminal or a shortcut): `--no-gui` (console only, no window), `--minimized` (start in the tray), `--no-pin`, `--dry-run`, `--verbose`, `--no-focus-detect` (don't open the phone keyboard automatically).
           EOF
           if gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             # Release was made by hand on GitHub (which also created the tag): just attach the exe.

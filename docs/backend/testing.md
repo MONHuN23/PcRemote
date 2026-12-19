@@ -15,6 +15,7 @@
 | `test_server.py` | `M2.6` ✅ | Real `websockets` client against `PcRemoteServer(input_backend=LoggingMockInputController())`; `GET /health`; `Origin` header `403` reject; `TCP_NODELAY == 1`; valid PIN, `--no-pin`, wrong PIN `4001`, unauthenticated `move` reject; Clean Session Takeover (`4002` + mid-drag `release_all()`); abrupt disconnect cleanup; full message dispatch |
 | `test_focus.py`, `test_win32_focus.py` | auto keyboard | `is_text_input` table (Edit/Document/ComboBox/read-only/caret); `FocusWatcher` scheduling, re-assert on click, no flicker on a single `false`, reset per session; `Win32FocusProbe` against an in-process fake UI Automation vtable (slots, `VARIANT`, `Release`). `test_server.py` covers `focus` delivery end to end |
 | `test_win32_focus_live.py` | auto keyboard | Windows only (CI `build-windows` job): real `CUIAutomation` against an own-process `EDIT` control; read-only, never moves the cursor |
+| `test_desktop.py`, `test_gui_window.py` | desktop app | `ServerThread` (health, connected client, port in use, restart), settings saving without CLI overrides, `main()` window/console routing, single-instance hand-off, Run-key fake (+ real registry on Windows CI), IPs, icon; the window itself only with customtkinter + a display (`xvfb-run` in CI) |
 | `test_discovery.py` | `M2.7` | UDP `discover` probe -> unicast `announce` reply (`< 50 ms`); resilience to non-UTF8, malformed JSON, and wrong `"app"` packets |
 
 ---

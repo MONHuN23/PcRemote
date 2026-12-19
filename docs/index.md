@@ -24,9 +24,10 @@
 | [backend/protocol.md](backend/protocol.md) | `config.py`, `protocol.py` | Config file (`config.json`, **no database**), PIN generation, message dataclasses, validation rules, error codes |
 | [backend/input.md](backend/input.md) | `input_backend.py`, `win32_input.py`, `win32_keys.py`, `ballistics.py`, optional `precision_uia.py` | `InputBackend` protocol, `LoggingMockInputController`, Win32 `SendInput` structs, DPI & `absolute_delta`, Unicode/surrogates, atomic shortcuts, 3-zone velocity curve |
 | [backend/networking.md](backend/networking.md) | `server.py`, `discovery.py`, optional `tray.py` | WebSocket server (`TCP_NODELAY`, `/health`, `Origin` reject, PIN auth, takeover `4002`, `release_all()`), UDP `9877` discovery, optional `--tray` |
+| [backend/desktop.md](backend/desktop.md) | `gui.py`, `gui_window.py`, `desktop.py`, `single_instance.py`, `autostart.py`, `app_icon.py`, `tray.py` | Desktop window (status, IP, PIN, settings switches), hide-to-tray, single instance, Start with Windows |
 | [backend/focus.md](backend/focus.md) | `focus.py`, `win32_focus.py` | Text-field focus detection (UI Automation + caret) that sends `focus` hints so the phone keyboard opens automatically |
 | [backend/testing.md](backend/testing.md) | `backend/tests/test_*.py` | Mock-first test strategy, required test files and coverage checklist per milestone |
-| [backend/release.md](backend/release.md) | `.github/workflows/backend.yml`, `backend/packaging/pcremote_exe.py` | CI tests, PyInstaller `PcRemote.exe` build, and how to cut a GitHub Release (`v*` tag) |
+| [backend/release.md](backend/release.md) | `.github/workflows/backend.yml`, `backend/packaging/pcremote_exe.py`, `backend/packaging/make_icon.py` | CI tests, PyInstaller `PcRemote.exe` build (windowed), and how to cut a GitHub Release (`v*` tag) |
 
 ---
 
