@@ -29,7 +29,8 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - uses: android-actions/setup-android@v3
+      # GitHub's Ubuntu runners ship the Android SDK (ANDROID_HOME); AGP downloads
+      # any missing platform (compileSdk 37) itself.
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Unit tests
