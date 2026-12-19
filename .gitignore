@@ -32,3 +32,7 @@ android/local.properties
 *.hprof
 .cxx/
 captures/
+
+# PyInstaller (backend/packaging)
+backend/PcRemote.ico
+*.spec

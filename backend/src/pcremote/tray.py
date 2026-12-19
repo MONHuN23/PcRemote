@@ -1,47 +1,64 @@
-"""Optional system tray (``--tray``). pystray + Pillow are imported lazily."""
+"""System tray icon (``--tray`` and the desktop window). pystray + Pillow are imported lazily."""
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable
 from typing import Any
 
+from .app_icon import make_icon
+
 log = logging.getLogger("pcremote.tray")
+
+PinSource = str | None | Callable[[], str | None]
 
 
 def start_tray(
     hostname: str,
-    pin: str | None,
+    pin: PinSource,
     is_connected: Callable[[], bool],
     on_quit: Callable[[], None],
+    *,
+    on_open: Callable[[], None] | None = None,
 ) -> Any | None:
-    """Start a tray icon in a background thread; return it, or None (console fallback)."""
+    """Start a tray icon in a background thread; return it, or None (console fallback).
+
+    ``pin`` may be a callable so a PIN changed in the window shows up in the menu.
+    With ``on_open`` the menu gets a default "Open PcRemote" item (also on icon click).
+    Callbacks run on the tray thread.
+    """
     try:
-        import pystray  # type: ignore[import-not-found]
-        from PIL import Image, ImageDraw  # type: ignore[import-not-found]
-    except ImportError:
-        log.warning("--tray needs 'pystray' and 'Pillow' (pip install pystray Pillow); "
-                    "continuing in console mode")
+        import pystray  # type: ignore[import-not-found, import-untyped, unused-ignore]
+
+        image = make_icon(64)
+    except Exception:  # ImportError, or a backend that fails at import (e.g. no Gtk)
+        log.warning("the tray needs 'pystray' and 'Pillow' (pip install pystray Pillow); "
+                    "continuing without it")
         return None
 
-    image = Image.new("RGB", (64, 64), (30, 30, 30))
-    ImageDraw.Draw(image).ellipse((12, 12, 52, 52), fill=(80, 170, 255))
+    def current_pin() -> str | None:
+        return pin() if callable(pin) else pin
 
     def quit_clicked(icon: Any, _item: Any) -> None:
         icon.stop()
         on_quit()
 
-    items = [
-        pystray.MenuItem(f"PcRemote - {hostname}", None, enabled=False),
+    items = []
+    if on_open is not None:
+        items.append(pystray.MenuItem("Open PcRemote", lambda _i, _it: on_open(), default=True))
+        items.append(pystray.Menu.SEPARATOR)
+    items += [
+        pystray.MenuItem(f"PC: {hostname}", None, enabled=False),
         pystray.MenuItem(lambda _i: "Status: connected" if is_connected() else "Status: waiting",
                          None, enabled=False),
+        pystray.MenuItem(lambda _i: f"PIN: {current_pin()}", None, enabled=False,
+                         visible=lambda _i: bool(current_pin())),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Quit", quit_clicked),
     ]
-    if pin:
-        items.append(pystray.MenuItem(f"PIN: {pin}", None, enabled=False))
-    items.append(pystray.MenuItem("Quit", quit_clicked))
     icon = pystray.Icon("pcremote", image, "PcRemote", pystray.Menu(*items))
     try:
         icon.run_detached()
     except Exception as exc:  # no display / unsupported backend
-        log.warning("tray unavailable (%s); continuing in console mode", exc)
+        log.warning("tray unavailable (%s); continuing without it", exc)
         return None
     return icon

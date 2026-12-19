@@ -61,7 +61,8 @@ Zero-dependency discovery using Python `asyncio.DatagramProtocol` on `0.0.0.0:98
 
 * Strictly optional, triggered only via `--tray`.
 * Lazily imports `pystray` and `Pillow`. If not installed, logs a clear message and falls back cleanly to console mode.
-* Implemented as `start_tray(hostname, pin, is_connected, on_quit) -> icon | None` (runs detached; returns `None` on fallback). Displays minimal menu: hostname/IP, connection status, 4-digit PIN (if enabled), and **Quit**.
+* Implemented as `start_tray(hostname, pin, is_connected, on_quit, *, on_open=None) -> icon | None` (runs detached; returns `None` on fallback; `pin` may be a callable). Displays minimal menu: hostname/IP, connection status, 4-digit PIN (if enabled), and **Quit**; with `on_open` (desktop window) a default **Open PcRemote** item. Icon drawn by `app_icon.make_icon`.
+* The desktop window (default for `PcRemote.exe`) always uses the tray; see [desktop.md](desktop.md).
 
 ---
 

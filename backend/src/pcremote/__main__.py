@@ -1,12 +1,20 @@
-"""CLI entry point: ``python -m pcremote [--host H] [--port P] [--no-pin] [--dry-run] [--verbose]``."""
+"""CLI entry point: ``python -m pcremote [--host H] [--port P] [--no-pin] [--dry-run] [--gui] ...``."""
 from __future__ import annotations
 
 import asyncio
 import logging
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
-from .config import ConfigError, ServerConfig, load_from_argv
+from .config import (
+    ConfigError,
+    ServerConfig,
+    apply_cli_overrides,
+    build_arg_parser,
+    load_config,
+    resolve_config_path,
+)
 from .input_backend import InputBackend, LoggingMockInputController
 from .discovery import start_discovery_server
 from .focus import FocusProbe
@@ -34,8 +42,17 @@ def build_focus_probe_factory(cfg: ServerConfig) -> Callable[[], FocusProbe] | N
     return Win32FocusProbe
 
 
-async def run(cfg: ServerConfig, backend: InputBackend) -> None:
-    """Serve WebSocket + UDP discovery until cancelled/Quit, then shut down cleanly."""
+async def run(
+    cfg: ServerConfig,
+    backend: InputBackend,
+    *,
+    stop: asyncio.Event | None = None,
+    on_ready: Callable[[PcRemoteServer], None] | None = None,
+) -> None:
+    """Serve WebSocket + UDP discovery until cancelled/Quit/``stop``, then shut down cleanly.
+
+    ``on_ready`` is called once both listeners are up (the desktop window uses it).
+    """
     server = PcRemoteServer(cfg, backend, focus_probe_factory=build_focus_probe_factory(cfg))
     await server.start()
     discovery = None
@@ -43,7 +60,10 @@ async def run(cfg: ServerConfig, backend: InputBackend) -> None:
     try:
         discovery = await start_discovery_server(
             cfg.host, cfg.discovery_port, server.port, cfg.auth_enabled, server.hostname)
-        stop = asyncio.Event()
+        if stop is None:
+            stop = asyncio.Event()
+        if on_ready is not None:
+            on_ready(server)
         if cfg.tray:
             loop = asyncio.get_running_loop()
 
@@ -64,23 +84,59 @@ async def run(cfg: ServerConfig, backend: InputBackend) -> None:
         log.info("server stopped")
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    try:
-        cfg = load_from_argv(argv)
-    except ConfigError as exc:
-        print(f"pcremote: config error: {exc}", file=sys.stderr)
-        return 2
+def _fatal(message: str, gui: bool) -> int:
+    """Report a startup error on stderr and, for the windowed app, in a message box."""
+    if sys.stderr is not None:
+        print(f"pcremote: {message}", file=sys.stderr)
+    if gui:
+        from .gui import show_error_box
+
+        show_error_box(message)
+    return 2
+
+
+def setup_logging(cfg: ServerConfig, log_path: Path | None = None) -> None:
+    """Console logging, plus a small rotating ``log_path`` file (the windowed exe has no console)."""
+    handlers: list[logging.Handler] = []
+    if sys.stderr is not None:
+        handlers.append(logging.StreamHandler())
+    if log_path is not None:
+        from logging.handlers import RotatingFileHandler
+
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            handlers.append(RotatingFileHandler(log_path, maxBytes=512_000, backupCount=1,
+                                                encoding="utf-8"))
+        except OSError:
+            pass
     logging.basicConfig(
         level=logging.DEBUG if cfg.verbose else logging.INFO,
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+        handlers=handlers or [logging.NullHandler()],
+        force=True,
     )
+
+
+def main(argv: Sequence[str] | None = None, *, default_gui: bool = False) -> int:
+    """CLI entry. ``default_gui`` is True for PcRemote.exe (``--no-gui`` turns it off)."""
+    args = build_arg_parser().parse_args(argv)
+    gui = default_gui if args.gui is None else bool(args.gui)
+    config_path = resolve_config_path(args.config)
+    try:
+        cfg = apply_cli_overrides(load_config(config_path), args)
+    except ConfigError as exc:
+        return _fatal(f"config error: {exc}", gui)
+    setup_logging(cfg, config_path.parent / "pcremote.log" if gui else None)
     try:
         backend = build_input_backend(cfg)
     except OSError as exc:
-        print(f"pcremote: {exc}", file=sys.stderr)
-        return 2
+        return _fatal(str(exc), gui)
     if cfg.dry_run:
         log.info("dry run: input is logged, the real cursor never moves")
+    if gui:
+        from .gui import run_gui
+
+        return run_gui(cfg, backend, config_path, runner=run, start_hidden=args.minimized)
     if cfg.auth_enabled:
         log.info("PIN: %s", cfg.pin)
     else:

@@ -14,8 +14,10 @@
 | Push of a tag `v*` (e.g. `v0.1.0`) | `test` → `build-windows` → `release` — GitHub Release `PcRemote vX.Y.Z` with `PcRemote.exe` attached |
 
 `build-windows` runs on `windows-latest` with Python 3.12, stamps `__version__` from the tag,
-builds with PyInstaller (`--onefile --console`, `pystray`/`Pillow` bundled so `--tray` works),
-then smoke-tests `PcRemote.exe --dry-run` by polling `GET http://127.0.0.1:9876/health`.
+runs the focus + desktop tests on real Windows, builds with PyInstaller (`--onefile --windowed`, icon from
+`packaging/make_icon.py`, `customtkinter` data + `pystray`/`Pillow` bundled), then smoke-tests the exe: window
+mode `--dry-run` must answer `GET http://127.0.0.1:9876/health` and log `desktop window ready`, a second launch
+must hand over to the first and exit 0, and `--no-gui --dry-run` must answer `/health` too.
 
 ## 2. Cutting a Release
 
@@ -32,8 +34,9 @@ existing release and attaches `PcRemote.exe` to it a few minutes later; `.github
 
 ## 3. The Exe at Runtime
 
-* Entry point `packaging/pcremote_exe.py` calls `pcremote.__main__.main(sys.argv[1:])`, so every CLI flag (`--no-pin`, `--tray`, `--dry-run`, `--verbose`, `--config`) works on the exe.
-* Default double-click run: console window, PIN auth on, PIN printed in the log (`PIN: 1234`), WebSocket `9876` + UDP discovery `9877`.
+* Entry point `packaging/pcremote_exe.py` calls `pcremote.__main__.main(sys.argv[1:], default_gui=True)`, so every CLI flag (`--no-gui`, `--minimized`, `--no-pin`, `--dry-run`, `--verbose`, `--config`) works on the exe.
+* Default double-click run: the PcRemote window (status, IP + port, PIN, settings) + tray icon, WebSocket `9876` + UDP discovery `9877`. Closing the window keeps it running in the tray; **Quit** stops it. A second launch shows the running window. See [desktop.md](desktop.md).
+* `--no-gui`: console server; the windowed exe attaches to the terminal it was started from (or opens a console).
 * Config: `config.json` next to the working directory if present, else `%APPDATA%\PcRemote\config.json` (created on first run).
-* If startup fails (port in use, bad config), the window waits for Enter so the error stays readable.
+* If startup fails (port in use, bad config), window mode shows it in a message box / the status line; `--no-gui` waits for Enter in a console it opened itself. Window mode logs to `pcremote.log` next to `config.json`.
 * First run: SmartScreen ("More info → Run anyway", exe is unsigned) and a Windows Firewall prompt (allow **Private networks**).
