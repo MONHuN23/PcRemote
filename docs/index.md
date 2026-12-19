@@ -25,6 +25,7 @@
 | [backend/input.md](backend/input.md) | `input_backend.py`, `win32_input.py`, `win32_keys.py`, `ballistics.py`, optional `precision_uia.py` | `InputBackend` protocol, `LoggingMockInputController`, Win32 `SendInput` structs, DPI & `absolute_delta`, Unicode/surrogates, atomic shortcuts, 3-zone velocity curve |
 | [backend/networking.md](backend/networking.md) | `server.py`, `discovery.py`, optional `tray.py` | WebSocket server (`TCP_NODELAY`, `/health`, `Origin` reject, PIN auth, takeover `4002`, `release_all()`), UDP `9877` discovery, optional `--tray` |
 | [backend/testing.md](backend/testing.md) | `backend/tests/test_*.py` | Mock-first test strategy, required test files and coverage checklist per milestone |
+| [backend/release.md](backend/release.md) | `.github/workflows/backend.yml`, `backend/packaging/pcremote_exe.py` | CI tests, PyInstaller `PcRemote.exe` build, and how to cut a GitHub Release (`v*` tag) |
 
 ---
 
@@ -57,6 +58,7 @@ PcRemote is intentionally a **stateless, single-user home utility with no databa
 | Implement Win32 `SendInput`, scroll, Unicode, or shortcuts | [backend/input.md](backend/input.md) |
 | Tune the 3-zone adaptive pointer curve | [backend/input.md](backend/input.md) |
 | Implement WebSocket lifecycle, auth, takeover, or UDP discovery | [backend/networking.md](backend/networking.md) |
+| Build `PcRemote.exe` or publish a release | [backend/release.md](backend/release.md) |
 | Build Android WebSocket client or mock transport | [frontend/networking.md](frontend/networking.md) |
 | Build touchpad gestures (`px -> mm`, tap, scroll, drag) | [frontend/touchpad.md](frontend/touchpad.md) |
 | Build Android IME keyboard overlay & shortcuts | [frontend/keyboard-and-ui.md](frontend/keyboard-and-ui.md) |

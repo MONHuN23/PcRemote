@@ -1,0 +1,119 @@
+name: Backend
+
+# Tests run on every push / PR that touches the backend.
+# Pushing a tag like v0.1.0 also builds PcRemote.exe on Windows and publishes it
+# as a GitHub Release. Pull requests and "Run workflow" (manual) build the exe as a
+# downloadable artifact without making a release.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths: ["backend/**", ".github/workflows/backend.yml"]
+  pull_request:
+    paths: ["backend/**", ".github/workflows/backend.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: pip install -e ".[dev]"
+      - run: python -m pytest -q
+
+  build-windows:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name != 'push'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Stamp version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          $version = "${{ github.ref_name }}".Substring(1)
+          (Get-Content src/pcremote/__init__.py) -replace '__version__ = ".*"', "__version__ = `"$version`"" |
+            Set-Content src/pcremote/__init__.py
+          Get-Content src/pcremote/__init__.py
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[tray]" pyinstaller
+
+      - name: Build PcRemote.exe
+        run: >
+          pyinstaller --noconfirm --clean --onefile --console
+          --name PcRemote
+          --paths src
+          --hidden-import pystray._win32
+          packaging/pcremote_exe.py
+
+      - name: Smoke test (dry run, /health must answer)
+        run: |
+          $env:APPDATA = "$env:RUNNER_TEMP\appdata"
+          $proc = Start-Process -FilePath dist\PcRemote.exe -ArgumentList "--dry-run" -PassThru `
+            -RedirectStandardOutput "$env:RUNNER_TEMP\out.txt" -RedirectStandardError "$env:RUNNER_TEMP\err.txt"
+          $ok = $false
+          for ($i = 0; $i -lt 30 -and -not $ok; $i++) {
+            Start-Sleep -Seconds 1
+            try {
+              $r = Invoke-WebRequest -Uri http://127.0.0.1:9876/health -UseBasicParsing -TimeoutSec 2
+              Write-Host "health: $($r.StatusCode) $($r.Content)"
+              $ok = $r.StatusCode -eq 200
+            } catch { }
+          }
+          if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+          Get-Content "$env:RUNNER_TEMP\out.txt", "$env:RUNNER_TEMP\err.txt" -ErrorAction SilentlyContinue
+          if (-not $ok) { throw "PcRemote.exe did not answer on /health" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PcRemote-windows
+          path: backend/dist/PcRemote.exe
+
+  release:
+    needs: build-windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PcRemote-windows
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'EOF'
+          **Download `PcRemote.exe` below and double-click it.** No Python needed.
+
+          - The console window shows the 4-digit PIN to type into the phone app. Keep the window open while you use the remote; close it (or press Ctrl+C) to stop.
+          - First run: Windows SmartScreen may say "Windows protected your PC" (the exe is not code-signed): click **More info -> Run anyway**. When Windows Firewall asks, allow access on **Private networks** so the phone can find and reach the PC (TCP 9876, UDP 9877).
+          - Settings and the PIN are kept in `%APPDATA%\PcRemote\config.json`.
+          - Optional flags (from a terminal or a shortcut): `--no-pin`, `--tray`, `--dry-run`, `--verbose`.
+          EOF
+          gh release create "${{ github.ref_name }}" PcRemote.exe \
+            --repo "${{ github.repository }}" \
+            --title "PcRemote ${{ github.ref_name }}" \
+            --notes-file notes.md \
+            --generate-notes
