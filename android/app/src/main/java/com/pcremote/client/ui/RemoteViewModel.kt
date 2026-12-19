@@ -72,8 +72,10 @@ class RemoteViewModel(
     private val transport: RemoteTransport,
     private val settingsStore: SettingsStore,
     private val discoverHostsFn: suspend () -> List<DiscoveredHost>,
-    private val clockMs: () -> Long = ::monotonicMs,
 ) : ViewModel() {
+
+    /** Monotonic clock for media positions (replaceable in tests). */
+    internal var clockMs: () -> Long = ::monotonicMs
 
     constructor(
         transport: RemoteTransport,

@@ -53,7 +53,7 @@ class MediaControlTest {
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
-                RemoteViewModel(transport, settings, { emptyList() }, { nowMs }) as T
+                RemoteViewModel(transport, settings) { emptyList() }.also { it.clockMs = { nowMs } } as T
         }
         val vm = ViewModelProvider(store, factory)[RemoteViewModel::class.java]
         runPending()
