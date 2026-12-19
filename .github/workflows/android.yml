@@ -53,14 +53,6 @@ jobs:
         if: always()
         run: cat "$RUNNER_TEMP/backend.log" || true
 
-      # TEMPORARY (PR review aid): print the rendered media card so it can be viewed without
-      # downloading artifacts. Remove before merging.
-      - name: Media card screenshot (base64)
-        if: always()
-        run: |
-          f=app/build/reports/tests/screenshots/media-card.png
-          if [ -f "$f" ]; then echo "PNG-BEGIN"; base64 -w 0 "$f"; echo; echo "PNG-END"; else echo "no screenshot"; head -c 6000 app/build/test-results/testDebugUnitTest/TEST-com.pcremote.client.MediaScreenshotTest.xml || true; fi
-
       - name: Build debug APK
         run: ./gradlew --no-daemon assembleDebug
 

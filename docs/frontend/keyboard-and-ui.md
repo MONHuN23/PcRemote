@@ -36,3 +36,7 @@ One-tap pills above the text bar:
 
 ### Media Card (`ui/media/MediaSheet.kt`)
 The **Media** pill in the top bar toggles `MediaSheet` (bottom-aligned like the keyboard sheet; opening one closes the other, and `focus` hints are ignored while it is open). While it is open and connected, `RemoteViewModel` polls `media_session` `query` every 1.5 s and stores the reply in `UiState.media` (`MediaUiState`). The card shows the target session's app, status, title, artist and a progress bar (the position advances locally between polls via `mediaPositionNow`), and buttons **Previous / -15s / Play-Pause / +15s / Next** (each disabled when the session lacks the capability) plus system **Vol - / Mute / Vol +** (`media` messages). With several sessions, chips let the user pin one (`selectMediaSession`); **Auto** follows the PC's pick. Commands always name the shown session, so they never hit a different app. An older PC that answers `UNKNOWN_TYPE` shows "Update PcRemote on the PC" instead of an error banner.
+
+![Media card on the main screen](img/media-card.png)
+
+*Rendered by `MediaScreenshotTest` (Robolectric native graphics; written to `app/build/reports/tests/screenshots/`).*
