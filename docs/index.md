@@ -39,7 +39,7 @@
 | [frontend/overview.md](frontend/overview.md) | `android/build.gradle.kts`, `MainActivity.kt` | Android architecture, unidirectional data flow, manual DI, dependencies, DataStore note (**no database**) |
 | [frontend/networking.md](frontend/networking.md) | `Messages.kt`, `SettingsStore.kt`, `UdpDiscoveryClient.kt`, `transport/*.kt` | Wire serialization, `RemoteTransport` seam, OkHttp WebSocket reconnect/close-code handling, `LoopbackMockTransport`, UDP broadcast client |
 | [frontend/touchpad.md](frontend/touchpad.md) | `GestureProcessor.kt`, `TouchpadScreen.kt`, `QuickControlsDock.kt` | `px -> mm` normalization, `historical` sampling, gesture state machine, drag cleanup, `systemGestureExclusion`, quick controls auto-repeat |
-| [frontend/keyboard-and-ui.md](frontend/keyboard-and-ui.md) | `KeyboardSheet.kt`, `ConnectionSheet.kt`, `RemoteViewModel.kt`, `Theme.kt` | Smart Input vs Live Keystroke modes, shortcut strip, discovery/PIN sheet, status badges, minimal settings, dark TV-room theme |
+| [frontend/keyboard-and-ui.md](frontend/keyboard-and-ui.md) | `KeyboardSheet.kt`, `ConnectionSheet.kt`, `RemoteViewModel.kt`, `Theme.kt` | Compose (Smart) vs Live typing modes, Enter-after-send switch, hold-repeat keys, shortcut strip, discovery/PIN sheet, status badges, minimal settings, dark TV-room theme |
 | [frontend/testing.md](frontend/testing.md) | `android/app/src/test/...` | JVM unit tests, Compose UI tests via `LoopbackMockTransport`, and link to Phase 4 TV validation |
 
 ---

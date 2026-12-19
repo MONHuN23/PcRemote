@@ -9,15 +9,17 @@
 Reuses Android's native IME (Gboard / Samsung Keyboard) — **no custom soft keyboard layout**. Docks cleanly above the IME so part of the touchpad remains usable.
 
 ### Two Input Modes
-1. **Smart Input Bar (Default):** Focused `OutlinedTextField` (`ImeAction.Send`) supporting Gboard swipe typing, autocorrect, emojis, and voice dictation. Tapping Send dispatches one atomic `text` message (+ optional `key: "enter"`).
-2. **Live Keystroke Toggle:** Auto-correct-disabled sentinel buffer that immediately emits single-character `text` and `key: "backspace"` as typed.
+The **Live typing** chip switches between them (off = compose, the default; a short helper line under the field always says what the current mode does).
+1. **Compose (default, formerly "Smart"):** Focused `OutlinedTextField` (`ImeAction.Send`) supporting Gboard swipe typing, autocorrect, emojis, and voice dictation. Nothing reaches the PC until you tap Send, which dispatches the `text` message(s).
+   * **Enter after send** chip is an on/off *switch*, not an action (shows a check mark when on, default on): Send then also dispatches `key: "enter"`. With an empty field, Send just presses Enter when the switch is on.
+2. **Live typing:** Auto-correct-disabled sentinel buffer that immediately emits single-character `text` and `key: "backspace"` as typed.
 
 ### Automatic Opening (`focus` hint)
 When the backend reports `{"type":"focus","text_input":true}` (a PC text field got focus after a click/key), `RemoteViewModel` opens the sheet and bumps `UiState.keyboardFocusRequest`, which makes `KeyboardSheet` re-focus its field and show the IME again. `text_input: false` closes the sheet only if it was opened this way; a sheet opened with the keyboard button is never closed by the PC. Hints are ignored while the connection or settings sheet is open.
 
 ### Special Keys & TV Browser Shortcut Strip
 One-tap pills above the text bar:
-* Navigation/editing: `Esc`, `Tab`, `Backspace` (hold-repeat), `Enter`, `←`, `↑`, `↓`, `→`.
+* Navigation/editing: `Esc`, `Tab`, `Backspace`, `Enter`, `←`, `↑`, `↓`, `→`. `Backspace` and the arrows **auto-repeat while held** (one press at once, 350 ms delay, then every 50 ms). The repeat stops only when the finger lifts, the gesture is cancelled, the sheet leaves composition, or the finger drifts more than 3 touch slops from where it came down (swiping the strip) — leaving the pill's bounds alone does not stop it. Each repeat is an atomic key tap, so no key can stay stuck down.
 * TV/Browser shortcuts: `Space` (play/pause), `F` (fullscreen), `Ctrl+L` (URL/search bar), `Ctrl+T` (new tab), `Ctrl+W` (close tab).
 
 ---
