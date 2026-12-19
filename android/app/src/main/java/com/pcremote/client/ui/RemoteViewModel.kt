@@ -528,7 +528,11 @@ fun monotonicMs(): Long = System.nanoTime() / 1_000_000L
 /** Where playback is now: the reported position plus the time played since it was received. */
 fun mediaPositionNow(session: MediaSessionInfo, receivedAtMs: Long, nowMs: Long): Double? {
     val position = session.position ?: return null
-    val elapsed = if (session.isPlaying) ((nowMs - receivedAtMs).coerceAtLeast(0L) / 1000.0) else 0.0
+    val elapsed = if (session.isPlaying && receivedAtMs > 0) {
+        (nowMs - receivedAtMs).coerceAtLeast(0L) / 1000.0
+    } else {
+        0.0
+    }
     val now = position + elapsed
     val duration = session.duration
     return if (duration != null && duration > 0) now.coerceAtMost(duration) else now

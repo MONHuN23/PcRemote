@@ -125,10 +125,11 @@ class MediaControlTest {
 
     @Test
     fun positionAndTimeHelpers() {
-        assertEquals(15.0, mediaPositionNow(chrome, receivedAtMs = 0, nowMs = 5_000)!!, 0.001)
-        assertEquals(100.0, mediaPositionNow(chrome, receivedAtMs = 0, nowMs = 500_000)!!, 0.001)
-        assertEquals(10.0, mediaPositionNow(chrome.copy(status = "paused"), 0, 5_000)!!, 0.001)
-        assertNull(mediaPositionNow(spotify, 0, 5_000))
+        assertEquals(15.0, mediaPositionNow(chrome, receivedAtMs = 1_000, nowMs = 6_000)!!, 0.001)
+        assertEquals(100.0, mediaPositionNow(chrome, receivedAtMs = 1_000, nowMs = 500_000)!!, 0.001)
+        assertEquals(10.0, mediaPositionNow(chrome.copy(status = "paused"), 1_000, 6_000)!!, 0.001)
+        assertEquals(10.0, mediaPositionNow(chrome, receivedAtMs = 0, nowMs = 6_000)!!, 0.001) // never received
+        assertNull(mediaPositionNow(spotify, 1_000, 6_000))
         assertEquals("0:00", formatMediaTime(0.0))
         assertEquals("1:05", formatMediaTime(65.4))
         assertEquals("1:02:03", formatMediaTime(3723.0))
