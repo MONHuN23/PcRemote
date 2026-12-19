@@ -12,6 +12,8 @@ DT_MIN, DT_MAX = 1, 100
 SENSITIVITY_MIN, SENSITIVITY_MAX = 0.25, 4.0
 MAX_PIN_LEN = 64
 MAX_CLIENT_NAME_LEN = 128
+MAX_SEEK_OFFSET_S = 3600.0
+MAX_MEDIA_SESSION_ID_LEN = 256
 
 ERROR_CODES = frozenset(
     {"AUTH_FAILED", "UNAUTHORIZED", "INVALID_JSON", "UNKNOWN_TYPE", "INVALID_PAYLOAD"}
@@ -22,6 +24,10 @@ MODIFIERS = frozenset({"ctrl", "shift", "alt", "win"})
 MEDIA_ACTIONS = frozenset(
     {"volume_up", "volume_down", "volume_mute", "play_pause", "next_track", "prev_track"}
 )
+MEDIA_SESSION_ACTIONS = frozenset(
+    {"query", "play_pause", "play", "pause", "next", "previous", "seek"}
+)
+MEDIA_RESULTS = frozenset({"ok", "failed", "no_session", "unsupported", "unavailable"})
 KEYS = frozenset(
     {
         "enter", "escape", "backspace", "delete", "tab", "space",
@@ -103,9 +109,24 @@ class PingMessage:
     ts: int
 
 
+@dataclass(frozen=True)
+class MediaSessionMessage:
+    """Control (or just ``query``) a media session such as a browser video.
+
+    ``session`` picks one of the ids from the last ``media_state``; ``None``
+    lets the server choose (the only playing one, else Windows' current one).
+    ``offset`` is the relative jump in seconds for ``seek`` (e.g. -15 / 15).
+    """
+
+    action: str
+    session: str | None = None
+    offset: float = 0.0
+
+
 ClientMessage = Union[
     AuthMessage, MoveMessage, ClickMessage, MouseButtonMessage, ScrollMessage,
     TextMessage, KeyMessage, MediaMessage, ConfigMessage, PingMessage,
+    MediaSessionMessage,
 ]
 
 # ---- server -> client ----------------------------------------------------
@@ -140,7 +161,37 @@ class FocusMessage:
     text_input: bool
 
 
-ServerMessage = Union[HelloMessage, AuthOkMessage, PongMessage, ErrorMessage, FocusMessage]
+@dataclass(frozen=True)
+class MediaSession:
+    """One media session as Windows reports it (an app, e.g. Chrome's playing tab)."""
+
+    id: str
+    app: str
+    title: str = ""
+    artist: str = ""
+    status: str = "unknown"  # playing | paused | stopped | changing | opened | closed | unknown
+    position: float | None = None  # seconds from the start, None when unknown
+    duration: float | None = None
+    can_play_pause: bool = False
+    can_seek: bool = False
+    can_next: bool = False
+    can_previous: bool = False
+    current: bool = False  # Windows' own "current session" (what the media keys control)
+
+
+@dataclass(frozen=True)
+class MediaStateMessage:
+    """Reply to ``media_session``: every session plus the one commands go to."""
+
+    available: bool
+    sessions: tuple[MediaSession, ...] = ()
+    target: str | None = None
+    result: str | None = None  # outcome of a command; None for a plain query
+
+
+ServerMessage = Union[
+    HelloMessage, AuthOkMessage, PongMessage, ErrorMessage, FocusMessage, MediaStateMessage,
+]
 
 
 # ---- field validators ----------------------------------------------------
@@ -264,10 +315,26 @@ def _p_ping(d: dict[str, Any]) -> PingMessage:
     return PingMessage(ts=_int(d, "ts"))
 
 
+def _p_media_session(d: dict[str, Any]) -> MediaSessionMessage:
+    action = _choice(d, "action", MEDIA_SESSION_ACTIONS, "media session action")
+    session: str | None = None
+    if d.get("session") is not None:
+        session = _str(d, "session")
+        if not 1 <= len(session) <= MAX_MEDIA_SESSION_ID_LEN:
+            raise _invalid(f"Field 'session' must be 1..{MAX_MEDIA_SESSION_ID_LEN} characters")
+    offset = 0.0
+    if action == "seek":
+        offset = _float(d, "offset")
+        if offset == 0 or abs(offset) > MAX_SEEK_OFFSET_S:
+            raise _invalid(f"Field 'offset' must be non-zero and within +/-{MAX_SEEK_OFFSET_S:g} s")
+    return MediaSessionMessage(action=action, session=session, offset=offset)
+
+
 _PARSERS: dict[str, Callable[[dict[str, Any]], ClientMessage]] = {
     "auth": _p_auth, "move": _p_move, "click": _p_click,
     "mouse_button": _p_mouse_button, "scroll": _p_scroll, "text": _p_text,
     "key": _p_key, "media": _p_media, "config": _p_config, "ping": _p_ping,
+    "media_session": _p_media_session,
 }
 
 
@@ -303,6 +370,19 @@ def _dumps(obj: dict[str, Any]) -> str:
     return json.dumps(obj, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
+def _seconds(v: float | None) -> float | None:
+    return None if v is None or not math.isfinite(v) else round(v, 1)
+
+
+def _media_session_dict(s: MediaSession) -> dict[str, Any]:
+    return {
+        "id": s.id, "app": s.app, "title": s.title, "artist": s.artist,
+        "status": s.status, "position": _seconds(s.position), "duration": _seconds(s.duration),
+        "can_play_pause": s.can_play_pause, "can_seek": s.can_seek,
+        "can_next": s.can_next, "can_previous": s.can_previous, "current": s.current,
+    }
+
+
 def serialize_server_message(msg: ServerMessage) -> str:
     if isinstance(msg, HelloMessage):
         return _dumps({"type": "hello", "version": msg.version,
@@ -315,6 +395,10 @@ def serialize_server_message(msg: ServerMessage) -> str:
         return _dumps({"type": "error", "code": msg.code, "message": msg.message})
     if isinstance(msg, FocusMessage):
         return _dumps({"type": "focus", "text_input": msg.text_input})
+    if isinstance(msg, MediaStateMessage):
+        return _dumps({"type": "media_state", "available": msg.available,
+                       "sessions": [_media_session_dict(s) for s in msg.sessions],
+                       "target": msg.target, "result": msg.result})
     raise TypeError(f"Not a server message: {type(msg).__name__}")
 
 
@@ -340,6 +424,13 @@ def serialize_client_message(msg: ClientMessage) -> str:
         return _dumps({"type": "config", "sensitivity": msg.sensitivity})
     if isinstance(msg, PingMessage):
         return _dumps({"type": "ping", "ts": msg.ts})
+    if isinstance(msg, MediaSessionMessage):
+        out: dict[str, Any] = {"type": "media_session", "action": msg.action}
+        if msg.session is not None:
+            out["session"] = msg.session
+        if msg.action == "seek":
+            out["offset"] = msg.offset
+        return _dumps(out)
     raise TypeError(f"Not a client message: {type(msg).__name__}")
 
 
@@ -363,6 +454,12 @@ def parse_server_message(raw: str) -> ServerMessage:
             return ErrorMessage(code=d["code"], message=d["message"])
         if t == "focus":
             return FocusMessage(text_input=d["text_input"])
-    except KeyError as exc:
-        raise _invalid(f"Missing field: {exc}") from exc
+        if t == "media_state":
+            return MediaStateMessage(
+                available=d["available"],
+                sessions=tuple(MediaSession(**s) for s in d["sessions"]),
+                target=d["target"], result=d["result"],
+            )
+    except (KeyError, TypeError) as exc:
+        raise _invalid(f"Bad server message: {exc}") from exc
     raise ProtocolError("UNKNOWN_TYPE", f"Unknown server message type: {t!r}")

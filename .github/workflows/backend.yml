@@ -60,12 +60,19 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install ".[gui]" pyinstaller
+          pip install ".[gui,media]" pyinstaller
 
       - name: Focus detection + desktop app tests on real Windows (UI Automation read-only, test registry value)
         run: |
           pip install pytest pytest-asyncio
-          python -m pytest -v tests/test_focus.py tests/test_win32_focus.py tests/test_win32_focus_live.py tests/test_desktop.py
+          python -m pytest -v tests/test_focus.py tests/test_win32_focus.py tests/test_win32_focus_live.py tests/test_desktop.py tests/test_media.py tests/test_win32_media_live.py
+
+      # Best effort: a runner may have no audio device or browser media session support.
+      - name: Media sessions with a real browser tab (pause / seek through Windows, no keystrokes)
+        continue-on-error: true
+        env:
+          PCREMOTE_LIVE_BROWSER: "1"
+        run: python -m pytest -v -s tests/test_win32_media_live.py
 
       - name: Build PcRemote.exe
         run: |
@@ -110,10 +117,24 @@ jobs:
             -RedirectStandardOutput "$env:RUNNER_TEMP\out.txt" -RedirectStandardError "$env:RUNNER_TEMP\err.txt"
           $consoleOk = Wait-Health
           Stop-Tree $con
+          Start-Sleep -Seconds 2
+          # 4) real mode (no --dry-run, nobody connects so no input is sent): the bundled
+          #    WinRT packages must load for browser video control
+          $real = Start-Process -FilePath dist\PcRemote.exe -ArgumentList "--minimized" -PassThru
+          $realOk = Wait-Health
+          $media = "missing"
+          for ($i = 0; $i -lt 20 -and $media -eq "missing"; $i++) {
+            Start-Sleep -Seconds 1
+            if (Select-String -Path $log -Pattern "media session control active (WinRtMediaProvider)" -SimpleMatch -Quiet) { $media = "active" }
+            elseif (Select-String -Path $log -Pattern "media session control unavailable" -SimpleMatch -Quiet) { $media = "unavailable" }
+          }
+          Stop-Tree $real
           Get-Content $log, "$env:RUNNER_TEMP\out.txt", "$env:RUNNER_TEMP\err.txt" -ErrorAction SilentlyContinue
           $windowOpened = (Test-Path $log) -and (Select-String -Path $log -Pattern "desktop window ready" -Quiet)
-          Write-Host "gui=$ok windowOpened=$windowOpened secondLaunchHandedOver=$handedOver stillUp=$stillUp console=$consoleOk"
-          if (-not ($ok -and $windowOpened -and $handedOver -and $stillUp -and $consoleOk)) {
+          $mediaBundled = -not (Select-String -Path $log -Pattern "install the media extra" -SimpleMatch -Quiet)
+          if ($media -ne "active") { Write-Warning "media session control: $media" }
+          Write-Host "gui=$ok windowOpened=$windowOpened secondLaunchHandedOver=$handedOver stillUp=$stillUp console=$consoleOk real=$realOk media=$media"
+          if (-not ($ok -and $windowOpened -and $handedOver -and $stillUp -and $consoleOk -and $realOk -and $mediaBundled -and $media -ne "missing")) {
             throw "PcRemote.exe smoke test failed"
           }
 
@@ -144,7 +165,7 @@ jobs:
           - "Start with Windows" in the window makes it start hidden in the tray when you sign in.
           - First run: Windows SmartScreen may say "Windows protected your PC" (the exe is not code-signed): click **More info -> Run anyway**. When Windows Firewall asks, allow access on **Private networks** so the phone can find and reach the PC (TCP 9876, UDP 9877).
           - Settings and the PIN are kept in `%APPDATA%\PcRemote\config.json`.
-          - Optional flags (from a terminal or a shortcut): `--no-gui` (console only, no window), `--minimized` (start in the tray), `--no-pin`, `--dry-run`, `--verbose`, `--no-focus-detect` (don't open the phone keyboard automatically).
+          - Optional flags (from a terminal or a shortcut): `--no-gui` (console only, no window), `--minimized` (start in the tray), `--no-pin`, `--dry-run`, `--verbose`, `--no-focus-detect` (don't open the phone keyboard automatically), `--no-media-control` (don't let the phone pause/seek browser videos).
           EOF
           if gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             # Release was made by hand on GitHub (which also created the tag): just attach the exe.

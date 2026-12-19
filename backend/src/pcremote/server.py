@@ -21,6 +21,7 @@ from .ballistics import PointerBallistics
 from .config import ServerConfig
 from .focus import DEFAULT_CHECK_DELAYS, FocusProbe, FocusWatcher
 from .input_backend import InputBackend
+from .media import MediaController
 from .protocol import (
     PROTOCOL_VERSION,
     AuthMessage,
@@ -33,6 +34,7 @@ from .protocol import (
     HelloMessage,
     KeyMessage,
     MediaMessage,
+    MediaSessionMessage,
     MouseButtonMessage,
     MoveMessage,
     PingMessage,
@@ -87,6 +89,7 @@ class PcRemoteServer:
         max_auth_attempts: int = MAX_AUTH_ATTEMPTS,
         focus_probe_factory: Callable[[], FocusProbe] | None = None,
         focus_check_delays: tuple[float, ...] | None = None,
+        media: MediaController | None = None,
     ) -> None:
         if config.auth_enabled and not config.pin:
             raise ValueError("auth is enabled but no PIN is configured")
@@ -102,6 +105,8 @@ class PcRemoteServer:
         self._server: Server | None = None
         self._bg: set[asyncio.Task[None]] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
+        # No controller = media control not offered: requests answer "available": false.
+        self.media = media or MediaController(None)
         self.focus: FocusWatcher | None = None
         if focus_probe_factory is not None and config.focus_detection_enabled:
             self.focus = FocusWatcher(focus_probe_factory, self._focus_changed,
@@ -133,6 +138,7 @@ class PcRemoteServer:
                  "PIN" if self.auth_required else "disabled")
         if self.focus is not None:
             self.focus.start()
+        self.media.warm_up()
 
     async def stop(self) -> None:
         if self.focus is not None:
@@ -143,6 +149,7 @@ class PcRemoteServer:
             self._server = None
         for task in list(self._bg):
             task.cancel()
+        self.media.close()
         self._end_session()
 
     # -- HTTP layer ------------------------------------------------------------
@@ -227,9 +234,7 @@ class PcRemoteServer:
             log.info("session %s replaced by %s", old.remote_address, conn.remote_address)
             self._end_session()
             # Don't await: a dead old socket could stall the new client for close_timeout.
-            task = asyncio.create_task(old.close(CLOSE_REPLACED, "REPLACED_BY_NEW_SESSION"))
-            self._bg.add(task)
-            task.add_done_callback(self._bg.discard)
+            self._spawn(old.close(CLOSE_REPLACED, "REPLACED_BY_NEW_SESSION"))
         self.sensitivity = 1.0
         if self.focus is not None:
             self.focus.reset()
@@ -245,6 +250,10 @@ class PcRemoteServer:
                 continue  # replaced: drop buffered frames until our 4002 close lands
             try:
                 msg = parse_client_message(raw)
+                if isinstance(msg, MediaSessionMessage):
+                    # Cross-process calls (up to seconds for a hung app): never block input.
+                    self._spawn(self._media_request(conn, msg))
+                    continue
                 reply = self._dispatch(msg)
             except ProtocolError as exc:
                 await self._send(conn, ErrorMessage(exc.code, exc.message))
@@ -322,7 +331,17 @@ class PcRemoteServer:
         conn = self.active
         if conn is None:
             return
-        task = asyncio.create_task(self._send_quietly(conn, FocusMessage(text_input)))
+        self._spawn(self._send_quietly(conn, FocusMessage(text_input)))
+
+    # -- media sessions (browser video etc.) -------------------------------------
+
+    async def _media_request(self, conn: ServerConnection, msg: MediaSessionMessage) -> None:
+        state = await self.media.handle(msg)
+        if state is not None and self.active is conn:
+            await self._send_quietly(conn, state)
+
+    def _spawn(self, coro: Any) -> None:
+        task = asyncio.create_task(coro)
         self._bg.add(task)
         task.add_done_callback(self._bg.discard)
 

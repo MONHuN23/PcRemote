@@ -13,6 +13,15 @@ dependencies = ["websockets>=14.0"]
 dev = ["pytest", "pytest-asyncio"]
 tray = ["pystray", "Pillow"]
 gui = ["customtkinter>=5.2", "pystray", "Pillow"]
+# Browser/app video control (play, +/-15 s, next) through Windows media sessions.
+media = [
+    "winrt-runtime>=4,<5; sys_platform == 'win32'",
+    "winrt-Windows.Foundation; sys_platform == 'win32'",
+    "winrt-Windows.Foundation.Collections; sys_platform == 'win32'",
+    "winrt-Windows.Media; sys_platform == 'win32'",
+    "winrt-Windows.Media.Control; sys_platform == 'win32'",
+    "winrt-Windows.Storage.Streams; sys_platform == 'win32'",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

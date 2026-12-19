@@ -1,0 +1,315 @@
+"""Media-session control (play/pause, +/-15 s, next/previous) without touching the window.
+
+Windows keeps a list of "media sessions" (System Media Transport Controls): each
+browser, Spotify, VLC, ... registers one. A browser has ONE session that follows
+the tab whose media played most recently, so the phone can control a video in a
+background tab without fullscreen, focus changes or keystrokes. The Windows
+side lives in ``win32_media.py``; this module holds the OS-independent parts:
+
+* the ``MediaProvider`` seam (blocking calls, run on one worker thread),
+* pure helpers (target choice, seek maths, app names) unit-tested on Linux,
+* ``DemoMediaProvider`` for ``--dry-run``,
+* ``MediaController``: the asyncio facade the server uses, with timeouts so a
+  hung app can never stall the input loop.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import UTC, datetime
+from typing import Protocol
+
+from .protocol import MediaSession, MediaSessionMessage, MediaStateMessage
+
+log = logging.getLogger("pcremote.media")
+
+CALL_TIMEOUT_S = 4.0  # whole request (list + command + re-list) on the worker thread
+SETTLE_DELAY_S = 0.35  # let the player apply a command before reading its new state
+RETRY_UNAVAILABLE_S = 30.0  # how often to retry a provider that failed to start
+MAX_PENDING = 8  # requests queued behind a slow app; more are dropped
+
+# Actions and the capability each one needs.
+_NEEDS: dict[str, str] = {
+    "play_pause": "can_play_pause", "play": "can_play_pause", "pause": "can_play_pause",
+    "next": "can_next", "previous": "can_previous", "seek": "can_seek",
+}
+
+# Friendly names for common AppUserModelIDs / exe names (lower-case keys).
+_KNOWN_APPS: dict[str, str] = {
+    "chrome": "Chrome", "msedge": "Edge", "firefox": "Firefox",
+    "308046b0af4a39cb": "Firefox", "6f193ccc56814779": "Firefox",  # Firefox installs
+    "opera": "Opera", "brave": "Brave", "vivaldi": "Vivaldi", "spotify": "Spotify",
+    "vlc": "VLC", "zunevideo": "Movies & TV", "zunemusic": "Media Player",
+}
+
+
+class MediaProvider(Protocol):
+    """Blocking access to the OS media sessions (always called from one thread)."""
+
+    def sessions(self) -> list[MediaSession]: ...
+
+    def control(self, session_id: str, action: str, offset: float = 0.0) -> bool:
+        """Send ``action`` to a session from the last ``sessions()``; True if accepted."""
+
+    def close(self) -> None: ...
+
+
+# ---- pure helpers -------------------------------------------------------------
+
+def friendly_app_name(app_id: str) -> str:
+    """``chrome.exe`` -> ``Chrome``; ``SpotifyAB.SpotifyMusic_x!Spotify`` -> ``Spotify``."""
+    raw = (app_id or "").strip()
+    if not raw:
+        return "Unknown app"
+    name = raw.split("!")[-1].replace("\\", "/").split("/")[-1]
+    if name.lower().endswith(".exe"):
+        name = name[:-4]
+    for token in name.lower().split(".") + raw.lower().replace("!", ".").split("."):
+        label = _KNOWN_APPS.get(token.split("_")[0])
+        if label is not None:
+            return label
+    return name or raw
+
+
+def pick_target(sessions: Sequence[MediaSession], requested: str | None) -> MediaSession | None:
+    """Which session a command goes to.
+
+    The phone's explicit choice wins while it exists. Otherwise: the only
+    playing session; with several playing, Windows' current one (what the
+    keyboard media keys control); else any playing one; else the current one;
+    else the first.
+    """
+    if requested:
+        for s in sessions:
+            if s.id == requested:
+                return s
+    playing = [s for s in sessions if s.status == "playing"]
+    if len(playing) == 1:
+        return playing[0]
+    current = next((s for s in sessions if s.current), None)
+    if playing:
+        return current if current is not None and current.status == "playing" else playing[0]
+    return current or (sessions[0] if sessions else None)
+
+
+def order_sessions(sessions: Sequence[MediaSession]) -> list[MediaSession]:
+    """Playing first, then Windows' current one; otherwise keep the OS order."""
+    return sorted(sessions, key=lambda s: (s.status != "playing", not s.current))
+
+
+def extrapolate_position(
+    position: float,
+    last_updated: datetime | None,
+    now: datetime,
+    *,
+    playing: bool,
+    rate: float = 1.0,
+    duration: float | None = None,
+) -> float:
+    """Apps report the position only on changes; add the time played since then."""
+    pos = position
+    if playing and last_updated is not None and last_updated.year >= 2000:
+        if last_updated.tzinfo is None:
+            last_updated = last_updated.replace(tzinfo=UTC)
+        elapsed = (now - last_updated).total_seconds()
+        if 0 < elapsed < 24 * 3600:
+            pos += elapsed * (rate if rate > 0 else 1.0)
+    if duration is not None and duration > 0:
+        pos = min(pos, duration)
+    return max(0.0, pos)
+
+
+def seek_target(position: float, offset: float, lo: float, hi: float) -> float:
+    """``position + offset`` kept inside the seekable range [lo, hi] (hi <= lo: no upper bound)."""
+    target = position + offset
+    if hi > lo:
+        target = min(target, hi)
+    return max(lo, target)
+
+
+# ---- dry-run provider ------------------------------------------------------------
+
+class DemoMediaProvider:
+    """A fake 10-minute "video" so the phone UI can be tried with ``--dry-run``."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._episode = 1
+        self._duration = 600.0
+        self._pos = 42.0
+        self._playing = True
+        self._since = clock()
+
+    def _position(self) -> float:
+        if self._playing:
+            return min(self._duration, self._pos + self._clock() - self._since)
+        return self._pos
+
+    def _set(self, pos: float, playing: bool) -> None:
+        self._pos = max(0.0, min(self._duration, pos))
+        self._playing = playing
+        self._since = self._clock()
+
+    def sessions(self) -> list[MediaSession]:
+        return [MediaSession(
+            id="pcremote.demo", app="PcRemote demo", title=f"Demo video {self._episode}",
+            artist="Dry run (nothing is really playing)",
+            status="playing" if self._playing else "paused",
+            position=self._position(), duration=self._duration,
+            can_play_pause=True, can_seek=True, can_next=True,
+            can_previous=self._episode > 1, current=True,
+        )]
+
+    def control(self, session_id: str, action: str, offset: float = 0.0) -> bool:
+        if session_id != "pcremote.demo":
+            return False
+        pos = self._position()
+        if action == "play_pause":
+            self._set(pos, not self._playing)
+        elif action in ("play", "pause"):
+            self._set(pos, action == "play")
+        elif action == "seek":
+            self._set(seek_target(pos, offset, 0.0, self._duration), self._playing)
+        elif action in ("next", "previous"):
+            self._episode = max(1, self._episode + (1 if action == "next" else -1))
+            self._set(0.0, True)
+        else:
+            return False
+        log.info("demo media: %s%s", action, f" {offset:+g}s" if action == "seek" else "")
+        return True
+
+    def close(self) -> None:
+        pass
+
+
+# ---- asyncio facade ------------------------------------------------------------------
+
+class MediaController:
+    """Runs provider calls on one worker thread and turns them into ``media_state`` replies.
+
+    ``provider_factory`` is called on the worker thread (WinRT/COM objects stay
+    on the thread that made them). ``None`` means media control is unavailable
+    (not Windows, disabled, or the WinRT packages are missing): every request
+    then answers ``available: false``.
+    """
+
+    def __init__(
+        self,
+        provider_factory: Callable[[], MediaProvider] | None,
+        *,
+        timeout: float = CALL_TIMEOUT_S,
+        settle_delay: float = SETTLE_DELAY_S,
+        retry_after: float = RETRY_UNAVAILABLE_S,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._factory = provider_factory
+        self._timeout = timeout
+        self._settle = settle_delay
+        self._retry_after = retry_after
+        self._clock = clock
+        self._provider: MediaProvider | None = None
+        self._failed_at: float | None = None
+        self._query_busy = False
+        self._pending = 0
+        self._executor: ThreadPoolExecutor | None = None
+        if provider_factory is not None:
+            self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pcremote-media")
+
+    @property
+    def enabled(self) -> bool:
+        return self._executor is not None
+
+    def warm_up(self) -> None:
+        """Connect to the OS media service in the background, so the first request is quick."""
+        if self._executor is not None:
+            self._executor.submit(self._ensure_provider)
+
+    async def handle(self, msg: MediaSessionMessage) -> MediaStateMessage | None:
+        """Run one request; None when it was dropped (a query already running, or a flood)."""
+        if self._executor is None:
+            return MediaStateMessage(available=False, result=None if msg.action == "query" else "unavailable")
+        if self._pending >= MAX_PENDING or (msg.action == "query" and self._query_busy):
+            return None
+        if msg.action == "query":
+            self._query_busy = True
+        self._pending += 1
+        loop = asyncio.get_running_loop()
+        try:
+            fut = loop.run_in_executor(self._executor, self._work, msg)
+            return await asyncio.wait_for(fut, self._timeout)
+        except TimeoutError:
+            log.warning("media %s timed out (an app is not responding)", msg.action)
+            return MediaStateMessage(available=True, result="failed")
+        except RuntimeError:  # executor shut down while the server stops
+            return MediaStateMessage(available=False, result="unavailable")
+        finally:
+            self._pending -= 1
+            if msg.action == "query":
+                self._query_busy = False
+
+    def close(self) -> None:
+        ex, self._executor = self._executor, None
+        if ex is None:
+            return
+        ex.submit(self._close_provider)
+        ex.shutdown(wait=False, cancel_futures=False)
+
+    # -- worker thread ----------------------------------------------------------
+
+    def _close_provider(self) -> None:
+        provider, self._provider = self._provider, None
+        if provider is not None:
+            try:
+                provider.close()
+            except Exception:
+                log.debug("media provider close failed", exc_info=True)
+
+    def _ensure_provider(self) -> MediaProvider | None:
+        if self._provider is not None or self._factory is None:
+            return self._provider
+        if self._failed_at is not None and self._clock() - self._failed_at < self._retry_after:
+            return None
+        try:
+            self._provider = self._factory()
+            self._failed_at = None
+            log.info("media session control active (%s)", type(self._provider).__name__)
+        except Exception as exc:  # noqa: BLE001 - e.g. winrt missing, no media service
+            self._failed_at = self._clock()
+            log.warning("media session control unavailable: %s", exc)
+        return self._provider
+
+    def _snapshot(self, provider: MediaProvider, requested: str | None,
+                  result: str | None) -> MediaStateMessage:
+        sessions = order_sessions(provider.sessions())
+        target = pick_target(sessions, requested)
+        return MediaStateMessage(available=True, sessions=tuple(sessions),
+                                 target=target.id if target else None, result=result)
+
+    def _work(self, msg: MediaSessionMessage) -> MediaStateMessage:
+        provider = self._ensure_provider()
+        if provider is None:
+            return MediaStateMessage(available=False,
+                                     result=None if msg.action == "query" else "unavailable")
+        try:
+            state = self._snapshot(provider, msg.session, None)
+            if msg.action == "query":
+                return state
+            target = next((s for s in state.sessions if s.id == state.target), None)
+            if target is None:
+                return replace(state, result="no_session")
+            if not getattr(target, _NEEDS[msg.action]):
+                return replace(state, result="unsupported")
+            ok = provider.control(target.id, msg.action, msg.offset)
+            log.debug("media %s -> %s: %s", msg.action, target.id, ok)
+            if self._settle > 0:
+                time.sleep(self._settle)
+            return self._snapshot(provider, target.id, "ok" if ok else "failed")
+        except Exception:  # any WinRT/COM failure: report it and restart the provider
+            log.warning("media %s failed", msg.action, exc_info=log.isEnabledFor(logging.DEBUG))
+            self._close_provider()  # start fresh next time (e.g. after Explorer restarted)
+            return MediaStateMessage(available=True, result="failed")
+
