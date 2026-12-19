@@ -18,6 +18,7 @@ from .config import (
 from .input_backend import InputBackend, LoggingMockInputController
 from .discovery import start_discovery_server
 from .focus import FocusProbe
+from .media import DemoMediaProvider, MediaController, MediaProvider
 from .server import PcRemoteServer
 from .tray import start_tray
 
@@ -42,6 +43,20 @@ def build_focus_probe_factory(cfg: ServerConfig) -> Callable[[], FocusProbe] | N
     return Win32FocusProbe
 
 
+def build_media_controller(cfg: ServerConfig) -> MediaController:
+    """Browser/app media sessions: a demo one for ``--dry-run``, WinRT on Windows, else none."""
+    factory: Callable[[], MediaProvider] | None = None
+    if not cfg.media_control_enabled:
+        factory = None
+    elif cfg.dry_run:
+        factory = DemoMediaProvider
+    elif sys.platform == "win32":
+        from .win32_media import WinRtMediaProvider  # imports nothing from winrt until used
+
+        factory = WinRtMediaProvider
+    return MediaController(factory)
+
+
 async def run(
     cfg: ServerConfig,
     backend: InputBackend,
@@ -53,7 +68,8 @@ async def run(
 
     ``on_ready`` is called once both listeners are up (the desktop window uses it).
     """
-    server = PcRemoteServer(cfg, backend, focus_probe_factory=build_focus_probe_factory(cfg))
+    server = PcRemoteServer(cfg, backend, focus_probe_factory=build_focus_probe_factory(cfg),
+                            media=build_media_controller(cfg))
     await server.start()
     discovery = None
     tray = None

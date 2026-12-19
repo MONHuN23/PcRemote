@@ -19,6 +19,7 @@ The Windows backend receives low-latency JSON commands from the Android client o
 | Python stdlib (`asyncio`, `ctypes`, `dataclasses`, `json`, `logging`, `socket`, `secrets`) | UDP discovery, Win32 API calls, config, validation | Built-in |
 | `pystray` + `Pillow` | Optional `--tray` system tray icon | Optional extra (`[tray]`) |
 | `customtkinter` + `pystray` + `Pillow` | Desktop window + tray (`--gui`, default for `PcRemote.exe`); see [desktop.md](desktop.md) | Optional extra (`[gui]`), bundled in the exe |
+| PyWinRT (`winrt-runtime` 4.x + `winrt-Windows.Media.Control` & co.) | Browser/app media sessions (play/pause, ±15 s); see [media.md](media.md) | Optional extra (`[media]`, Windows only), bundled in the exe |
 | `comtypes` | Optional `M2.8` UIA gain dampener (off by default; recommended skip for MVP) | Optional extra (only if requested) |
 | `pytest`, `pytest-asyncio` | Automated unit & integration tests | Dev only |
 
@@ -63,6 +64,7 @@ flowchart TD
 | `--no-pin` | `false` | Disables PIN prompt (`auth_required: false`) |
 | `--dry-run` | `false` | Uses `LoggingMockInputController` (never moves real cursor) |
 | `--no-focus-detect` | `false` | Don't send `focus` hints (no automatic phone keyboard on PC text fields) |
+| `--no-media-control` | `false` | Don't let the phone control media sessions (browser videos); `media_session` then answers `available: false` |
 | `--tray` | `false` | Lazily loads `tray.py` (`pystray` + `Pillow`); falls back to console if missing |
 | `--verbose` | `false` | Enables `DEBUG` logging (never log every `move` at `INFO`) |
 | `--gui` / `--no-gui` | console for `python -m pcremote`, window for `PcRemote.exe` | Desktop window + tray; closing the window keeps the server running ([desktop.md](desktop.md)) |

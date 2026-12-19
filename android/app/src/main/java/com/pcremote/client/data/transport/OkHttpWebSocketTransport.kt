@@ -7,6 +7,7 @@ import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.ErrorMessage
 import com.pcremote.client.protocol.FocusMessage
 import com.pcremote.client.protocol.HelloMessage
+import com.pcremote.client.protocol.MediaStateMessage
 import com.pcremote.client.protocol.PongMessage
 import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.protocol.ProtocolJson
@@ -273,7 +274,7 @@ class OkHttpWebSocketTransport(
                         )
                     }
 
-                    is PongMessage, is FocusMessage -> Unit
+                    is PongMessage, is FocusMessage, is MediaStateMessage -> Unit
                 }
             }
 

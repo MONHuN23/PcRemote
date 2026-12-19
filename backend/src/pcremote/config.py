@@ -39,6 +39,7 @@ class ServerConfig:
     ballistics: BallisticsConfig = field(default_factory=BallisticsConfig)
     precision_assist_enabled: bool = False
     focus_detection_enabled: bool = True
+    media_control_enabled: bool = True
     # CLI-only (never persisted)
     dry_run: bool = False
     verbose: bool = False
@@ -116,6 +117,10 @@ def config_from_dict(data: dict[str, Any]) -> ServerConfig:
         if not isinstance(data["focus_detection_enabled"], bool):
             raise ConfigError("focus_detection_enabled must be a boolean")
         cfg.focus_detection_enabled = data["focus_detection_enabled"]
+    if "media_control_enabled" in data:
+        if not isinstance(data["media_control_enabled"], bool):
+            raise ConfigError("media_control_enabled must be a boolean")
+        cfg.media_control_enabled = data["media_control_enabled"]
     return cfg
 
 
@@ -195,6 +200,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="log input instead of moving the real cursor")
     p.add_argument("--no-focus-detect", action="store_true",
                    help="don't tell the phone when a PC text field is focused (no auto keyboard)")
+    p.add_argument("--no-media-control", action="store_true",
+                   help="don't let the phone control browser videos / media apps (play, +/-15 s)")
     p.add_argument("--tray", action="store_true", help="show a system tray icon (needs pystray + Pillow)")
     p.add_argument("--verbose", action="store_true", help="enable DEBUG logging")
     gui = p.add_mutually_exclusive_group()
@@ -219,6 +226,8 @@ def apply_cli_overrides(cfg: ServerConfig, args: argparse.Namespace) -> ServerCo
         cfg.auth_enabled = False
     if getattr(args, "no_focus_detect", False):
         cfg.focus_detection_enabled = False
+    if getattr(args, "no_media_control", False):
+        cfg.media_control_enabled = False
     cfg.dry_run = bool(args.dry_run)
     cfg.verbose = bool(args.verbose)
     cfg.tray = bool(getattr(args, "tray", False))

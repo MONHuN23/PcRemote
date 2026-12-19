@@ -77,6 +77,31 @@ enum class MediaAction {
     PREV_TRACK,
 }
 
+/** Actions for [MediaSessionMessage] (a browser tab's video, Spotify, ... via Windows media sessions). */
+@Serializable
+enum class MediaSessionAction {
+    @SerialName("query")
+    QUERY,
+
+    @SerialName("play_pause")
+    PLAY_PAUSE,
+
+    @SerialName("play")
+    PLAY,
+
+    @SerialName("pause")
+    PAUSE,
+
+    @SerialName("next")
+    NEXT,
+
+    @SerialName("previous")
+    PREVIOUS,
+
+    @SerialName("seek")
+    SEEK,
+}
+
 @Serializable
 enum class KeyModifier {
     @SerialName("ctrl")
@@ -185,6 +210,20 @@ data class PingMessage(
     val ts: Long,
 ) : ClientMessage
 
+/**
+ * Control (or just [MediaSessionAction.QUERY]) a media session on the PC without focusing
+ * its window. [session] is an id from the last [MediaStateMessage] (null = server picks the
+ * playing one); [offset] is the relative jump in seconds for [MediaSessionAction.SEEK].
+ * The server answers with a [MediaStateMessage].
+ */
+@Serializable
+@SerialName("media_session")
+data class MediaSessionMessage(
+    val action: MediaSessionAction,
+    val session: String? = null,
+    val offset: Float = 0f,
+) : ClientMessage
+
 @Serializable
 sealed interface ServerMessage
 
@@ -226,4 +265,44 @@ data class ErrorMessage(
 data class FocusMessage(
     @SerialName("text_input")
     val textInput: Boolean,
+) : ServerMessage
+
+/** One media session on the PC (e.g. Chrome, following its most recently playing tab). */
+@Serializable
+data class MediaSessionInfo(
+    val id: String,
+    val app: String,
+    val title: String = "",
+    val artist: String = "",
+    /** playing | paused | stopped | changing | opened | closed | unknown */
+    val status: String = "unknown",
+    /** Seconds from the start when it was read (null = the app reports no timeline). */
+    val position: Double? = null,
+    val duration: Double? = null,
+    @SerialName("can_play_pause")
+    val canPlayPause: Boolean = false,
+    @SerialName("can_seek")
+    val canSeek: Boolean = false,
+    @SerialName("can_next")
+    val canNext: Boolean = false,
+    @SerialName("can_previous")
+    val canPrevious: Boolean = false,
+    /** Windows' own current session (what the keyboard media keys control). */
+    val current: Boolean = false,
+) {
+    val isPlaying: Boolean get() = status == "playing"
+}
+
+/**
+ * Reply to [MediaSessionMessage]: every session, the [target] that commands go to, and
+ * the [result] of a command (ok | failed | no_session | unsupported | unavailable; null
+ * for a query). [available] is false when the PC can't offer media control.
+ */
+@Serializable
+@SerialName("media_state")
+data class MediaStateMessage(
+    val available: Boolean,
+    val sessions: List<MediaSessionInfo> = emptyList(),
+    val target: String? = null,
+    val result: String? = null,
 ) : ServerMessage

@@ -13,14 +13,40 @@ import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.ConfigMessage
 import com.pcremote.client.protocol.ErrorMessage
 import com.pcremote.client.protocol.FocusMessage
+import com.pcremote.client.protocol.MediaSessionAction
+import com.pcremote.client.protocol.MediaSessionInfo
+import com.pcremote.client.protocol.MediaSessionMessage
+import com.pcremote.client.protocol.MediaStateMessage
 import com.pcremote.client.protocol.ProtocolConstants
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+/** What the media sheet shows: the PC's media sessions (browser videos, music apps). */
+data class MediaUiState(
+    /** False once the PC answered that it doesn't know media control (older PcRemote). */
+    val supported: Boolean = true,
+    /** False when the PC can't offer it (not Windows, disabled, or nothing loaded yet). */
+    val available: Boolean = false,
+    /** True until the first answer arrives after opening the sheet. */
+    val loading: Boolean = true,
+    val sessions: List<MediaSessionInfo> = emptyList(),
+    val target: String? = null,
+    /** Session the user picked by hand; null = let the PC pick the playing one. */
+    val pinnedSession: String? = null,
+    /** Result of the last command (ok | failed | no_session | unsupported | unavailable). */
+    val lastResult: String? = null,
+    val lastResultAtMs: Long = 0L,
+    /** Monotonic time (ms) the sessions were received: positions advance from here. */
+    val receivedAtMs: Long = 0L,
+) {
+    val targetSession: MediaSessionInfo? get() = sessions.firstOrNull { it.id == target }
+}
 
 data class UiState(
     val connectionState: ConnectionState = ConnectionState.Disconnected,
@@ -35,6 +61,8 @@ data class UiState(
     val isConnectionSheetOpen: Boolean = false,
     val isSettingsSheetOpen: Boolean = false,
     val isKeyboardSheetOpen: Boolean = false,
+    val isMediaSheetOpen: Boolean = false,
+    val media: MediaUiState = MediaUiState(),
     /** Bumped each time the PC reports a focused text field: re-shows the soft keyboard. */
     val keyboardFocusRequest: Int = 0,
     val errorMessage: String? = null,
@@ -45,6 +73,9 @@ class RemoteViewModel(
     private val settingsStore: SettingsStore,
     private val discoverHostsFn: suspend () -> List<DiscoveredHost>,
 ) : ViewModel() {
+
+    /** Monotonic clock for media positions (replaceable in tests). */
+    internal var clockMs: () -> Long = ::monotonicMs
 
     constructor(
         transport: RemoteTransport,
@@ -64,6 +95,7 @@ class RemoteViewModel(
     private var wasPausedByLifecycle = false
     private var previousConnectionState: ConnectionState = ConnectionState.Disconnected
     private var discoverJob: Job? = null
+    private var mediaPollJob: Job? = null
 
     /** True while the keyboard sheet is open only because the PC focused a text field. */
     private var keyboardAutoOpened = false
@@ -144,7 +176,10 @@ class RemoteViewModel(
 
                 if (newState is ConnectionState.Connected && !wasConnected) {
                     transport.send(ConfigMessage(sensitivity = _uiState.value.sensitivity))
+                    // A (possibly different) PC: ask again whether it knows media control.
+                    _uiState.update { it.copy(media = MediaUiState(pinnedSession = it.media.pinnedSession)) }
                 }
+                updateMediaPolling()
             }
         }
     }
@@ -152,11 +187,18 @@ class RemoteViewModel(
     private fun observeIncomingMessages() {
         viewModelScope.launch {
             transport.incomingMessages.collect { msg ->
-                if (msg is ErrorMessage && msg.code != "AUTH_FAILED") {
+                if (msg is ErrorMessage && isMediaUnsupportedError(msg)) {
+                    // Older PcRemote on the PC: show "update" in the media sheet, not a banner.
+                    _uiState.update { it.copy(media = it.media.copy(supported = false, loading = false)) }
+                    updateMediaPolling()
+                } else if (msg is ErrorMessage && msg.code != "AUTH_FAILED") {
                     _uiState.update { it.copy(errorMessage = msg.message) }
                 }
                 if (msg is FocusMessage) {
                     onRemoteTextFocus(msg.textInput)
+                }
+                if (msg is MediaStateMessage) {
+                    onMediaState(msg)
                 }
             }
         }
@@ -171,7 +213,7 @@ class RemoteViewModel(
         val state = _uiState.value
         if (textInput) {
             if (state.connectionState !is ConnectionState.Connected ||
-                state.isConnectionSheetOpen || state.isSettingsSheetOpen
+                state.isConnectionSheetOpen || state.isSettingsSheetOpen || state.isMediaSheetOpen
             ) {
                 return
             }
@@ -303,12 +345,119 @@ class RemoteViewModel(
 
     fun toggleKeyboardSheet() {
         keyboardAutoOpened = false
-        _uiState.update { it.copy(isKeyboardSheetOpen = !it.isKeyboardSheetOpen) }
+        _uiState.update {
+            val open = !it.isKeyboardSheetOpen
+            it.copy(isKeyboardSheetOpen = open, isMediaSheetOpen = it.isMediaSheetOpen && !open)
+        }
+        updateMediaPolling()
     }
 
     fun setKeyboardSheetOpen(open: Boolean) {
         keyboardAutoOpened = false
-        _uiState.update { it.copy(isKeyboardSheetOpen = open) }
+        _uiState.update {
+            it.copy(isKeyboardSheetOpen = open, isMediaSheetOpen = it.isMediaSheetOpen && !open)
+        }
+        updateMediaPolling()
+    }
+
+    // -- media sheet (browser videos etc. on the PC) -------------------------------------
+
+    fun toggleMediaSheet() = setMediaSheetOpen(!_uiState.value.isMediaSheetOpen)
+
+    fun setMediaSheetOpen(open: Boolean) {
+        if (open) keyboardAutoOpened = false
+        _uiState.update {
+            it.copy(
+                isMediaSheetOpen = open,
+                isKeyboardSheetOpen = it.isKeyboardSheetOpen && !open,
+                media = if (open) it.media.copy(loading = it.media.receivedAtMs == 0L, lastResult = null) else it.media,
+            )
+        }
+        updateMediaPolling()
+    }
+
+    /** Send a media command to the picked session (or the PC's choice). */
+    fun sendMediaCommand(action: MediaSessionAction, offsetSeconds: Float = 0f) {
+        val media = _uiState.value.media
+        if (!media.supported) return
+        val session = media.pinnedSession ?: media.target
+        transport.send(MediaSessionMessage(action = action, session = session, offset = offsetSeconds))
+        if (action == MediaSessionAction.PLAY_PAUSE) {
+            // Instant feedback; the PC's answer (a moment later) has the final word.
+            _uiState.update { state ->
+                val sessions = state.media.sessions.map { s ->
+                    if (s.id == session && s.canPlayPause) {
+                        s.copy(
+                            status = if (s.isPlaying) "paused" else "playing",
+                            position = currentPosition(s, state.media.receivedAtMs),
+                        )
+                    } else {
+                        s
+                    }
+                }
+                state.copy(media = state.media.copy(sessions = sessions, receivedAtMs = clockMs()))
+            }
+        }
+    }
+
+    /** Pin a session (tap on its chip); null or the pinned one again = automatic choice. */
+    fun selectMediaSession(id: String?) {
+        _uiState.update { state ->
+            val pinned = if (id == null || id == state.media.pinnedSession) null else id
+            state.copy(media = state.media.copy(pinnedSession = pinned, target = pinned ?: state.media.target))
+        }
+        if (_uiState.value.isMediaSheetOpen) {
+            transport.send(MediaSessionMessage(MediaSessionAction.QUERY, session = _uiState.value.media.pinnedSession))
+        }
+    }
+
+    private fun onMediaState(msg: MediaStateMessage) {
+        val now = clockMs()
+        _uiState.update { state ->
+            val pinned = state.media.pinnedSession?.takeIf { id -> msg.sessions.any { it.id == id } }
+            // A command's result stays visible for a few seconds, not just until the next poll.
+            val keepOld = now - state.media.lastResultAtMs < MEDIA_RESULT_SHOWN_MS
+            state.copy(
+                media = state.media.copy(
+                    supported = true,
+                    available = msg.available,
+                    loading = false,
+                    sessions = msg.sessions,
+                    target = pinned ?: msg.target,
+                    pinnedSession = pinned,
+                    lastResult = msg.result ?: state.media.lastResult.takeIf { keepOld },
+                    lastResultAtMs = if (msg.result != null) now else state.media.lastResultAtMs,
+                    receivedAtMs = now,
+                ),
+            )
+        }
+    }
+
+    private fun currentPosition(s: MediaSessionInfo, receivedAtMs: Long): Double? =
+        mediaPositionNow(s, receivedAtMs, clockMs())
+
+    private fun isMediaUnsupportedError(msg: ErrorMessage): Boolean =
+        msg.code == "UNKNOWN_TYPE" && msg.message.contains("media_session")
+
+    /** Poll the PC's media sessions while the media sheet is open and connected. */
+    private fun updateMediaPolling() {
+        val state = _uiState.value
+        val shouldPoll = state.isMediaSheetOpen && state.media.supported &&
+            state.connectionState is ConnectionState.Connected
+        if (!shouldPoll) {
+            mediaPollJob?.cancel()
+            mediaPollJob = null
+            return
+        }
+        if (mediaPollJob?.isActive == true) return
+        mediaPollJob = viewModelScope.launch {
+            while (true) {
+                transport.send(
+                    MediaSessionMessage(MediaSessionAction.QUERY, session = _uiState.value.media.pinnedSession),
+                )
+                delay(MEDIA_POLL_INTERVAL_MS)
+            }
+        }
     }
 
     fun setSensitivity(value: Float) {
@@ -354,6 +503,9 @@ class RemoteViewModel(
     }
 
     companion object {
+        const val MEDIA_POLL_INTERVAL_MS = 1500L
+        const val MEDIA_RESULT_SHOWN_MS = 4000L
+
         fun factory(
             transport: RemoteTransport,
             settingsStore: SettingsStore,
@@ -368,4 +520,20 @@ class RemoteViewModel(
             }
         }
     }
+}
+
+/** Monotonic milliseconds (plain JVM, so unit tests need no Android clock). */
+fun monotonicMs(): Long = System.nanoTime() / 1_000_000L
+
+/** Where playback is now: the reported position plus the time played since it was received. */
+fun mediaPositionNow(session: MediaSessionInfo, receivedAtMs: Long, nowMs: Long): Double? {
+    val position = session.position ?: return null
+    val elapsed = if (session.isPlaying && receivedAtMs > 0) {
+        (nowMs - receivedAtMs).coerceAtLeast(0L) / 1000.0
+    } else {
+        0.0
+    }
+    val now = position + elapsed
+    val duration = session.duration
+    return if (duration != null && duration > 0) now.coerceAtMost(duration) else now
 }

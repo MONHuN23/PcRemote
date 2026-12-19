@@ -13,5 +13,6 @@
     "power": 1.15
   },
   "precision_assist_enabled": false,
-  "focus_detection_enabled": true
+  "focus_detection_enabled": true,
+  "media_control_enabled": true
 }

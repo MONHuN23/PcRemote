@@ -23,7 +23,9 @@ import com.pcremote.client.data.transport.OkHttpWebSocketTransport
 import com.pcremote.client.ui.RemoteViewModel
 import com.pcremote.client.ui.connection.ConnectionSheet
 import com.pcremote.client.ui.connection.SettingsSheet
+import com.pcremote.client.protocol.MediaMessage
 import com.pcremote.client.ui.keyboard.KeyboardSheet
+import com.pcremote.client.ui.media.MediaSheet
 import com.pcremote.client.ui.theme.PcRemoteTheme
 import com.pcremote.client.ui.touchpad.TouchpadScreen
 import kotlinx.coroutines.CoroutineScope
@@ -78,7 +80,20 @@ class MainActivity : ComponentActivity() {
                         onOpenSettingsSheet = viewModel::openSettingsSheet,
                         onToggleKeyboard = viewModel::toggleKeyboardSheet,
                         onSendMessage = viewModel::sendTransportMessage,
+                        onToggleMedia = viewModel::toggleMediaSheet,
                     )
+
+                    if (uiState.isMediaSheetOpen) {
+                        MediaSheet(
+                            media = uiState.media,
+                            hapticsEnabled = uiState.hapticsEnabled,
+                            onCommand = viewModel::sendMediaCommand,
+                            onVolume = { action -> viewModel.sendTransportMessage(MediaMessage(action)) },
+                            onSelectSession = viewModel::selectMediaSession,
+                            onClose = { viewModel.setMediaSheetOpen(false) },
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
 
                     if (uiState.isKeyboardSheetOpen) {
                         KeyboardSheet(

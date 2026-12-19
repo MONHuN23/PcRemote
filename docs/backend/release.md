@@ -14,10 +14,13 @@
 | Push of a tag `v*` (e.g. `v0.1.0`) | `test` → `build-windows` → `release` — GitHub Release `PcRemote vX.Y.Z` with `PcRemote.exe` attached |
 
 `build-windows` runs on `windows-latest` with Python 3.12, stamps `__version__` from the tag,
-runs the focus + desktop tests on real Windows, builds with PyInstaller (`--onefile --windowed`, icon from
-`packaging/make_icon.py`, `customtkinter` data + `pystray`/`Pillow` bundled), then smoke-tests the exe: window
-mode `--dry-run` must answer `GET http://127.0.0.1:9876/health` and log `desktop window ready`, a second launch
-must hand over to the first and exit 0, and `--no-gui --dry-run` must answer `/health` too.
+runs the focus + desktop + media tests on real Windows (plus a best-effort step that pauses/seeks a real
+Edge/Chrome tab through Windows media sessions), builds with PyInstaller (`--onefile --windowed`, icon from
+`packaging/make_icon.py`, `customtkinter` data + `pystray`/`Pillow` bundled; the PyWinRT `[media]` packages are
+collected by the hook PyWinRT ships), then smoke-tests the exe: window mode `--dry-run` must answer
+`GET http://127.0.0.1:9876/health` and log `desktop window ready`, a second launch must hand over to the first and
+exit 0, `--no-gui --dry-run` must answer `/health` too, and a real (non-dry-run) start must load the bundled WinRT
+media packages (log `media session control active (WinRtMediaProvider)`).
 
 ## 2. Cutting a Release
 
