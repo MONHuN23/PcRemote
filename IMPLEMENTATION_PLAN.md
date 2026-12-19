@@ -296,3 +296,89 @@ Once Phases 2 and 3 pass all automated tests, execute the following validation s
 5. **Sleep / Wake & Idle Recovery:**
    * Lock the Android phone for 5 minutes while watching a video -> unlock phone -> touch the trackpad -> verify reconnection completes within `< 1 second` and cursor responds smoothly.
    * Put Windows PC to Sleep and wake it -> verify the server resumes listening and the phone reconnects automatically without manual app restarts.
+
+---
+
+## Phase 5: Post-v0.1.5 Feature Roadmap (Decided 2026-12-19)
+
+> **Source:** Gemini research-only pass (R2–R7) in the user's local `research/` folder (`IMPLEMENTATION_ROADMAP.md`, `OPEN_QUESTIONS.md`, `AUTO_KEYBOARD_POPUP_RESEARCH.md`, `DISPLAY_CONTROL_RESEARCH.md`, ...). That pass inspected the initial commit (`c90bc5d`), so it lists auto keyboard and media control as missing; both shipped in v0.1.5 (`focus`, `media_session`/`media_state`). This phase only adds what is still missing.
+>
+> **User decisions (Boss, 2026-12-19):**
+> 1. Next big feature: **smart auto-keyboard** (M5.1).
+> 2. Keyboard popup: **three-mode setting `disabled` / `manual` / `smart`, default `smart`**.
+> 3. Multi-monitor: cursor jump/lock (M5.2) **and** guarded display switching from the phone as a second phase (M5.3).
+> 4. **PcRemote stays Windows-only:** no Google TV / Bluetooth HID / Android TV Remote v2 mode.
+>
+> **Rules (unchanged):** additive wire changes only (`PROTOCOL_VERSION` stays `1`; old clients drop unknown types), update `CONTEXT.md` §6 + §10 and the matching `docs/` file before/with the code, pure stdlib `ctypes` (no `comtypes`/`pycaw`), mocks in all `pytest` runs, the `move` hot path stays COM-free. Run the Phase 4 real-hardware checklist on the TV setup alongside (it is the release gate for each milestone).
+
+---
+
+### Milestone M5.1: Smart Auto-Keyboard (Intent Disambiguation + Three-Mode Setting)
+
+* **Problem:** v0.1.5 opens the phone keyboard whenever focus lands in an editable control after a click/key. Page scripts also move focus (e.g. clicking the ChatGPT sidebar hamburger in Brave focuses `#prompt-textarea` or a sidebar search box), so the keyboard pops up although the user only clicked a button.
+* **Modes** (Android setting, persisted in `SettingsStore`, sent to the server so it can skip work):
+  * `disabled`: no `focus` hints; the backend runs no UI Automation queries at all (zero Chromium accessibility overhead).
+  * `manual`: never opens the IME; when a text field is focused the keyboard button in the dock shows a subtle badge/glow.
+  * `smart` (**default**): opens `KeyboardSheet` only on a causal hint (below); otherwise behaves like `manual`.
+* **Smart rules (backend, `focus.py`):** report `text_input: true` with `intent: "open"` only when
+  1. the trigger was a click and the click point lies inside the focused element's `BoundingRectangle` (UIA property 30001), or
+  2. the trigger was a PcRemote-sent browser-chrome shortcut (`Ctrl+T`, `Ctrl+L`, `Alt+D`, `F6`) and focus landed in an editable control (address bar), or
+  3. the user clicked into a native (non-browser) `Edit` control.
+  Any other editable focus change (script `.focus()`, `autofocus`, focus restored after a menu closes) is reported as `intent: "hint"` (badge only). Physical keyboard input on the PC never triggers anything (only PcRemote-dispatched messages call `trigger`).
+* **Android:** 1.5 s cooldown after the user closes the keyboard manually (no immediate re-open); `false` still closes only a sheet that was opened by a hint.
+* **Expected Deliverables:**
+  * Backend: `focus.py` (intent evaluator, trigger carries click point / shortcut), `win32_focus.py` (read `BoundingRectangle`), `server.py`, `protocol.py`, `config.py` (`keyboard_popup_mode`, replaces/maps `focus_detection_enabled: false` -> `disabled`; `--no-focus-detect` keeps working).
+  * Wire (additive): `focus` gains optional `intent: "open" | "hint"` (missing = `"open"` for old servers); client -> server `config` gains optional `keyboard_popup_mode`.
+  * Desktop window (`gui_window.py`): the existing "Auto keyboard" switch becomes the same 3-way choice (or maps off -> `disabled`).
+  * Android: `SettingsStore.kt`, `SettingsSheet.kt` (3-way selector), `Messages.kt`, `RemoteViewModel.kt`, `QuickControlsDock.kt` (badge), `KeyboardSheet.kt`.
+  * Docs: `CONTEXT.md` §6/§10, `docs/backend/focus.md`, `docs/frontend/keyboard-and-ui.md`.
+* **Dependencies:** v0.1.5 (`focus` message). Open question to verify on the real PC: Brave + 4K video CPU impact of UIA queries (research `OPEN_QUESTIONS.md` Q2.1); if noticeable, `smart` must keep queries to the existing 3-sample schedule.
+* **Acceptance Criteria:**
+  * Clicking into Google/YouTube search, Notepad, or a web `<input>` opens the keyboard; `Ctrl+T` / `Ctrl+L` from the phone opens it for the address bar.
+  * Clicking the ChatGPT sidebar hamburger (open and close) in Brave does **not** open it (badge at most).
+  * `disabled` performs zero UIA calls (asserted with a counting fake probe); old Android clients keep working against the new server and vice versa.
+* **Required Tests:** fake probe + fake rect unit tests (click inside/outside rect, shortcut -> omnibox, script focus after button click, autofocus on page load, mode switching), server test for `config.keyboard_popup_mode`, Android ViewModel tests for the three modes and the cooldown.
+
+---
+
+### Milestone M5.2: Multi-Monitor Phase A — Display List, Cursor Jump & Cursor Lock
+
+* **Objective:** On the 3-display PC (2 desk monitors + TV) let the phone find and keep the cursor on the TV without changing the Windows display setup.
+* **Scope:**
+  * Enumerate active displays with EDID friendly names (`"TCL TV"`), resolution, refresh rate, DPI scale and position via CCD (`GetDisplayConfigBufferSizes` / `QueryDisplayConfig` / `DisplayConfigGetDeviceInfo`) + `EnumDisplayMonitors` / `GetMonitorInfoW` / `GetDpiForMonitor`, pure `ctypes`. Stable id = `(adapter LUID, target id)`, not `\\.\DISPLAYn`.
+  * **Jump cursor to display:** warp to the display centre with the existing absolute `SendInput` path.
+  * **Lock cursor to display:** software clamp of the target `rcMonitor` inside `Win32InputController` (not `ClipCursor`, which also locks the desk mouse and leaks on Alt+Tab); cached rects, no per-frame queries; lock cleared in `release_all()` and on disconnect.
+  * Android: `DisplaySheet` (list + Jump + Lock toggle) reachable from settings and a small top-bar badge shown only when more than one display exists.
+* **Expected Deliverables:** `display_backend.py` (protocol + `MockDisplayController` for tests and `--dry-run`), `win32_display.py` (CCD structs with `sizeof` asserts), changes in `win32_input.py`, `input_backend.py`, `protocol.py`, `server.py`, `__main__.py`; wire (additive) `get_displays` / `focus_display {id, lock}` -> `displays`; Android `Messages.kt`, `RemoteViewModel.kt`, `DisplaySheet.kt`, `SettingsSheet.kt`, `TouchpadScreen.kt`; new `docs/backend/display.md`.
+* **Dependencies:** none beyond v0.1.5 (can start after or in parallel with M5.1; both touch `protocol.py`/`server.py`, so merge sequentially).
+* **Acceptance Criteria:** the TV shows by name; Jump lands on the TV centre on mixed-DPI layouts (e.g. `-2560 / 0 / +2560`); with Lock on, flicks never leave the TV; disconnect always unlocks; zero added cost in the `move` path when unlocked.
+* **Required Tests:** `ctypes.sizeof` checks for all CCD structs on x64, mock 3-display mixed-DPI jump/clamp tests, `release_all()` unlock test, server round-trip tests, Android ViewModel/sheet tests.
+
+---
+
+### Milestone M5.3: Multi-Monitor Phase B — Guarded Display Switching from the Phone
+
+* **Objective:** Switch the Windows display setup from the couch: presets **"TV only"** and **"Extend all"**, **Set primary display**, enable/disable a single display.
+* **Scope:**
+  * Atomic CCD `SetDisplayConfig` (validated first with `SDC_VALIDATE`); set-primary shifts **all** active source positions so the target is at `(0,0)` (Wiremote's 2-monitor bug avoided); invariant: at least one display stays active.
+  * **15-second auto-revert:** the backend snapshots the current config, applies the change, and restores the snapshot unless the phone sends `confirm_display_change` within 15 s or if the WebSocket drops. Android shows a "Keep / Revert (15)" countdown.
+  * No `DisplaySwitch.exe`, no resolution/refresh pickers, no drag-arrangement UI (those stay in Windows Settings).
+* **Expected Deliverables:** `win32_display.py` / `display_backend.py` (apply + snapshot/revert), `protocol.py` (`set_display_config {preset|primary|enable}`, `confirm_display_change`, `display_change_pending {seconds}`), `server.py`, Android `DisplaySheet.kt` guarded section + countdown, `docs/backend/display.md`.
+* **Dependencies:** M5.2 complete, plus a manual check on the real PC first (research Q1.2/Q1.3): does the TV path stay available when the TV is in standby (HDMI hot-plug), and does disable -> re-enable work on this GPU driver. Expect 1–4 s HDMI blanking and Windows switching the audio output to/from the TV.
+* **Acceptance Criteria:** "TV only" and "Extend all" round-trip on the real 3-display PC; not confirming (or closing the app) restores the previous layout within ~15 s; requests that would leave zero active displays are rejected with an error.
+* **Required Tests:** mocked `SetDisplayConfig` tests: zero-active rejection, 3-monitor primary coordinate shift, `SDC_VALIDATE` failure path, revert on timeout and on disconnect, confirm cancels revert.
+
+---
+
+### Backlog (not scheduled; take only on request)
+
+* **Master volume level + slider** (research P1.2 remainder): exact system volume % and mute state on the phone via WASAPI `IAudioEndpointVolume` in pure `ctypes` COM on its own thread (`MediaSheet` currently has only volume up/down/mute). Small; good candidate after M5.3.
+* **Per-app volume mixer / output device switch** (`IAudioSessionManager2`; undocumented `IPolicyConfig`, may break across Windows builds; keep Wiremote's MIT notice if its constants are reused).
+* **Album artwork** in `MediaSheet` (text-only today; would need `GET /media/artwork` on 9876 with `Origin` rejection).
+* **VLC 3.x metadata/seek** (VLC 3.x has no Windows media session; only media keys work). Opt-in VLC HTTP adapter is borderline scope; prefer the `vlc-win10smtc` plugin or VLC 4.
+
+### Out of Scope (decided)
+
+* **TV control mode** (TCL Google TV via Bluetooth HID, Android TV Remote v2 on 6466/6467, ADB): rejected 2026-12-19, PcRemote stays Windows-only; use the TV remote / Google TV app.
+* **Embedding or running Wiremote** (.NET runtime, auth bypass, no `Origin` check): reuse ideas only.
+* **DriveCinema-specific integration:** not needed; PcRemote already controls DriveCinema desktop through touchpad + keyboard (`Space`, `F`, arrows).
