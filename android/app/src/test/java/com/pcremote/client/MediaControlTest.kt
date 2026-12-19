@@ -187,6 +187,29 @@ class MediaControlTest {
     }
 
     @Test
+    fun commandResult_staysVisibleForAFewSecondsAcrossPolls() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        vm.setMediaSheetOpen(true)
+        val sessions = listOf(chrome)
+        transport.simulateServerMessage(
+            MediaStateMessage(available = true, sessions = sessions, target = "chrome.exe", result = "unsupported"),
+        )
+        runPending()
+        assertEquals("unsupported", vm.uiState.value.media.lastResult)
+
+        nowMs += 1_500
+        transport.simulateServerMessage(MediaStateMessage(available = true, sessions = sessions, target = "chrome.exe"))
+        runPending()
+        assertEquals("unsupported", vm.uiState.value.media.lastResult)
+
+        nowMs += RemoteViewModel.MEDIA_RESULT_SHOWN_MS
+        transport.simulateServerMessage(MediaStateMessage(available = true, sessions = sessions, target = "chrome.exe"))
+        runPending()
+        assertNull(vm.uiState.value.media.lastResult)
+    }
+
+    @Test
     fun pickingASession_pinsItUntilItDisappears() {
         val transport = LoopbackMockTransport()
         val vm = connectedViewModel(transport)

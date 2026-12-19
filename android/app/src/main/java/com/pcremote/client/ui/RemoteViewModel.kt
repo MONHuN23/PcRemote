@@ -41,6 +41,7 @@ data class MediaUiState(
     val pinnedSession: String? = null,
     /** Result of the last command (ok | failed | no_session | unsupported | unavailable). */
     val lastResult: String? = null,
+    val lastResultAtMs: Long = 0L,
     /** Monotonic time (ms) the sessions were received: positions advance from here. */
     val receivedAtMs: Long = 0L,
 ) {
@@ -409,8 +410,11 @@ class RemoteViewModel(
     }
 
     private fun onMediaState(msg: MediaStateMessage) {
+        val now = clockMs()
         _uiState.update { state ->
             val pinned = state.media.pinnedSession?.takeIf { id -> msg.sessions.any { it.id == id } }
+            // A command's result stays visible for a few seconds, not just until the next poll.
+            val keepOld = now - state.media.lastResultAtMs < MEDIA_RESULT_SHOWN_MS
             state.copy(
                 media = state.media.copy(
                     supported = true,
@@ -419,8 +423,9 @@ class RemoteViewModel(
                     sessions = msg.sessions,
                     target = pinned ?: msg.target,
                     pinnedSession = pinned,
-                    lastResult = msg.result ?: state.media.lastResult,
-                    receivedAtMs = clockMs(),
+                    lastResult = msg.result ?: state.media.lastResult.takeIf { keepOld },
+                    lastResultAtMs = if (msg.result != null) now else state.media.lastResultAtMs,
+                    receivedAtMs = now,
                 ),
             )
         }
@@ -497,6 +502,7 @@ class RemoteViewModel(
 
     companion object {
         const val MEDIA_POLL_INTERVAL_MS = 1500L
+        const val MEDIA_RESULT_SHOWN_MS = 4000L
 
         fun factory(
             transport: RemoteTransport,
