@@ -112,8 +112,13 @@ jobs:
           - Settings and the PIN are kept in `%APPDATA%\PcRemote\config.json`.
           - Optional flags (from a terminal or a shortcut): `--no-pin`, `--tray`, `--dry-run`, `--verbose`.
           EOF
-          gh release create "${{ github.ref_name }}" PcRemote.exe \
-            --repo "${{ github.repository }}" \
-            --title "PcRemote ${{ github.ref_name }}" \
-            --notes-file notes.md \
-            --generate-notes
+          if gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            # Release was made by hand on GitHub (which also created the tag): just attach the exe.
+            gh release upload "${{ github.ref_name }}" PcRemote.exe --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "${{ github.ref_name }}" PcRemote.exe \
+              --repo "${{ github.repository }}" \
+              --title "PcRemote ${{ github.ref_name }}" \
+              --notes-file notes.md \
+              --generate-notes
+          fi
