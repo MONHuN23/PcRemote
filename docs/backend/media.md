@@ -1,0 +1,86 @@
+# Media Session Control (`docs/backend/media.md`)
+
+> **Goal:** from the phone, pause/play, jump -15 s / +15 s and skip a video that plays in a browser tab on
+> the PC, without fullscreen, without focusing its window and without sending keystrokes.
+> **Files:** `backend/src/pcremote/media.py`, `backend/src/pcremote/win32_media.py`;
+> wire: `CONTEXT.md` §6.4 item 10 (`media_session`) and §6.5 item 5 (`media_state`).
+
+---
+
+## 1. How It Works
+
+Windows keeps a list of **media sessions** (System Media Transport Controls, the list the volume/media
+flyout shows). Every app that plays media registers one: Chrome, Edge, Firefox, Spotify, VLC, Media Player...
+
+* A browser is **one** session that follows the tab whose media played **most recently** (Chrome:
+  `content/browser/media/system_media_controls`; Edge is Chromium; Firefox since 125 also reports the
+  timeline and accepts seeking). Several tabs with videos therefore do not confuse it: the browser hands
+  Windows the last one started, which is also the one its own media button controls.
+* `win32_media.WinRtMediaProvider` reads that list with WinRT
+  `GlobalSystemMediaTransportControlsSessionManager` (PyWinRT) and asks the app to
+  `TryTogglePlayPause` / `TryPlay` / `TryPause` / `TrySkipNext` / `TrySkipPrevious` /
+  `TryChangePlaybackPosition`. The app does the work itself (for YouTube: the page's Media Session
+  handlers), so the window keeps its size and focus stays where it is.
+* **±15 s:** WinRT has no relative seek. The provider takes the timeline's `Position`, adds the time played
+  since `LastUpdatedTime` (apps only report the position on changes), adds the offset, clamps to
+  `[MinSeekTime, MaxSeekTime]` (else `[StartTime, EndTime]`) and calls `TryChangePlaybackPosition`.
+* A session without a timeline (live streams, some players) reports `can_seek: false`; the phone disables
+  -15/+15 and says why. No keystroke fallback is sent, because a key would go to whatever window has focus.
+
+## 2. Which Session Gets the Command (`pick_target`)
+
+1. The `session` id the phone sent (the user picked a chip), while it still exists.
+2. Otherwise the **only playing** session.
+3. Several playing: Windows' **current** session (what the keyboard media keys control), if it plays;
+   else the first playing one.
+4. Nothing playing: the current session, else the first one.
+
+The Android app always sends the id of the session it shows, so a command never lands on another app.
+Sessions are ordered playing first, then current.
+
+## 3. Threads, Timeouts, Failure Handling (`MediaController`)
+
+* All provider calls run on **one worker thread** (`pcremote-media`); WinRT objects are created there
+  (MTA apartment). The provider is created in the background at server start (`warm_up()`).
+* Each WinRT async call is waited for with `IAsyncOperation.wait(1.5 s)` and cancelled after; the whole
+  request is bounded by `asyncio.wait_for(4 s)`. The server handles `media_session` in a background task,
+  so a hung app never delays `move`/`click` frames.
+* A `query` arriving while one is still running is dropped (no reply); more than 8 queued requests are dropped.
+* Provider start failure (WinRT missing, service unavailable): `available: false`, retried at most every
+  30 s. Any error during a request: reply `result: "failed"`, the provider is recreated on the next request.
+* After a command the controller waits 0.35 s and re-reads the sessions, so the reply shows the new state.
+
+## 4. Configuration and Dependencies
+
+* `config.json` key `media_control_enabled` (default `true`); CLI `--no-media-control`.
+* `--dry-run` serves `DemoMediaProvider`: one fake 10-minute "Demo video" whose position, play state and
+  episode change with the commands, so the phone UI can be tried without Windows.
+* Non-Windows without `--dry-run`: no provider, replies say `available: false`.
+* Optional extra `[media]` (Windows only): `winrt-runtime` 4.x, `winrt-Windows.Foundation`,
+  `winrt-Windows.Foundation.Collections`, `winrt-Windows.Media`, `winrt-Windows.Media.Control`,
+  `winrt-Windows.Storage.Streams`. PyWinRT ships a PyInstaller hook (`winrt.__pyinstaller`) that collects the
+  projection tables, so the exe build only needs `pip install ".[gui,media]"`. Without the extra, the log
+  says `media session control unavailable: ... (install the media extra ...)`.
+
+## 5. Public Surface
+
+| Name | Where | Purpose |
+| :--- | :--- | :--- |
+| `MediaSessionMessage(action, session=None, offset=0.0)` | `protocol.py` | Parsed client request |
+| `MediaSession(...)`, `MediaStateMessage(available, sessions, target, result)` | `protocol.py` | Reply data |
+| `MediaProvider` (Protocol: `sessions()`, `control(id, action, offset)`, `close()`) | `media.py` | Blocking OS seam |
+| `MediaController(provider_factory, *, timeout, settle_delay, retry_after)` | `media.py` | `await handle(msg)`, `warm_up()`, `close()` |
+| `pick_target`, `order_sessions`, `extrapolate_position`, `seek_target`, `friendly_app_name` | `media.py` | Pure helpers |
+| `DemoMediaProvider` | `media.py` | `--dry-run` session |
+| `WinRtMediaProvider` | `win32_media.py` | Windows implementation |
+| `build_media_controller(cfg)` | `__main__.py` | Picks demo / WinRT / none |
+| `PcRemoteServer(..., media=MediaController)` | `server.py` | Default: unavailable controller |
+
+## 6. Known Limits
+
+* Only what Windows' media sessions offer: a site that registers no Media Session handlers may allow
+  play/pause but not seek or next. Chrome's single session means the "most recently played" tab is the one
+  controlled; to control another tab, start (or click play in) that tab on the PC.
+* Positions are as precise as the app reports them (typically within a second).
+* Verified on Linux with fakes and in Windows CI (session list; best-effort real Edge/Chrome tab test).
+  Real-world behaviour per site/browser still needs checking on the user's PC.

@@ -22,6 +22,7 @@ PcRemote intentionally has **no database** (no SQLite, no ORM, no `database/` fo
   * `ballistics`: `v_low` (`12.0`), `v_high` (`140.0`), `g_min` (`1.2`), `g_max` (`14.0`), `power` (`1.15`)
   * `precision_assist_enabled: bool` (default `false`, optional `M2.8` only)
   * `focus_detection_enabled: bool` (default `true`; `--no-focus-detect` turns it off for one run) — sends `focus` hints so the phone keyboard opens on PC text fields (see [focus.md](focus.md))
+  * `media_control_enabled: bool` (default `true`; `--no-media-control` turns it off for one run) — lets the phone control browser videos / media apps (see [media.md](media.md))
 * **Planned Functions (`config.py`):**
   * `load_config(path: Path | None = None) -> ServerConfig` — Reads JSON, applies defaults for missing fields, generates & saves initial config if absent.
   * `save_config(config: ServerConfig, path: Path) -> None` — Writes formatted UTF-8 JSON.
@@ -66,6 +67,7 @@ Uses Python `dataclasses` (no `pydantic`). Pure module with zero I/O or Win32 im
 * `PongMessage(ts)`
 * `ErrorMessage(code, message)`
 * `FocusMessage(text_input)` — serialized as `{"type":"focus","text_input":true|false}` (`CONTEXT.md` §6.5 item 4)
+* `MediaSessionMessage(action, session=None, offset=0.0)` (client) and `MediaStateMessage(available, sessions: tuple[MediaSession, ...], target, result)` (server) — `CONTEXT.md` §6.4 item 10 / §6.5 item 5
 
 ### Allowed `key` Identifiers
 * Editing/Nav: `enter`, `escape`, `backspace`, `delete`, `tab`, `space`, `up`, `down`, `left`, `right`, `home`, `end`, `page_up`, `page_down`

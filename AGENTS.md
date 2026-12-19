@@ -29,7 +29,7 @@ Read `CONTEXT.md` for the authoritative wire protocol and technical rationale, a
 * **WebSocket Server:** `websockets >= 14.0` using the modern `websockets.asyncio.server.serve` API (note: handler signature is `async def handler(connection)` and `process_request(connection, request)` — do **not** use deprecated legacy `websockets` v10 `(websocket, path)` signatures).
 * **OS Input Injection:** Python standard library `ctypes` calling Win32 `user32.dll` (`SendInput`, `GetCursorPos`, `GetSystemMetrics`, `MapVirtualKeyW`, `SetProcessDpiAwarenessContext`).
 * **LAN Discovery:** Python standard library `asyncio.DatagramProtocol` on UDP port `9877` (unicast reply to client subnet broadcast probes).
-* **Optional Extras:** `pystray` + `Pillow` (only if `--tray` is enabled); `customtkinter` + `pystray` + `Pillow` for the desktop window (`[gui]` extra, bundled in `PcRemote.exe`, imported lazily so console mode and core tests need only `websockets`); `comtypes` (only if optional Milestone M2.8 UIA gain dampening is explicitly requested by the user).
+* **Optional Extras:** `pystray` + `Pillow` (only if `--tray` is enabled); `customtkinter` + `pystray` + `Pillow` for the desktop window (`[gui]` extra, bundled in `PcRemote.exe`, imported lazily so console mode and core tests need only `websockets`); PyWinRT (`winrt-runtime` + `winrt-Windows.Media.Control` & co., `[media]` extra, Windows only, bundled in `PcRemote.exe`, imported lazily on the media worker thread) for browser video control; `comtypes` (only if optional Milestone M2.8 UIA gain dampening is explicitly requested by the user).
 * **Testing:** `pytest` and `pytest-asyncio`.
 
 ### Android Client (`android/` — Owned by Gemini)

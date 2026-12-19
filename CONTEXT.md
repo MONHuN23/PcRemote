@@ -293,6 +293,21 @@ All messages are UTF-8 JSON objects containing a top-level `"type"` string (`sna
    }
    ```
 
+10. **Media Session Control (`media_session`)** *(added after v0.1.2; optional, backward compatible)*
+   * Controls an app's media session through Windows' System Media Transport Controls (the same list the Windows media flyout shows): the app itself plays/pauses/seeks, so a browser video stays in its tab, needs no fullscreen, no window focus and no keystrokes. A browser is **one** session that follows its most recently playing tab.
+   * `action`: `"query" | "play_pause" | "play" | "pause" | "next" | "previous" | "seek"`.
+   * `session`: optional string (`1..256` chars), an `id` from the last `media_state`; `null`/missing lets the server pick: the only playing session, with several playing Windows' current one, else the current/first one.
+   * `offset`: `float` seconds, required for `seek` (relative jump, non-zero, `|offset| <= 3600`; `-15` = back 15 s), ignored otherwise.
+   * The server always answers with `media_state` (§6.5 item 5), after a command ~0.35 s later so the new state is visible. A `query` arriving while another is still running is dropped. Clients poll `query` (~1.5 s) only while their media UI is open.
+   ```json
+   {
+     "type": "media_session",
+     "action": "seek",
+     "session": "chrome.exe",
+     "offset": -15
+   }
+   ```
+
 ### 6.5 Server -> Client Status & Error Messages
 
 1. **Latency Pong (`pong`)**
@@ -327,6 +342,26 @@ All messages are UTF-8 JSON objects containing a top-level `"type"` string (`sna
    {
      "type": "focus",
      "text_input": true
+   }
+   ```
+
+5. **Media Session State (`media_state`)** *(added after v0.1.2; reply to `media_session`)*
+   * `available`: `false` when the PC can't offer media control (not Windows, `"media_control_enabled": false` / `--no-media-control`, or WinRT failed to load); `sessions` is then empty.
+   * `sessions`: every media session: `id` (the app's AppUserModelID, e.g. `chrome.exe`; `#2`, `#3`... appended for duplicates), `app` (friendly name), `title`, `artist`, `status` (`playing | paused | stopped | changing | opened | closed | unknown`), `position`/`duration` (seconds, rounded to 0.1, extrapolated to "now" while playing; `null` when the app reports no timeline), `can_play_pause`, `can_seek`, `can_next`, `can_previous`, `current` (Windows' current session).
+   * `target`: the session id commands without `session` go to (`null` when there is none).
+   * `result`: `null` for `query`; for commands `"ok" | "failed" | "no_session" | "unsupported" | "unavailable"`.
+   * Older servers answer `media_session` with `error` `UNKNOWN_TYPE`; clients should treat that as "media control not supported" (the Android app shows an update hint instead of an error banner).
+   ```json
+   {
+     "type": "media_state",
+     "available": true,
+     "target": "chrome.exe",
+     "result": null,
+     "sessions": [
+       {"id": "chrome.exe", "app": "Chrome", "title": "Lofi beats", "artist": "Lofi Girl",
+        "status": "playing", "position": 65.2, "duration": 3600.0, "can_play_pause": true,
+        "can_seek": true, "can_next": false, "can_previous": true, "current": true}
+     ]
    }
    ```
 
@@ -422,5 +457,6 @@ PcRemote/
 * **M2.6 notes (no wire change):** Before auth, any non-`auth` message gets `error` `UNAUTHORIZED` (malformed frames get their parse error) and the 10 s auth deadline keeps running; the 10 s deadline is total, not per attempt. Wrong PIN: `error` `AUTH_FAILED`, 500 ms delay, close `4001` (reason `AUTH_FAILED`) on the 3rd failure; timeout sends `error` `AUTH_FAILED` then closes `4001` (reason `AUTH_TIMEOUT`). `GET /health` with an `Origin` header also gets `403`; unknown paths get `404`. An `auth` frame on an already-authenticated session is ignored. Session `sensitivity` resets to `1.0` on every new session. permessage-deflate is disabled (tiny frames, lower latency); max frame size 64 KiB.
 * **Auto keyboard (post-v0.1.0, additive wire change):** New server -> client `focus` message (§6.5 item 4) so the phone keyboard opens when a PC text field is clicked. Backend: `focus.py` (`FocusWatcher`, sampling thread) + `win32_focus.py` (raw-`ctypes` UI Automation `GetFocusedElement`, no new dependency); config key `focus_detection_enabled` (default `true`), CLI `--no-focus-detect`. Android: `FocusMessage`, `RemoteViewModel` auto-open/close of `KeyboardSheet`. Old clients ignore the unknown type (kotlinx decoding error is caught and the frame dropped).
 * **Desktop app (post-v0.1.2, no wire change):** `PcRemote.exe` opens a window (status, IP/port, PIN copy/regenerate, Start with Windows, Auto keyboard, Require PIN) and keeps running in the tray when closed; single instance via loopback `127.0.0.1:39876`; `--gui`/`--no-gui`/`--minimized`. See `docs/backend/desktop.md`.
+* **Browser video control (post-v0.1.2, additive wire change):** New client -> server `media_session` (§6.4 item 10) and server -> client `media_state` (§6.5 item 5). Backend: `media.py` (`MediaController` worker thread + timeouts, target choice, `DemoMediaProvider` for `--dry-run`) + `win32_media.py` (WinRT `GlobalSystemMediaTransportControlsSessionManager` via the optional PyWinRT `[media]` extra, bundled in `PcRemote.exe`); config key `media_control_enabled` (default `true`), CLI `--no-media-control`. Android: **Media** button in the top bar opens `MediaSheet` (title, time, -15 s / play-pause / +15 s / previous / next, system volume, session chips). See `docs/backend/media.md`.
 * **Phase 3 (Android Client — Gemini):** **COMPLETED** — M3.1–M3.6 implemented under `android/`, verified via `./gradlew testDebugUnitTest` (45 passed, 0 failed), `./gradlew assembleDebug` (`app-debug.apk`), live backend integration check (`LiveBackendIntegrationTest` against `python -m pcremote --dry-run` with PIN auth over UDP `9877` and WebSocket `ws://127.0.0.1:9876/ws`), and installed on physical Android test device via `adb`.
 * **Phase 4 (Integration & TV Validation):** **READY TO START** (installed debug APK ready for real-hardware TV testing).
