@@ -19,6 +19,7 @@ The Windows backend receives low-latency JSON commands from the Android client o
 | Python stdlib (`asyncio`, `ctypes`, `dataclasses`, `json`, `logging`, `socket`, `secrets`) | UDP discovery, Win32 API calls, config, validation | Built-in |
 | `pystray` + `Pillow` | Optional `--tray` system tray icon | Optional extra (`[tray]`) |
 | `customtkinter` + `pystray` + `Pillow` | Desktop window + tray (`--gui`, default for `PcRemote.exe`); see [desktop.md](desktop.md) | Optional extra (`[gui]`), bundled in the exe |
+| Python stdlib `ctypes` (CCD `QueryDisplayConfig`, `GetMonitorInfoW`) | Multi-monitor list, cursor jump/lock (M5.2); see [display.md](display.md) | Built-in |
 | PyWinRT (`winrt-runtime` 4.x + `winrt-Windows.Media.Control` & co.) | Browser/app media sessions (play/pause, ±15 s); see [media.md](media.md) | Optional extra (`[media]`, Windows only), bundled in the exe |
 | `comtypes` | Optional `M2.8` UIA gain dampener (off by default; recommended skip for MVP) | Optional extra (only if requested) |
 | `pytest`, `pytest-asyncio` | Automated unit & integration tests | Dev only |

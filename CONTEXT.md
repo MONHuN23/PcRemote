@@ -311,6 +311,28 @@ All messages are UTF-8 JSON objects containing a top-level `"type"` string (`sna
    }
    ```
 
+11. **List Displays (`get_displays`)** *(M5.2; optional, backward compatible)*
+   * No fields. The server answers with `displays` (§6.5 item 6). The Android app sends it once per connection and when its Displays card opens.
+   ```json
+   {
+     "type": "get_displays"
+   }
+   ```
+
+12. **Cursor to Display (`focus_display`)** *(M5.2; optional, backward compatible)*
+   * `id`: string (`1..128` chars) from the last `displays`, or `null` (only with `lock: false`: just unlock).
+   * `jump`: `bool` (optional, default `true`; forced `false` when `id` is `null`): warp the cursor to the display's centre (absolute `SendInput`, physical pixels).
+   * `lock`: `bool` (optional, default `false`): `true` keeps every phone `move` inside that display's rectangle (software clamp in the input layer; the PC's own mouse stays free; the cursor jumps there first if it is on another display). `false` releases any lock. The lock always ends with the session (disconnect, `4002`, server stop) and when the locked display disappears.
+   * The server answers with `displays` carrying `result`. Display settings are never changed (that is M5.3).
+   ```json
+   {
+     "type": "focus_display",
+     "id": "1a2b3-1102",
+     "lock": true,
+     "jump": true
+   }
+   ```
+
 ### 6.5 Server -> Client Status & Error Messages
 
 1. **Latency Pong (`pong`)**
@@ -366,6 +388,27 @@ All messages are UTF-8 JSON objects containing a top-level `"type"` string (`sna
        {"id": "chrome.exe", "app": "Chrome", "title": "Lofi beats", "artist": "Lofi Girl",
         "status": "playing", "position": 65.2, "duration": 3600.0, "can_play_pause": true,
         "can_seek": true, "can_next": false, "can_previous": true, "current": true}
+     ]
+   }
+   ```
+
+6. **Displays (`displays`)** *(M5.2; reply to `get_displays` / `focus_display`)*
+   * `available`: `false` when the PC can't list displays (not Windows outside `--dry-run`, or the query failed); `displays` is then empty.
+   * `displays`: active displays sorted left to right, then top to bottom: `id` (adapter LUID + target id, e.g. `"1a2b3-1102"`; stable while Windows runs, may change after a reboot; the GDI name `\\.\DISPLAYn` only when the display configuration API failed), `name` (EDID friendly name, e.g. `"TCL TV"`; `"Display n"` when the monitor reports none; duplicates get `" 2"`), `x`, `y`, `width`, `height` (physical pixels on the virtual desktop), `scale` (Windows scale, `1.5` = 150 %), `refresh_hz` (`null` if unknown), `primary`, `cursor` (the cursor is on it now).
+   * `locked`: id of the display the cursor is locked to, or `null`.
+   * `result`: `null` for `get_displays`; for `focus_display` `"ok" | "not_found" | "failed" | "unavailable"`.
+   * Older servers answer `get_displays` / `focus_display` with `error` `UNKNOWN_TYPE`; clients treat that as "not supported" (no error banner).
+   ```json
+   {
+     "type": "displays",
+     "available": true,
+     "locked": "1a2b3-1102",
+     "result": "ok",
+     "displays": [
+       {"id": "1a2b3-1100", "name": "LG 27GL850", "x": 0, "y": 0, "width": 2560, "height": 1440,
+        "scale": 1.25, "refresh_hz": 144.0, "primary": true, "cursor": false},
+       {"id": "1a2b3-1102", "name": "TCL TV", "x": 2560, "y": 0, "width": 3840, "height": 2160,
+        "scale": 2.0, "refresh_hz": 60.0, "primary": false, "cursor": true}
      ]
    }
    ```
@@ -465,6 +508,7 @@ PcRemote/
 * **Browser video control (post-v0.1.2, additive wire change):** New client -> server `media_session` (§6.4 item 10) and server -> client `media_state` (§6.5 item 5). Backend: `media.py` (`MediaController` worker thread + timeouts, target choice, `DemoMediaProvider` for `--dry-run`) + `win32_media.py` (WinRT `GlobalSystemMediaTransportControlsSessionManager` via the optional PyWinRT `[media]` extra, bundled in `PcRemote.exe`); config key `media_control_enabled` (default `true`), CLI `--no-media-control`. Android: **Media** button in the top bar opens `MediaSheet` (title, time, -15 s / play-pause / +15 s / previous / next, system volume, session chips). See `docs/backend/media.md`.
 * **Phase 3 (Android Client — Gemini):** **COMPLETED** — M3.1–M3.6 implemented under `android/`, verified via `./gradlew testDebugUnitTest` (45 passed, 0 failed), `./gradlew assembleDebug` (`app-debug.apk`), live backend integration check (`LiveBackendIntegrationTest` against `python -m pcremote --dry-run` with PIN auth over UDP `9877` and WebSocket `ws://127.0.0.1:9876/ws`), and installed on physical Android test device via `adb`.
 * **Phase 4 (Integration & TV Validation):** **READY TO START** (installed debug APK ready for real-hardware TV testing).
-* **Phase 5 (Post-v0.1.5 roadmap, decided 2026-12-19):** **IN PROGRESS** — M5.1 smart auto-keyboard **implemented** (below); M5.2 multi-monitor cursor jump/lock and M5.3 guarded display switching with 15 s auto-revert still planned. See `IMPLEMENTATION_PLAN.md` Phase 5.
+* **Phase 5 (Post-v0.1.5 roadmap, decided 2026-12-19):** **IN PROGRESS** — M5.1 smart auto-keyboard and M5.2 multi-monitor cursor jump/lock **implemented** (below); M5.3 guarded display switching with 15 s auto-revert still planned. See `IMPLEMENTATION_PLAN.md` Phase 5.
 * **M5.1 smart auto-keyboard (additive wire change, `PROTOCOL_VERSION` stays 1):** `focus` gains optional `intent: "open" | "hint"` (§6.5 item 4); `config` gains optional `keyboard_popup_mode` and `sensitivity` becomes optional (at least one field required, §6.4 item 8). Backend: new pure `focus_rules.py` (`is_text_input`, `popup_intent`, `effective_popup_mode`), `FocusWatcher.trigger(click=, shortcut=, point=, smart=)`, `win32_focus.py` reads `BoundingRectangle` (SAFEARRAY of doubles) + `FrameworkId` (BSTR) only for clicks in `smart` mode, `InputBackend.cursor_position()`; config key `keyboard_popup_mode` (default `"smart"`) replaces `focus_detection_enabled` (`false` -> `"disabled"`, still read; `--no-focus-detect` unchanged); the desktop window's Auto keyboard switch writes `"smart"`/`"disabled"`. Android: Settings > Auto Keyboard (Off / Manual / Smart, persisted, sent in every `config`), dot badge on the dock's Keyboard button, 1.5 s re-open cooldown. Compatibility: old phones get `intent` they ignore (they open on every `true`, as before); new phones read a missing `intent` as `"open"`, and old servers ignore `keyboard_popup_mode`. See `docs/backend/focus.md`.
+* **M5.2 multi-monitor cursor jump/lock (additive wire change, `PROTOCOL_VERSION` stays 1):** new client -> server `get_displays` / `focus_display {id, lock, jump}` (§6.4 items 11-12) and server -> client `displays` (§6.5 item 6). Backend: `display_backend.py` (`DisplayProvider` seam, geometry helpers, `MockDisplayController` 3-display mixed-DPI desk for `--dry-run`), `win32_display.py` (read-only CCD `QueryDisplayConfig` + `DisplayConfigGetDeviceInfo` names/ids joined with `GetMonitorInfoW` rects and `GetDpiForMonitor` scale), `InputBackend.warp_cursor()` / `set_cursor_lock()` (software clamp with a cached rect, not `ClipCursor`; cleared by `release_all()`). No config key or CLI flag. Android: Displays card (layout map, Jump, Lock), top-bar chip for 2+ displays, Settings > Displays. Compatibility: old phones never send the new types; new phones hide the feature when an old server answers `UNKNOWN_TYPE`. See `docs/backend/display.md`.
 * **Phase 6 (TV remote mode, decided 2026-12-19):** **PLANNED (late)** — Android-only TCL Google TV remote over Wi-Fi (Android TV Remote protocol v2: mTLS + PIN pairing + Protobuf, TV link only), M6.1 D-pad/volume, M6.2 text input. Needs a recorded `AGENTS.md` §5.1 exception before coding; the PC link is unchanged. See `IMPLEMENTATION_PLAN.md` Phase 6.

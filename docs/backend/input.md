@@ -16,6 +16,8 @@ Isolates Win32 `ctypes` calls so protocol, ballistics, and WebSocket tests never
 * `scroll(dx: float, dy: float) -> None`
 * `send_text(text: str) -> None`
 * `send_key(key: str, modifiers: list[str] | None = None) -> None`
+* `warp_cursor(x: int, y: int) -> None` (M5.2: absolute jump to a virtual-desktop pixel, e.g. a display centre)
+* `set_cursor_lock(rect: tuple[int, int, int, int] | None) -> None` (M5.2: clamp every `move_cursor_pixels` into the rect; `release_all()` clears it; see [display.md](display.md))
 * `media_action(action: str) -> None`
 * `release_all() -> None` — Releases any currently held mouse buttons.
 * `get_dpi_scale() -> float` — Returns active display DPI scale (e.g., `1.0`, `1.5`, `2.0`).
@@ -25,7 +27,7 @@ Isolates Win32 `ctypes` calls so protocol, ballistics, and WebSocket tests never
 * Implements `InputBackend` purely in memory.
 * Records dispatched events in a list (`events`) for test assertions and tracks `held_buttons: set[str]` so `release_all()` is verifiable.
 * Used by `pytest` and `python -m pcremote --dry-run`.
-* Event tuples: `("move", dx, dy)`, `("click", button, count)`, `("mouse_button", button, action)`, `("scroll", dx, dy)`, `("text", text)`, `("key", key, modifiers_tuple)`, `("media", action)`. `release_all()` records `("mouse_button", b, "up")` per held button (sorted).
+* Event tuples: `("move", dx, dy)`, `("click", button, count)`, `("mouse_button", button, action)`, `("scroll", dx, dy)`, `("text", text)`, `("key", key, modifiers_tuple)`, `("media", action)`, `("warp", x, y)`, `("lock", rect_or_None)` (the mock also tracks `cursor`/`lock` and clamps its own cursor). `release_all()` records `("mouse_button", b, "up")` per held button (sorted).
 * Bad button/action/count, unknown key/modifier, and non-`str` text raise `ValueError` (same validation as the Win32 controller, via `check_key`/`check_text`). `send_key` records modifiers de-duplicated in order.
 
 ---
