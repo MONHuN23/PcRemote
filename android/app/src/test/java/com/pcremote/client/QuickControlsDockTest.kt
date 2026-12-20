@@ -136,10 +136,11 @@ class QuickControlsDockTest {
             }
         }
 
-        composeRule.onNodeWithTag("keyboard_hint_badge").assertDoesNotExist()
+        // The dot sits inside the clickable button, whose semantics merge its children.
+        composeRule.onNodeWithTag("keyboard_hint_badge", useUnmergedTree = true).assertDoesNotExist()
         hint = true
-        composeRule.onNodeWithTag("keyboard_hint_badge").assertExists()
+        composeRule.onNodeWithTag("keyboard_hint_badge", useUnmergedTree = true).assertExists()
         open = true
-        composeRule.onNodeWithTag("keyboard_hint_badge").assertDoesNotExist()
+        composeRule.onNodeWithTag("keyboard_hint_badge", useUnmergedTree = true).assertDoesNotExist()
     }
 }
