@@ -4,6 +4,7 @@ import android.os.Build
 import com.pcremote.client.protocol.AuthMessage
 import com.pcremote.client.protocol.AuthOkMessage
 import com.pcremote.client.protocol.ClientMessage
+import com.pcremote.client.protocol.DisplaysMessage
 import com.pcremote.client.protocol.ErrorMessage
 import com.pcremote.client.protocol.FocusMessage
 import com.pcremote.client.protocol.HelloMessage
@@ -274,7 +275,7 @@ class OkHttpWebSocketTransport(
                         )
                     }
 
-                    is PongMessage, is FocusMessage, is MediaStateMessage -> Unit
+                    is PongMessage, is FocusMessage, is MediaStateMessage, is DisplaysMessage -> Unit
                 }
             }
 

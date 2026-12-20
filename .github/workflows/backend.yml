@@ -62,10 +62,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install ".[gui,media]" pyinstaller
 
-      - name: Focus detection + desktop app tests on real Windows (UI Automation read-only, test registry value)
+      - name: Focus detection, displays + desktop app tests on real Windows (read-only UIA/CCD, test registry value)
         run: |
           pip install pytest pytest-asyncio
-          python -m pytest -v tests/test_focus.py tests/test_win32_focus.py tests/test_win32_focus_live.py tests/test_desktop.py tests/test_media.py tests/test_win32_media_live.py
+          python -m pytest -v tests/test_focus.py tests/test_win32_focus.py tests/test_win32_focus_live.py tests/test_desktop.py tests/test_media.py tests/test_win32_media_live.py tests/test_display.py tests/test_win32_display_live.py
 
       # Best effort: a runner may have no audio device or browser media session support.
       - name: Media sessions with a real browser tab (pause / seek through Windows, no keystrokes)

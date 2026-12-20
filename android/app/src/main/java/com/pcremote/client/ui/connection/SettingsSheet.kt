@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.protocol.KeyboardPopupMode
 import com.pcremote.client.ui.UiState
 import java.util.Locale
@@ -42,6 +43,7 @@ fun SettingsSheet(
     onReconnect: () -> Unit,
     onSwitchPc: () -> Unit,
     onDismiss: () -> Unit,
+    onOpenDisplays: () -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -66,6 +68,10 @@ fun SettingsSheet(
                 onDismiss()
                 onSwitchPc()
             },
+            onOpenDisplays = {
+                onDismiss()
+                onOpenDisplays()
+            },
         )
     }
 }
@@ -81,6 +87,7 @@ fun SettingsSheetContent(
     onSwitchPc: () -> Unit,
     modifier: Modifier = Modifier,
     onKeyboardPopupModeChange: (KeyboardPopupMode) -> Unit = {},
+    onOpenDisplays: () -> Unit = {},
 ) {
     Column(
         modifier = modifier
@@ -203,6 +210,11 @@ fun SettingsSheetContent(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+        if (uiState.connectionState is ConnectionState.Connected && uiState.displays.supported) {
+            DisplaysRow(uiState = uiState, onOpenDisplays = onOpenDisplays)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -226,6 +238,40 @@ fun SettingsSheetContent(
         }
 
         Spacer(modifier = Modifier.height(6.dp))
+    }
+}
+
+/** Settings entry for the Displays card (also reachable from the top bar with 2+ screens). */
+@Composable
+private fun DisplaysRow(uiState: UiState, onOpenDisplays: () -> Unit) {
+    val displays = uiState.displays
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Displays",
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                text = displays.lockedDisplay?.let { "Cursor locked to ${it.name}" }
+                    ?: if (displays.available && displays.displays.isNotEmpty()) {
+                        "${displays.displays.size} on the PC · jump or lock the cursor"
+                    } else {
+                        "Jump the cursor to a screen or lock it there"
+                    },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        OutlinedButton(
+            onClick = onOpenDisplays,
+            modifier = Modifier.testTag("btn_open_displays"),
+        ) {
+            Text("Choose")
+        }
     }
 }
 

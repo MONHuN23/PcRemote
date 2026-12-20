@@ -15,10 +15,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -51,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.protocol.ClientMessage
+import com.pcremote.client.ui.DisplayUiState
 import com.pcremote.client.ui.UiState
 import com.pcremote.client.ui.controls.QuickControlsDock
 import com.pcremote.client.ui.theme.AccentBlue
@@ -72,6 +76,7 @@ fun TouchpadScreen(
     onSendMessage: (ClientMessage) -> Boolean,
     modifier: Modifier = Modifier,
     onToggleMedia: () -> Unit = {},
+    onToggleDisplays: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -119,6 +124,9 @@ fun TouchpadScreen(
             onOpenSettingsSheet = onOpenSettingsSheet,
             isMediaOpen = uiState.isMediaSheetOpen,
             onToggleMedia = onToggleMedia,
+            displays = uiState.displays,
+            isDisplaysOpen = uiState.isDisplaySheetOpen,
+            onToggleDisplays = onToggleDisplays,
         )
 
         // Touchpad surface (~80-85% of available height above QuickControlsDock)
@@ -254,6 +262,9 @@ private fun TopStatusBar(
     onOpenSettingsSheet: () -> Unit,
     isMediaOpen: Boolean,
     onToggleMedia: () -> Unit,
+    displays: DisplayUiState = DisplayUiState(),
+    isDisplaysOpen: Boolean = false,
+    onToggleDisplays: () -> Unit = {},
 ) {
     val (dotColor, statusLabel, hostLabel) = when (connectionState) {
         is ConnectionState.Connected -> Triple(
@@ -344,6 +355,12 @@ private fun TopStatusBar(
 
         Spacer(modifier = Modifier.width(8.dp))
 
+        // Displays: only when the PC has 2+ screens (desk monitors + TV). Shows the lock.
+        if (connectionState is ConnectionState.Connected && (displays.hasChoice || displays.locked != null)) {
+            DisplaysChip(displays = displays, isOpen = isDisplaysOpen, onClick = onToggleDisplays)
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+
         // Media: play/pause and +/-15 s for the video playing on the PC (no fullscreen needed).
         Surface(
             modifier = Modifier
@@ -396,6 +413,57 @@ private fun TopStatusBar(
                 imageVector = Icons.Default.Settings,
                 contentDescription = "Settings",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DisplaysChip(displays: DisplayUiState, isOpen: Boolean, onClick: () -> Unit) {
+    val locked = displays.lockedDisplay
+    val content = if (isOpen) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else if (locked != null) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(role = Role.Button, onClick = onClick)
+            .testTag("btn_displays"),
+        shape = RoundedCornerShape(50),
+        color = if (isOpen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            if (isOpen || locked != null) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            },
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = if (locked != null) Icons.Default.Lock else Icons.Default.DesktopWindows,
+                contentDescription = if (locked != null) "Cursor locked to ${locked.name}" else "Displays",
+                modifier = Modifier.size(18.dp),
+                tint = content,
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = locked?.name ?: displays.displays.size.toString(),
+                style = MaterialTheme.typography.labelLarge,
+                color = content,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .widthIn(max = 72.dp)
+                    .testTag("displays_chip_label"),
             )
         }
     }

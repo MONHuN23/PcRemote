@@ -5,6 +5,9 @@ import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.OkHttpWebSocketTransport
 import com.pcremote.client.protocol.ClickMessage
 import com.pcremote.client.protocol.ConfigMessage
+import com.pcremote.client.protocol.DisplaysMessage
+import com.pcremote.client.protocol.FocusDisplayMessage
+import com.pcremote.client.protocol.GetDisplaysMessage
 import com.pcremote.client.protocol.KeyboardPopupMode
 import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.KeyModifier
@@ -118,6 +121,26 @@ class LiveBackendIntegrationTest {
                 "position should jump about +15 s (${demo.position} -> ${after.position})",
                 after.position!! - demo.position!! in 14.0..20.0,
             )
+
+            // Displays: the --dry-run backend serves a fixed 3-display desk (2 monitors + "TCL TV").
+            val listDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<DisplaysMessage>().first() }
+            }
+            assertTrue(transport.send(GetDisplaysMessage))
+            val list = listDeferred.await()
+            assertTrue("display control should be available in --dry-run", list.available)
+            assertEquals(3, list.displays.size)
+            val tv = list.displays.first { it.name == "TCL TV" }
+            val lockDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(5_000L) {
+                    transport.incomingMessages.filterIsInstance<DisplaysMessage>().first { it.result != null }
+                }
+            }
+            assertTrue(transport.send(FocusDisplayMessage(tv.id, lock = true, jump = true)))
+            val locked = lockDeferred.await()
+            assertEquals("ok", locked.result)
+            assertEquals(tv.id, locked.locked)
+            assertTrue(locked.displays.first { it.id == tv.id }.cursor)
 
             transport.disconnect()
             val disconnected = withTimeout(3_000L) {

@@ -23,6 +23,7 @@ import com.pcremote.client.data.transport.OkHttpWebSocketTransport
 import com.pcremote.client.ui.RemoteViewModel
 import com.pcremote.client.ui.connection.ConnectionSheet
 import com.pcremote.client.ui.connection.SettingsSheet
+import com.pcremote.client.ui.display.DisplaySheet
 import com.pcremote.client.protocol.MediaMessage
 import com.pcremote.client.ui.keyboard.KeyboardSheet
 import com.pcremote.client.ui.media.MediaSheet
@@ -81,7 +82,19 @@ class MainActivity : ComponentActivity() {
                         onToggleKeyboard = viewModel::toggleKeyboardSheet,
                         onSendMessage = viewModel::sendTransportMessage,
                         onToggleMedia = viewModel::toggleMediaSheet,
+                        onToggleDisplays = viewModel::toggleDisplaySheet,
                     )
+
+                    if (uiState.isDisplaySheetOpen) {
+                        DisplaySheet(
+                            state = uiState.displays,
+                            hapticsEnabled = uiState.hapticsEnabled,
+                            onJump = viewModel::jumpToDisplay,
+                            onLock = viewModel::setDisplayLock,
+                            onClose = { viewModel.setDisplaySheetOpen(false) },
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
 
                     if (uiState.isMediaSheetOpen) {
                         MediaSheet(
@@ -124,6 +137,7 @@ class MainActivity : ComponentActivity() {
                             onNaturalScrollChange = viewModel::setNaturalScroll,
                             onHapticsEnabledChange = viewModel::setHapticsEnabled,
                             onKeyboardPopupModeChange = viewModel::setKeyboardPopupMode,
+                            onOpenDisplays = { viewModel.setDisplaySheetOpen(true) },
                             onReconnect = viewModel::reconnect,
                             onSwitchPc = viewModel::openConnectionSheet,
                             onDismiss = viewModel::dismissSettingsSheet,

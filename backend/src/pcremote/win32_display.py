@@ -1,0 +1,377 @@
+"""Active displays on Windows: CCD names/ids + ``GetMonitorInfoW`` rects, pure ``ctypes``.
+
+* CCD (``GetDisplayConfigBufferSizes`` / ``QueryDisplayConfig`` /
+  ``DisplayConfigGetDeviceInfo``) gives each active path's EDID friendly name
+  ("TCL TV"), refresh rate, GDI source name (``\\\\.\\DISPLAY3``) and the stable
+  id ``(adapter LUID, target id)``. ``\\\\.\\DISPLAYn`` numbers can change when a
+  display is plugged in, so they are never used as the id when CCD works.
+* ``EnumDisplayMonitors`` + ``GetMonitorInfoW`` + ``GetDpiForMonitor`` give the
+  rectangle (physical pixels under Per-Monitor DPI Awareness V2), primary flag
+  and scale, matched to the CCD path by GDI device name.
+
+Read-only: nothing here changes the display setup (that is M5.3). Strings are
+read from ``c_uint16`` arrays (not ``c_wchar``, which is 4 bytes on Linux) so the
+struct sizes are checked on every platform.
+"""
+from __future__ import annotations
+
+import ctypes
+import logging
+import re
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from typing import Any
+
+from .display_backend import Rect, sort_displays
+from .protocol import DisplayInfo
+
+log = logging.getLogger("pcremote.display")
+
+LONG = ctypes.c_int32
+UINT32 = ctypes.c_uint32
+UINT16 = ctypes.c_uint16
+
+QDC_ONLY_ACTIVE_PATHS = 0x2
+DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1
+DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2
+ERROR_SUCCESS = 0
+ERROR_INSUFFICIENT_BUFFER = 122
+MONITORINFOF_PRIMARY = 0x1
+MDT_EFFECTIVE_DPI = 0
+BASE_DPI = 96
+
+
+class LUID(ctypes.Structure):
+    _fields_ = [("LowPart", UINT32), ("HighPart", LONG)]
+
+
+class DISPLAYCONFIG_RATIONAL(ctypes.Structure):
+    _fields_ = [("Numerator", UINT32), ("Denominator", UINT32)]
+
+
+class DISPLAYCONFIG_PATH_SOURCE_INFO(ctypes.Structure):
+    _fields_ = [("adapterId", LUID), ("id", UINT32), ("modeInfoIdx", UINT32),
+                ("statusFlags", UINT32)]
+
+
+class DISPLAYCONFIG_PATH_TARGET_INFO(ctypes.Structure):
+    _fields_ = [
+        ("adapterId", LUID), ("id", UINT32), ("modeInfoIdx", UINT32),
+        ("outputTechnology", UINT32), ("rotation", UINT32), ("scaling", UINT32),
+        ("refreshRate", DISPLAYCONFIG_RATIONAL), ("scanLineOrdering", UINT32),
+        ("targetAvailable", LONG), ("statusFlags", UINT32),
+    ]
+
+
+class DISPLAYCONFIG_PATH_INFO(ctypes.Structure):
+    _fields_ = [("sourceInfo", DISPLAYCONFIG_PATH_SOURCE_INFO),
+                ("targetInfo", DISPLAYCONFIG_PATH_TARGET_INFO), ("flags", UINT32)]
+
+
+class DISPLAYCONFIG_2DREGION(ctypes.Structure):
+    _fields_ = [("cx", UINT32), ("cy", UINT32)]
+
+
+class DISPLAYCONFIG_VIDEO_SIGNAL_INFO(ctypes.Structure):
+    _fields_ = [
+        ("pixelRate", ctypes.c_uint64), ("hSyncFreq", DISPLAYCONFIG_RATIONAL),
+        ("vSyncFreq", DISPLAYCONFIG_RATIONAL), ("activeSize", DISPLAYCONFIG_2DREGION),
+        ("totalSize", DISPLAYCONFIG_2DREGION), ("videoStandard", UINT32),
+        ("scanLineOrdering", UINT32),
+    ]
+
+
+class DISPLAYCONFIG_TARGET_MODE(ctypes.Structure):
+    _fields_ = [("targetVideoSignalInfo", DISPLAYCONFIG_VIDEO_SIGNAL_INFO)]
+
+
+class POINTL(ctypes.Structure):
+    _fields_ = [("x", LONG), ("y", LONG)]
+
+
+class RECTL(ctypes.Structure):
+    _fields_ = [("left", LONG), ("top", LONG), ("right", LONG), ("bottom", LONG)]
+
+
+class DISPLAYCONFIG_SOURCE_MODE(ctypes.Structure):
+    _fields_ = [("width", UINT32), ("height", UINT32), ("pixelFormat", UINT32),
+                ("position", POINTL)]
+
+
+class DISPLAYCONFIG_DESKTOP_IMAGE_INFO(ctypes.Structure):
+    _fields_ = [("PathSourceSize", POINTL), ("DesktopImageRegion", RECTL),
+                ("DesktopImageClip", RECTL)]
+
+
+class _MODE_UNION(ctypes.Union):
+    _fields_ = [("targetMode", DISPLAYCONFIG_TARGET_MODE),
+                ("sourceMode", DISPLAYCONFIG_SOURCE_MODE),
+                ("desktopImageInfo", DISPLAYCONFIG_DESKTOP_IMAGE_INFO)]
+
+
+class DISPLAYCONFIG_MODE_INFO(ctypes.Structure):
+    _anonymous_ = ("u",)
+    _fields_ = [("infoType", UINT32), ("id", UINT32), ("adapterId", LUID), ("u", _MODE_UNION)]
+
+
+class DISPLAYCONFIG_DEVICE_INFO_HEADER(ctypes.Structure):
+    _fields_ = [("type", UINT32), ("size", UINT32), ("adapterId", LUID), ("id", UINT32)]
+
+
+class DISPLAYCONFIG_TARGET_DEVICE_NAME(ctypes.Structure):
+    _fields_ = [
+        ("header", DISPLAYCONFIG_DEVICE_INFO_HEADER), ("flags", UINT32),
+        ("outputTechnology", UINT32), ("edidManufactureId", UINT16),
+        ("edidProductCodeId", UINT16), ("connectorInstance", UINT32),
+        ("monitorFriendlyDeviceName", UINT16 * 64), ("monitorDevicePath", UINT16 * 128),
+    ]
+
+
+class DISPLAYCONFIG_SOURCE_DEVICE_NAME(ctypes.Structure):
+    _fields_ = [("header", DISPLAYCONFIG_DEVICE_INFO_HEADER),
+                ("viewGdiDeviceName", UINT16 * 32)]
+
+
+class RECT(ctypes.Structure):
+    _fields_ = [("left", LONG), ("top", LONG), ("right", LONG), ("bottom", LONG)]
+
+
+class MONITORINFOEXW(ctypes.Structure):
+    _fields_ = [("cbSize", UINT32), ("rcMonitor", RECT), ("rcWork", RECT),
+                ("dwFlags", UINT32), ("szDevice", UINT16 * 32)]
+
+
+# x64 sizes from the Windows SDK headers (asserted in tests on every platform).
+EXPECTED_SIZES: dict[type, int] = {
+    LUID: 8, DISPLAYCONFIG_RATIONAL: 8, DISPLAYCONFIG_PATH_SOURCE_INFO: 20,
+    DISPLAYCONFIG_PATH_TARGET_INFO: 48, DISPLAYCONFIG_PATH_INFO: 72,
+    DISPLAYCONFIG_VIDEO_SIGNAL_INFO: 48, DISPLAYCONFIG_SOURCE_MODE: 20,
+    DISPLAYCONFIG_DESKTOP_IMAGE_INFO: 40, DISPLAYCONFIG_MODE_INFO: 64,
+    DISPLAYCONFIG_DEVICE_INFO_HEADER: 20, DISPLAYCONFIG_TARGET_DEVICE_NAME: 420,
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME: 84, MONITORINFOEXW: 104,
+}
+
+
+def wstr(arr: Any) -> str:
+    """UTF-16 ``c_uint16`` array -> str, up to the first NUL."""
+    return bytes(arr).decode("utf-16-le", errors="replace").split("\0", 1)[0]
+
+
+# ---- pure assembly -------------------------------------------------------------
+
+@dataclass(frozen=True)
+class PathRecord:
+    """One active CCD path (what QueryDisplayConfig + DisplayConfigGetDeviceInfo said)."""
+
+    adapter: int  # adapter LUID as one 64-bit number
+    target_id: int
+    gdi_name: str  # \\.\DISPLAY3: the source this target shows
+    friendly_name: str  # EDID name, "" for many laptop panels
+    refresh_hz: float | None = None
+
+
+@dataclass(frozen=True)
+class MonitorRecord:
+    """One HMONITOR (EnumDisplayMonitors + GetMonitorInfoW + GetDpiForMonitor)."""
+
+    gdi_name: str
+    rect: Rect
+    primary: bool = False
+    scale: float = 1.0
+
+
+def luid_value(luid: LUID) -> int:
+    return ((int(luid.HighPart) & 0xFFFFFFFF) << 32) | int(luid.LowPart)
+
+
+def path_id(adapter: int, target_id: int) -> str:
+    return f"{adapter:x}-{target_id:x}"
+
+
+def _number_name(gdi_name: str) -> str:
+    m = re.search(r"DISPLAY(\d+)$", gdi_name, re.IGNORECASE)
+    return f"Display {m.group(1)}" if m else (gdi_name or "Display")
+
+
+def refresh_hz(rate: DISPLAYCONFIG_RATIONAL) -> float | None:
+    if not rate.Denominator or not rate.Numerator:
+        return None
+    return round(rate.Numerator / rate.Denominator, 2)
+
+
+def build_displays(paths: Sequence[PathRecord], monitors: Sequence[MonitorRecord]) -> list[DisplayInfo]:
+    """Join CCD paths and monitors by GDI name; sorted left to right.
+
+    A monitor with no CCD path (CCD failed, e.g. some remote sessions) is still
+    listed, with its GDI name as id. Clones (two targets on one source) share a rect.
+    Duplicate names ("DELL U2720Q" twice) get " 2", " 3" appended.
+    """
+    by_gdi = {m.gdi_name.upper(): m for m in monitors}
+    out: list[DisplayInfo] = []
+    used: set[str] = set()
+    for p in paths:
+        mon = by_gdi.get(p.gdi_name.upper())
+        if mon is None:
+            continue  # path without a desktop (shouldn't happen for active paths)
+        used.add(mon.gdi_name.upper())
+        out.append(_info(path_id(p.adapter, p.target_id), p.friendly_name.strip()
+                         or _number_name(p.gdi_name), mon, p.refresh_hz))
+    for m in monitors:
+        if m.gdi_name.upper() not in used:
+            out.append(_info(m.gdi_name, _number_name(m.gdi_name), m, None))
+    return _dedupe_names(sort_displays(out))
+
+
+def _info(display_id: str, name: str, mon: MonitorRecord, hz: float | None) -> DisplayInfo:
+    left, top, right, bottom = mon.rect
+    return DisplayInfo(display_id, name, left, top, right - left, bottom - top,
+                       mon.scale, hz, mon.primary)
+
+
+def _dedupe_names(displays: list[DisplayInfo]) -> list[DisplayInfo]:
+    seen: dict[str, int] = {}
+    out = []
+    for d in displays:
+        n = seen.get(d.name, 0) + 1
+        seen[d.name] = n
+        out.append(d if n == 1 else replace(d, name=f"{d.name} {n}"))
+    return out
+
+
+# ---- Win32 calls ---------------------------------------------------------------
+
+def load_display_libs() -> tuple[Any, Any]:
+    """``user32`` (+ ``shcore`` or None) with typed prototypes. Windows only."""
+    from .win32_input import load_win32_libs
+
+    user32, shcore = load_win32_libs()  # also has SetProcessDpiAwarenessContext typed
+    u = user32
+    u.GetDisplayConfigBufferSizes.argtypes = (UINT32, ctypes.POINTER(UINT32), ctypes.POINTER(UINT32))
+    u.GetDisplayConfigBufferSizes.restype = LONG
+    u.QueryDisplayConfig.argtypes = (
+        UINT32, ctypes.POINTER(UINT32), ctypes.POINTER(DISPLAYCONFIG_PATH_INFO),
+        ctypes.POINTER(UINT32), ctypes.POINTER(DISPLAYCONFIG_MODE_INFO), ctypes.c_void_p,
+    )
+    u.QueryDisplayConfig.restype = LONG
+    u.DisplayConfigGetDeviceInfo.argtypes = (ctypes.POINTER(DISPLAYCONFIG_DEVICE_INFO_HEADER),)
+    u.DisplayConfigGetDeviceInfo.restype = LONG
+    u.EnumDisplayMonitors.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                                      ctypes.c_ssize_t)
+    u.EnumDisplayMonitors.restype = ctypes.c_int
+    u.GetMonitorInfoW.argtypes = (ctypes.c_void_p, ctypes.POINTER(MONITORINFOEXW))
+    u.GetMonitorInfoW.restype = ctypes.c_int
+    return user32, shcore
+
+
+class Win32DisplayProvider:
+    """``DisplayProvider`` for Windows (read-only CCD + monitor queries)."""
+
+    def __init__(self, *, user32: Any = None, shcore: Any = None) -> None:
+        if user32 is None:
+            if sys.platform != "win32":
+                raise OSError("Win32DisplayProvider requires Windows; use --dry-run elsewhere")
+            user32, shcore = load_display_libs()
+            from .win32_input import init_dpi_awareness
+
+            init_dpi_awareness(user32)  # physical pixels, same as the input layer
+        self.user32 = user32
+        self.shcore = shcore
+
+    def list_displays(self) -> list[DisplayInfo]:
+        monitors = self.monitors()
+        try:
+            paths = self.paths()
+        except OSError as exc:
+            log.warning("display names unavailable (CCD failed: %s); using Display 1/2/3", exc)
+            paths = []
+        return build_displays(paths, monitors)
+
+    # -- CCD -----------------------------------------------------------------------
+
+    def paths(self) -> list[PathRecord]:
+        raw = self._query_paths()
+        out = []
+        for p in raw:
+            src, tgt = p.sourceInfo, p.targetInfo
+            out.append(PathRecord(
+                adapter=luid_value(tgt.adapterId), target_id=int(tgt.id),
+                gdi_name=self._source_name(src.adapterId, int(src.id)),
+                friendly_name=self._target_name(tgt.adapterId, int(tgt.id)),
+                refresh_hz=refresh_hz(tgt.refreshRate),
+            ))
+        return out
+
+    def _query_paths(self) -> list[DISPLAYCONFIG_PATH_INFO]:
+        u = self.user32
+        for _ in range(3):  # the topology can change between the two calls
+            n_paths, n_modes = UINT32(0), UINT32(0)
+            rc = u.GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(n_paths),
+                                               ctypes.byref(n_modes))
+            if rc != ERROR_SUCCESS:
+                raise OSError(f"GetDisplayConfigBufferSizes failed ({rc})")
+            paths = (DISPLAYCONFIG_PATH_INFO * max(1, n_paths.value))()
+            modes = (DISPLAYCONFIG_MODE_INFO * max(1, n_modes.value))()
+            rc = u.QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(n_paths), paths,
+                                      ctypes.byref(n_modes), modes, None)
+            if rc == ERROR_INSUFFICIENT_BUFFER:
+                continue
+            if rc != ERROR_SUCCESS:
+                raise OSError(f"QueryDisplayConfig failed ({rc})")
+            return list(paths[: n_paths.value])
+        raise OSError("QueryDisplayConfig kept changing size")
+
+    def _device_info(self, packet: Any, kind: int, adapter: LUID, dev_id: int) -> bool:
+        h = packet.header
+        h.type, h.size, h.adapterId, h.id = kind, ctypes.sizeof(packet), adapter, dev_id
+        rc = self.user32.DisplayConfigGetDeviceInfo(ctypes.byref(h))
+        if rc != ERROR_SUCCESS:
+            log.debug("DisplayConfigGetDeviceInfo(%d) failed (%d)", kind, rc)
+        return bool(rc == ERROR_SUCCESS)
+
+    def _source_name(self, adapter: LUID, source_id: int) -> str:
+        pkt = DISPLAYCONFIG_SOURCE_DEVICE_NAME()
+        if not self._device_info(pkt, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, adapter, source_id):
+            return ""
+        return wstr(pkt.viewGdiDeviceName)
+
+    def _target_name(self, adapter: LUID, target_id: int) -> str:
+        pkt = DISPLAYCONFIG_TARGET_DEVICE_NAME()
+        if not self._device_info(pkt, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, adapter, target_id):
+            return ""
+        return wstr(pkt.monitorFriendlyDeviceName)
+
+    # -- monitors --------------------------------------------------------------------
+
+    def monitors(self) -> list[MonitorRecord]:
+        handles: list[int] = []
+
+        def collect(hmon: Any, _hdc: Any, _rect: Any, _data: Any) -> int:
+            handles.append(int(hmon or 0))
+            return 1
+
+        proto = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)
+        callback = proto(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                         ctypes.c_ssize_t)(collect)
+        if not self.user32.EnumDisplayMonitors(None, None, callback, 0):
+            raise OSError("EnumDisplayMonitors failed")
+        out = []
+        for hmon in handles:
+            info = MONITORINFOEXW()
+            info.cbSize = ctypes.sizeof(MONITORINFOEXW)
+            if not self.user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+                continue
+            r = info.rcMonitor
+            out.append(MonitorRecord(wstr(info.szDevice), (r.left, r.top, r.right, r.bottom),
+                                     bool(info.dwFlags & MONITORINFOF_PRIMARY), self._scale(hmon)))
+        return out
+
+    def _scale(self, hmon: int) -> float:
+        if self.shcore is None:
+            return 1.0
+        dpi_x, dpi_y = ctypes.c_uint(0), ctypes.c_uint(0)
+        hr = self.shcore.GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, ctypes.byref(dpi_x),
+                                          ctypes.byref(dpi_y))
+        if hr != 0 or dpi_x.value == 0:
+            return 1.0
+        return round(dpi_x.value / BASE_DPI, 2)

@@ -15,9 +15,10 @@ from .config import (
     load_config,
     resolve_config_path,
 )
-from .input_backend import InputBackend, LoggingMockInputController
 from .discovery import start_discovery_server
+from .display_backend import DisplayProvider, MockDisplayController
 from .focus import FocusProbe
+from .input_backend import InputBackend, LoggingMockInputController
 from .media import DemoMediaProvider, MediaController, MediaProvider
 from .server import PcRemoteServer
 from .tray import start_tray
@@ -57,6 +58,21 @@ def build_media_controller(cfg: ServerConfig) -> MediaController:
     return MediaController(factory)
 
 
+def build_display_provider(cfg: ServerConfig) -> DisplayProvider | None:
+    """Display list for cursor jump/lock: a fixed 3-display desk for ``--dry-run``, else Win32."""
+    if cfg.dry_run:
+        return MockDisplayController()
+    if sys.platform != "win32":
+        return None
+    from .win32_display import Win32DisplayProvider
+
+    try:
+        return Win32DisplayProvider()
+    except OSError as exc:
+        log.warning("display control unavailable: %s", exc)
+        return None
+
+
 async def run(
     cfg: ServerConfig,
     backend: InputBackend,
@@ -69,7 +85,8 @@ async def run(
     ``on_ready`` is called once both listeners are up (the desktop window uses it).
     """
     server = PcRemoteServer(cfg, backend, focus_probe_factory=build_focus_probe_factory(cfg),
-                            media=build_media_controller(cfg))
+                            media=build_media_controller(cfg),
+                            displays=build_display_provider(cfg))
     await server.start()
     discovery = None
     tray = None
