@@ -218,6 +218,38 @@ def test_defaults_for_partial_file(tmp_path):
     assert c.discovery_port == 9877 and c.auth_enabled is True
 
 
+def test_display_names_load_and_save(tmp_path, caplog):
+    p = tmp_path / "config.json"
+    data = {"pin": "1234", "display_names": {
+        "known": "  TV  ", "disconnected": "  Old monitor", "": "ignored",
+        "number": 99, "empty": " \t", "long": "a" * 33, "surrogate": "\ud800",
+    }}
+    p.write_text(json.dumps(data), encoding="utf-8")
+    cfg = cfgmod.load_config(p)
+    assert cfg.display_names == {"known": "TV", "disconnected": "Old monitor"}
+    assert "Ignoring invalid or excess display_names entries" in caplog.text
+    cfgmod.save_config(cfg, p)
+    saved = json.loads(p.read_text(encoding="utf-8"))
+    assert saved["display_names"] == cfg.display_names and "config_path" not in saved
+    assert cfgmod.config_from_dict({"display_names": ["garbage"]}).display_names == {}
+    assert cfgmod.config_from_dict({"display_names": {23: "not a string"}}).display_names == {}
+
+
+def test_display_names_cap_keeps_existing_entries(tmp_path):
+    p = tmp_path / "config.json"
+    names = {f"key-{i}": f"Display {i}" for i in range(65)}
+    p.write_text(json.dumps({"pin": "1234", "display_names": names}), encoding="utf-8")
+    cfg = cfgmod.load_config(p)
+    assert len(cfg.display_names) == 64 and "key-64" not in cfg.display_names
+    before = p.read_bytes()
+    with pytest.raises(cfgmod.ConfigError):
+        cfgmod.update_display_name(p, "new", "TV")
+    assert p.read_bytes() == before
+    assert cfgmod.update_display_name(p, "key-63", "Updated")["key-63"] == "Updated"
+    cfgmod.update_display_name(p, "key-1", None)
+    assert len(cfgmod.update_display_name(p, "new", "TV")) == 64
+
+
 def test_missing_pin_generated_and_saved(tmp_path):
     p = tmp_path / "config.json"
     p.write_text('{"ws_port": 1234}')

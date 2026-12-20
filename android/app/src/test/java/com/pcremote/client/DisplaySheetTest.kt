@@ -15,8 +15,13 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.protocol.DisplayInfo
 import com.pcremote.client.ui.DisplayUiState
@@ -49,6 +54,7 @@ class DisplaySheetTest {
 
     private val jumps = mutableListOf<String>()
     private val locks = mutableListOf<Pair<String, Boolean>>()
+    private val renames = mutableListOf<Pair<String, String?>>()
     private var closed = 0
 
     private fun show(displays: DisplayUiState, withScreen: Boolean = false) {
@@ -73,6 +79,7 @@ class DisplaySheetTest {
                         hapticsEnabled = false,
                         onJump = { jumps += it },
                         onLock = { id, lock -> locks += id to lock },
+                        onRename = { id, nickname -> renames += id to nickname },
                         onClose = { closed += 1 },
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
@@ -94,6 +101,7 @@ class DisplaySheetTest {
         composeRule.onNodeWithTag("display_map").assertIsDisplayed()
         composeRule.onNodeWithTag("display_lock_2").assertIsOn()
         composeRule.onNodeWithTag("display_lock_0").assertIsOff()
+        composeRule.onNodeWithTag("display_rename_0").assertDoesNotExist()
 
         composeRule.onNodeWithTag("display_jump_0").performClick()
         composeRule.onNodeWithTag("display_lock_0").performClick()
@@ -115,6 +123,43 @@ class DisplaySheetTest {
         show(state, withScreen = true)
         composeRule.onNodeWithTag("btn_displays").assertIsDisplayed()
         composeRule.onNodeWithTag("displays_chip_label", useUnmergedTree = true).assertTextContains("TCL TV")
+    }
+
+    @Test
+    fun nicknameAppearsAcrossTheUiAndPencilSavesOrResetsIt() {
+        show(state.copy(displays = listOf(left, main, tv.copy(nickname = "TV", canRename = true))), withScreen = true)
+
+        composeRule.onNodeWithTag("display_status").assertTextContains("Cursor locked to TV")
+        composeRule.onNodeWithTag("displays_chip_label", useUnmergedTree = true).assertTextContains("TV")
+        composeRule.onNodeWithTag("display_map_2").assertTextContains("TV")
+        rowText(2, "TV").assertIsDisplayed()
+        rowText(2, "(TCL TV) · 3840×2160 · 60 Hz · 200 % · cursor here").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("display_rename_2").performClick()
+        val field = composeRule.onNodeWithTag("display_nickname")
+        field.assertTextContains("TV")
+        field.performTextReplacement("  Living room  ")
+        composeRule.onNodeWithText("Save").performClick()
+        field.assertDoesNotExist()
+
+        composeRule.onNodeWithTag("display_rename_2").performClick()
+        composeRule.onNodeWithText("Use monitor name").performClick()
+        field.assertDoesNotExist()
+        assertEquals(listOf(tv.id to "Living room", tv.id to null), renames)
+    }
+
+    @Test
+    fun longPressOpensRenameAndImeDoneSavesAtMost32Characters() {
+        show(state.copy(displays = listOf(left, main, tv.copy(canRename = true))))
+
+        composeRule.onNodeWithTag("display_map_2").performTouchInput { longClick() }
+        val field = composeRule.onNodeWithTag("display_nickname")
+        field.performClick()
+        field.performTextReplacement("😀".repeat(33))
+        field.performImeAction()
+        field.assertDoesNotExist()
+        assertEquals(listOf(tv.id to "😀".repeat(32)), renames)
+        assertEquals(emptyList<String>(), jumps)
     }
 
     /** Renders the card on the main screen to a PNG (CI uploads it with the test reports). */

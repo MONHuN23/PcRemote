@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Union
 
 PROTOCOL_VERSION = 1
@@ -15,6 +15,7 @@ MAX_CLIENT_NAME_LEN = 128
 MAX_SEEK_OFFSET_S = 3600.0
 MAX_MEDIA_SESSION_ID_LEN = 256
 MAX_DISPLAY_ID_LEN = 128
+MAX_DISPLAY_NICKNAME_LEN = 32
 
 ERROR_CODES = frozenset(
     {"AUTH_FAILED", "UNAUTHORIZED", "INVALID_JSON", "UNKNOWN_TYPE", "INVALID_PAYLOAD"}
@@ -29,7 +30,7 @@ MEDIA_SESSION_ACTIONS = frozenset(
     {"query", "play_pause", "play", "pause", "next", "previous", "seek"}
 )
 MEDIA_RESULTS = frozenset({"ok", "failed", "no_session", "unsupported", "unavailable"})
-DISPLAY_RESULTS = frozenset({"ok", "not_found", "failed", "unavailable"})
+DISPLAY_RESULTS = frozenset({"ok", "not_found", "failed", "unavailable", "unsupported"})
 # Phone keyboard popup modes, least to most automatic (order matters: see focus_rules).
 KEYBOARD_POPUP_MODES = ("disabled", "manual", "smart")
 FOCUS_INTENT_OPEN = "open"  # the user clicked into the field (or Ctrl+L etc.): open the keyboard
@@ -153,10 +154,18 @@ class FocusDisplayMessage:
     jump: bool = True
 
 
+@dataclass(frozen=True)
+class RenameDisplayMessage:
+    """Set a display's nickname, or clear it with None."""
+
+    id: str
+    name: str | None
+
+
 ClientMessage = Union[
     AuthMessage, MoveMessage, ClickMessage, MouseButtonMessage, ScrollMessage,
     TextMessage, KeyMessage, MediaMessage, ConfigMessage, PingMessage,
-    MediaSessionMessage, GetDisplaysMessage, FocusDisplayMessage,
+    MediaSessionMessage, GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage,
 ]
 
 # ---- server -> client ----------------------------------------------------
@@ -239,16 +248,19 @@ class DisplayInfo:
     refresh_hz: float | None = None
     primary: bool = False
     cursor: bool = False  # the cursor is on this display right now
+    nickname: str | None = None
+    can_rename: bool = False
+    stable_key: str | None = field(default=None, repr=False, compare=False)  # backend only
 
 
 @dataclass(frozen=True)
 class DisplaysMessage:
-    """Reply to ``get_displays`` / ``focus_display``."""
+    """Reply to ``get_displays`` / ``focus_display`` / ``rename_display``."""
 
     available: bool
     displays: tuple[DisplayInfo, ...] = ()
     locked: str | None = None  # id of the display the cursor is locked to
-    result: str | None = None  # outcome of focus_display; None for get_displays
+    result: str | None = None  # command outcome; None for get_displays
 
 
 ServerMessage = Union[
@@ -414,12 +426,15 @@ def _p_get_displays(d: dict[str, Any]) -> GetDisplaysMessage:
     return GetDisplaysMessage()
 
 
+def _display_id(d: dict[str, Any]) -> str:
+    display_id = _str(d, "id")
+    if not 1 <= len(display_id) <= MAX_DISPLAY_ID_LEN:
+        raise _invalid(f"Field 'id' must be 1..{MAX_DISPLAY_ID_LEN} characters")
+    return display_id
+
+
 def _p_focus_display(d: dict[str, Any]) -> FocusDisplayMessage:
-    display_id: str | None = None
-    if d.get("id") is not None:
-        display_id = _str(d, "id")
-        if not 1 <= len(display_id) <= MAX_DISPLAY_ID_LEN:
-            raise _invalid(f"Field 'id' must be 1..{MAX_DISPLAY_ID_LEN} characters")
+    display_id = _display_id(d) if d.get("id") is not None else None
     lock = _bool(d, "lock", False)
     jump = _bool(d, "jump", True)
     if display_id is None:
@@ -429,12 +444,35 @@ def _p_focus_display(d: dict[str, Any]) -> FocusDisplayMessage:
     return FocusDisplayMessage(id=display_id, lock=lock, jump=jump)
 
 
+def normalize_display_nickname(name: str) -> str | None:
+    """Trim a nickname and validate its character count and Unicode encoding."""
+    name = name.strip()
+    if len(name) > MAX_DISPLAY_NICKNAME_LEN:
+        raise ValueError(f"Display nickname must be at most {MAX_DISPLAY_NICKNAME_LEN} characters")
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("Display nickname must be valid Unicode") from exc
+    return name or None
+
+
+def _p_rename_display(d: dict[str, Any]) -> RenameDisplayMessage:
+    display_id = _display_id(d)
+    if "name" in d and d["name"] is None:
+        return RenameDisplayMessage(display_id, None)
+    try:
+        name = normalize_display_nickname(_str(d, "name"))
+    except ValueError as exc:
+        raise _invalid(str(exc)) from exc
+    return RenameDisplayMessage(display_id, name)
+
+
 _PARSERS: dict[str, Callable[[dict[str, Any]], ClientMessage]] = {
     "auth": _p_auth, "move": _p_move, "click": _p_click,
     "mouse_button": _p_mouse_button, "scroll": _p_scroll, "text": _p_text,
     "key": _p_key, "media": _p_media, "config": _p_config, "ping": _p_ping,
     "media_session": _p_media_session, "get_displays": _p_get_displays,
-    "focus_display": _p_focus_display,
+    "focus_display": _p_focus_display, "rename_display": _p_rename_display,
 }
 
 
@@ -489,6 +527,7 @@ def _display_dict(d: DisplayInfo) -> dict[str, Any]:
         "scale": round(d.scale, 2),
         "refresh_hz": None if d.refresh_hz is None else round(d.refresh_hz, 2),
         "primary": d.primary, "cursor": d.cursor,
+        "nickname": d.nickname, "can_rename": d.can_rename,
     }
 
 
@@ -557,6 +596,8 @@ def serialize_client_message(msg: ClientMessage) -> str:
     if isinstance(msg, FocusDisplayMessage):
         return _dumps({"type": "focus_display", "id": msg.id, "lock": msg.lock,
                        "jump": msg.jump})
+    if isinstance(msg, RenameDisplayMessage):
+        return _dumps({"type": "rename_display", "id": msg.id, "name": msg.name})
     raise TypeError(f"Not a client message: {type(msg).__name__}")
 
 

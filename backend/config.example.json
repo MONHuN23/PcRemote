@@ -14,5 +14,6 @@
   },
   "precision_assist_enabled": false,
   "keyboard_popup_mode": "smart",
-  "media_control_enabled": true
+  "media_control_enabled": true,
+  "display_names": {}
 }

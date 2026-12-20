@@ -14,6 +14,7 @@ object ProtocolConstants {
     const val CLOSE_AUTH_FAILED = 4001
     const val CLOSE_SESSION_REPLACED = 4002
     const val MAX_TEXT_LENGTH = 1024
+    const val MAX_DISPLAY_NICKNAME_LENGTH = 32
     const val MIN_SENSITIVITY = 0.25f
     const val MAX_SENSITIVITY = 4.0f
 
@@ -278,6 +279,14 @@ data class FocusDisplayMessage(
     val jump: Boolean = true,
 ) : ClientMessage
 
+/** Set a display's nickname, or clear it with a null or empty [name]. */
+@Serializable
+@SerialName("rename_display")
+data class RenameDisplayMessage(
+    val id: String,
+    val name: String?,
+) : ClientMessage
+
 @Serializable
 sealed interface ServerMessage
 
@@ -383,12 +392,17 @@ data class DisplayInfo(
     val primary: Boolean = false,
     /** The cursor is on this display right now. */
     val cursor: Boolean = false,
-)
+    val nickname: String? = null,
+    @SerialName("can_rename")
+    val canRename: Boolean = false,
+) {
+    val label: String get() = nickname ?: name
+}
 
 /**
- * Reply to [GetDisplaysMessage] / [FocusDisplayMessage]: every display (left to right),
- * the display the cursor is [locked] to (null = free), and the [result] of a
- * focus_display (ok | not_found | failed | unavailable; null for a plain query).
+ * Reply to [GetDisplaysMessage], [FocusDisplayMessage], or [RenameDisplayMessage].
+ * Contains every display (left to right), the id the cursor is [locked] to (null = free),
+ * and the [result] of the command (null for a plain query).
  */
 @Serializable
 @SerialName("displays")

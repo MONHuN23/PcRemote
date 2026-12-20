@@ -1,7 +1,7 @@
-# Displays: List, Cursor Jump & Cursor Lock (M5.2)
+# Displays: List, Cursor Jump, Cursor Lock & Nicknames (M5.2, M5.4)
 
-> **Modules:** `display_backend.py`, `win32_display.py`, `input_backend.py` / `win32_input.py` (`warp_cursor`, `set_cursor_lock`), `server.py` (`get_displays` / `focus_display`), `__main__.py` (`build_display_provider`).
-> **Wire:** [CONTEXT.md](../../CONTEXT.md) §6.4 items 11-12, §6.5 item 6. **Phase B (switching the Windows display setup)** is M5.3 and not here: nothing in this module changes display settings.
+> **Modules:** `display_backend.py`, `win32_display.py`, `input_backend.py` / `win32_input.py`, `server.py`, `config.py`, `__main__.py`.
+> **Wire:** [CONTEXT.md](../../CONTEXT.md) §6.4 items 11–13 and §6.5 item 6.
 
 ## What it does
 
@@ -48,11 +48,9 @@ Strings are `c_uint16` arrays (not `c_wchar`, which is 4 bytes on Linux), so `EX
 
 `DisplaySheet` (bottom card, exclusive with the keyboard and media cards): a small map of the desktop layout (tap a screen = Jump), one row per display with **Jump** and a **Lock** toggle. The app sends `get_displays` once per connection (the top-bar Displays chip appears only with 2+ displays and shows the locked display's name) and again when the card opens. Settings > Displays > **Choose** opens it too. Jumping to another display releases a lock; jumping to the locked one keeps it. Older PCs answer `UNKNOWN_TYPE`: the feature hides itself without an error banner. See [frontend/keyboard-and-ui.md](../frontend/keyboard-and-ui.md).
 
-## Planned: display nicknames (M5.4, not implemented yet)
+## Display nicknames (M5.4)
 
-Requested 2026-12-20: rename monitors from the phone ("Left", "Desk", "TV"). Full spec in [IMPLEMENTATION_PLAN.md](../../IMPLEMENTATION_PLAN.md) M5.4. Key points for this module:
-
-* Names are stored on the PC in `config.json` as `display_names: {"<stable key>": "TV"}`, so every phone and the desktop window share them.
-* The key can't be the wire `id` (the adapter LUID can change after a reboot). It is the monitor's device interface path, `DISPLAYCONFIG_TARGET_DEVICE_NAME.monitorDevicePath` (already in the struct read here), with `edidManufactureId` + `edidProductCodeId` + `connectorInstance` as a fallback. The key stays on the PC; the phone keeps using `id`.
-* Wire (additive): `displays[]` gains `nickname` + `can_rename`; new `rename_display {id, name}` (`null`/`""` clears) answered by `displays` with `result`. `name` keeps the EDID name, so old phones are unaffected.
-* Moving a monitor to another port/cable gives it a new key (the nickname must be set again); displays listed without CCD can't be renamed.
+* The PC saves up to 64 nicknames in the existing `config.json` under `display_names`. The same names are available to every phone that connects.
+* Windows uses `DISPLAYCONFIG_TARGET_DEVICE_NAME.monitorDevicePath` as the key. An empty path falls back to the EDID manufacturer and product IDs plus `connectorInstance` when CCD supplies valid EDID IDs. Displays without a usable CCD key have renaming disabled. Moving a display to a different port can give it a new key.
+* The stable key stays on the PC. The phone sends `rename_display {id, name}` with the current display ID. The reply carries `nickname`, `can_rename`, and the operation result. The original EDID `name` stays in the reply for older phones.
+* In the Displays card, tap the pencil or long-press a display on the map. **Use monitor name** clears a nickname. The locked-display chip and lock status use the current display label.

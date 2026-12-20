@@ -23,6 +23,7 @@ PcRemote intentionally has **no database** (no SQLite, no ORM, no `database/` fo
   * `precision_assist_enabled: bool` (default `false`, optional `M2.8` only)
   * `keyboard_popup_mode: "disabled" | "manual" | "smart"` (default `"smart"`; `--no-focus-detect` sets `"disabled"` for one run; the legacy `focus_detection_enabled: false` is still read as `"disabled"`, and `ServerConfig.focus_detection_enabled` remains as an on/off property) — sends `focus` hints so the phone keyboard opens on PC text fields; the phone's own mode can only make it stricter (see [focus.md](focus.md))
   * `media_control_enabled: bool` (default `true`; `--no-media-control` turns it off for one run) — lets the phone control browser videos / media apps (see [media.md](media.md))
+  * `display_names: dict[str, str]` (default `{}`) — up to 64 nicknames keyed by stable monitor identity. Names are trimmed and limited to 32 characters. Invalid entries are dropped on load. See [display.md](display.md).
 * **Planned Functions (`config.py`):**
   * `load_config(path: Path | None = None) -> ServerConfig` — Reads JSON, applies defaults for missing fields, generates & saves initial config if absent.
   * `save_config(config: ServerConfig, path: Path) -> None` — Writes formatted UTF-8 JSON.
@@ -60,6 +61,7 @@ Uses Python `dataclasses` (no `pydantic`). Pure module with zero I/O or Win32 im
 | `media` | `action: "volume_up"\|"volume_down"\|"volume_mute"\|"play_pause"\|"next_track"\|"prev_track"` |
 | `config` | `sensitivity: float` (`0.25..4.0`, optional), `keyboard_popup_mode: str` (optional, `disabled`/`manual`/`smart`); at least one present, `null` = absent |
 | `ping` | `ts: int` |
+| `rename_display` | `id: str` from the last `displays` reply, `name: str \| null` (trimmed, up to 32 characters, empty or `null` clears) |
 
 ### Server -> Client Message Dataclasses
 * `HelloMessage(version=1, hostname, auth_required)`

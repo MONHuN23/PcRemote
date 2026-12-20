@@ -15,6 +15,7 @@ import com.pcremote.client.protocol.FocusIntent
 import com.pcremote.client.protocol.FocusMessage
 import com.pcremote.client.protocol.GetDisplaysMessage
 import com.pcremote.client.protocol.ProtocolJson
+import com.pcremote.client.protocol.RenameDisplayMessage
 import com.pcremote.client.protocol.ServerMessage
 import com.pcremote.client.ui.RemoteViewModel
 import com.pcremote.client.ui.display.displayDetails
@@ -62,7 +63,9 @@ class DisplayControlTest {
     private fun runPending() = mainDispatcherRule.dispatcher.scheduler.runCurrent()
 
     private fun sent(transport: LoopbackMockTransport): List<ClientMessage> =
-        transport.getSentMessages().filter { it is GetDisplaysMessage || it is FocusDisplayMessage }
+        transport.getSentMessages().filter {
+            it is GetDisplaysMessage || it is FocusDisplayMessage || it is RenameDisplayMessage
+        }
 
     @After
     fun tearDown() {
@@ -83,6 +86,14 @@ class DisplayControlTest {
             Json.parseToJsonElement("""{"type":"focus_display","id":null,"lock":false,"jump":false}"""),
             json(FocusDisplayMessage(null, lock = false, jump = false)),
         )
+        assertEquals(
+            Json.parseToJsonElement("""{"type":"rename_display","id":"a-3","name":"TV"}"""),
+            json(RenameDisplayMessage("a-3", "TV")),
+        )
+        assertEquals(
+            Json.parseToJsonElement("""{"type":"rename_display","id":"a-3","name":null}"""),
+            json(RenameDisplayMessage("a-3", null)),
+        )
     }
 
     @Test
@@ -95,6 +106,9 @@ class DisplayControlTest {
         assertEquals("ok", msg.result)
         val d = msg.displays.single()
         assertEquals("TCL TV", d.name)
+        assertEquals("TCL TV", d.label)
+        assertNull(d.nickname)
+        assertFalse(d.canRename)
         assertEquals(59.94, d.refreshHz!!, 0.001)
         assertTrue(d.cursor)
         assertEquals("3840×2160 · 60 Hz · 200 %", displayDetails(d))
@@ -136,6 +150,60 @@ class DisplayControlTest {
         vm.jumpToDisplay("a-3") // nothing to send to an old PC
         vm.setDisplayLock("a-3", true)
         assertTrue(sent(transport).isEmpty())
+    }
+
+    @Test
+    fun renameOptimisticallyUpdatesAndFollowsThePcReply() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        val renamable = listOf(left, main, tv.copy(canRename = true))
+        transport.simulateServerMessage(three.copy(displays = renamable, locked = tv.id))
+        runPending()
+        transport.clearSentMessages()
+
+        vm.renameDisplay(tv.id, "  TV  ")
+        assertEquals("TV", vm.uiState.value.displays.lockedDisplay?.label)
+        assertEquals("TCL TV", vm.uiState.value.displays.lockedDisplay?.name)
+        assertEquals(listOf(RenameDisplayMessage(tv.id, "TV")), sent(transport))
+
+        transport.simulateServerMessage(three.copy(displays = renamable, locked = tv.id, result = "failed"))
+        runPending()
+        assertEquals("TCL TV", vm.uiState.value.displays.lockedDisplay?.label)
+        assertEquals("failed", vm.uiState.value.displays.lastResult)
+
+        val named = tv.copy(canRename = true, nickname = "Living room")
+        transport.simulateServerMessage(three.copy(displays = listOf(left, main, named), locked = tv.id))
+        runPending()
+        vm.renameDisplay(tv.id, " ")
+        assertEquals("TCL TV", vm.uiState.value.displays.lockedDisplay?.label)
+        assertEquals(RenameDisplayMessage(tv.id, null), sent(transport).last())
+    }
+
+    @Test
+    fun olderPcWithoutRenameKeepsDisplayControlsAndHidesRename() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        transport.simulateServerMessage(three)
+        runPending()
+        transport.clearSentMessages()
+        vm.renameDisplay(tv.id, "TV")
+        assertTrue(sent(transport).isEmpty())
+
+        val reported = three.copy(displays = listOf(left, main, tv.copy(canRename = true)))
+        transport.simulateServerMessage(reported)
+        runPending()
+        vm.renameDisplay(tv.id, "TV")
+        transport.simulateServerMessage(ErrorMessage("UNKNOWN_TYPE", "Unknown message type: 'rename_display'"))
+        runPending()
+        val displays = vm.uiState.value.displays
+        assertTrue(displays.hasChoice)
+        assertTrue(displays.displays.none { it.canRename })
+        assertEquals("TCL TV", displays.displays.last().label)
+        assertNull(vm.uiState.value.errorMessage)
+
+        transport.simulateServerMessage(reported)
+        runPending()
+        assertTrue(vm.uiState.value.displays.displays.none { it.canRename })
     }
 
     @Test

@@ -333,6 +333,18 @@ All messages are UTF-8 JSON objects containing a top-level `"type"` string (`sna
    }
    ```
 
+13. **Rename Display (`rename_display`)** *(M5.4; optional, backward compatible)*
+   * `id`: string (`1..128` chars) from the last `displays`. The PC looks up the current display and stores its nickname under a stable monitor key.
+   * `name`: nickname, trimmed to `1..32` characters, or `null` / empty to clear it.
+   * The server replies with `displays` and a rename result. Older servers return `UNKNOWN_TYPE`, so the client hides the rename controls.
+   ```json
+   {
+     "type": "rename_display",
+     "id": "1a2b3-1102",
+     "name": "TV"
+   }
+   ```
+
 ### 6.5 Server -> Client Status & Error Messages
 
 1. **Latency Pong (`pong`)**
@@ -392,11 +404,13 @@ All messages are UTF-8 JSON objects containing a top-level `"type"` string (`sna
    }
    ```
 
-6. **Displays (`displays`)** *(M5.2; reply to `get_displays` / `focus_display`)*
+6. **Displays (`displays`)** *(reply to `get_displays`, `focus_display`, or `rename_display`)*
    * `available`: `false` when the PC can't list displays (not Windows outside `--dry-run`, or the query failed); `displays` is then empty.
    * `displays`: active displays sorted left to right, then top to bottom: `id` (adapter LUID + target id, e.g. `"1a2b3-1102"`; stable while Windows runs, may change after a reboot; the GDI name `\\.\DISPLAYn` only when the display configuration API failed), `name` (EDID friendly name, e.g. `"TCL TV"`; `"Display n"` when the monitor reports none; duplicates get `" 2"`), `x`, `y`, `width`, `height` (physical pixels on the virtual desktop), `scale` (Windows scale, `1.5` = 150 %), `refresh_hz` (`null` if unknown), `primary`, `cursor` (the cursor is on it now).
    * `locked`: id of the display the cursor is locked to, or `null`.
    * `result`: `null` for `get_displays`; for `focus_display` `"ok" | "not_found" | "failed" | "unavailable"`.
+   * M5.4 adds optional per-display `nickname` (string or `null`) and `can_rename` (boolean, defaults to `false`). Clients show `nickname ?: name`. The monitor's own `name` stays in the reply for older clients.
+   * For `rename_display`, `result` is `"ok" | "not_found" | "unsupported" | "failed"`. `unsupported` means the PC lacks a stable key for the display or cannot offer rename. `failed` includes config save failures.
    * Older servers answer `get_displays` / `focus_display` with `error` `UNKNOWN_TYPE`; clients treat that as "not supported" (no error banner).
    ```json
    {
@@ -508,7 +522,12 @@ PcRemote/
 * **Browser video control (post-v0.1.2, additive wire change):** New client -> server `media_session` (§6.4 item 10) and server -> client `media_state` (§6.5 item 5). Backend: `media.py` (`MediaController` worker thread + timeouts, target choice, `DemoMediaProvider` for `--dry-run`) + `win32_media.py` (WinRT `GlobalSystemMediaTransportControlsSessionManager` via the optional PyWinRT `[media]` extra, bundled in `PcRemote.exe`); config key `media_control_enabled` (default `true`), CLI `--no-media-control`. Android: **Media** button in the top bar opens `MediaSheet` (title, time, -15 s / play-pause / +15 s / previous / next, system volume, session chips). See `docs/backend/media.md`.
 * **Phase 3 (Android Client — Gemini):** **COMPLETED** — M3.1–M3.6 implemented under `android/`, verified via `./gradlew testDebugUnitTest` (45 passed, 0 failed), `./gradlew assembleDebug` (`app-debug.apk`), live backend integration check (`LiveBackendIntegrationTest` against `python -m pcremote --dry-run` with PIN auth over UDP `9877` and WebSocket `ws://127.0.0.1:9876/ws`), and installed on physical Android test device via `adb`.
 * **Phase 4 (Integration & TV Validation):** **READY TO START** (installed debug APK ready for real-hardware TV testing).
-* **Phase 5 (Post-v0.1.5 roadmap, decided 2026-12-19):** **IN PROGRESS** — M5.1 smart auto-keyboard and M5.2 multi-monitor cursor jump/lock **implemented** (below); M5.3 guarded display switching with 15 s auto-revert still planned. See `IMPLEMENTATION_PLAN.md` Phase 5.
+* **Phase 5 (Post-v0.1.5 roadmap, decided 2026-12-19):** **IN PROGRESS.** M5.1, M5.2 and M5.4 are implemented. Phone and TV acceptance remains pending. M5.3 depends on the target hardware checks below. See `IMPLEMENTATION_PLAN.md` Phase 5.
 * **M5.1 smart auto-keyboard (additive wire change, `PROTOCOL_VERSION` stays 1):** `focus` gains optional `intent: "open" | "hint"` (§6.5 item 4); `config` gains optional `keyboard_popup_mode` and `sensitivity` becomes optional (at least one field required, §6.4 item 8). Backend: new pure `focus_rules.py` (`is_text_input`, `popup_intent`, `effective_popup_mode`), `FocusWatcher.trigger(click=, shortcut=, point=, smart=)`, `win32_focus.py` reads `BoundingRectangle` (SAFEARRAY of doubles) + `FrameworkId` (BSTR) only for clicks in `smart` mode, `InputBackend.cursor_position()`; config key `keyboard_popup_mode` (default `"smart"`) replaces `focus_detection_enabled` (`false` -> `"disabled"`, still read; `--no-focus-detect` unchanged); the desktop window's Auto keyboard switch writes `"smart"`/`"disabled"`. Android: Settings > Auto Keyboard (Off / Manual / Smart, persisted, sent in every `config`), dot badge on the dock's Keyboard button, 1.5 s re-open cooldown. Compatibility: old phones get `intent` they ignore (they open on every `true`, as before); new phones read a missing `intent` as `"open"`, and old servers ignore `keyboard_popup_mode`. See `docs/backend/focus.md`.
 * **M5.2 multi-monitor cursor jump/lock (additive wire change, `PROTOCOL_VERSION` stays 1):** new client -> server `get_displays` / `focus_display {id, lock, jump}` (§6.4 items 11-12) and server -> client `displays` (§6.5 item 6). Backend: `display_backend.py` (`DisplayProvider` seam, geometry helpers, `MockDisplayController` 3-display mixed-DPI desk for `--dry-run`), `win32_display.py` (read-only CCD `QueryDisplayConfig` + `DisplayConfigGetDeviceInfo` names/ids joined with `GetMonitorInfoW` rects and `GetDpiForMonitor` scale), `InputBackend.warp_cursor()` / `set_cursor_lock()` (software clamp with a cached rect, not `ClipCursor`; cleared by `release_all()`). No config key or CLI flag. Android: Displays card (layout map, Jump, Lock), top-bar chip for 2+ displays, Settings > Displays. Compatibility: old phones never send the new types; new phones hide the feature when an old server answers `UNKNOWN_TYPE`. See `docs/backend/display.md`.
+* **M5.3 guarded display switching:** Implementation awaits a paired TV on/standby/wake CCD capture and a controlled TV display-path disable/re-enable on the RTX 3070. On the target PC, both AMD desk monitors were active and the TCL “Beyond TV” target `d762-1100` reported `targetAvailable=false` on all routes. The sandboxed process received `ERROR_ACCESS_DENIED` from `SDC_VALIDATE` for the current layout. The TV needs to be awake on its PC HDMI input and the check run from the interactive Windows session.
+* **M5.4 display nicknames (additive wire change, `PROTOCOL_VERSION` stays 1):** `rename_display {id, name}` (§6.4 item 13) sets or clears a nickname in the PC's `display_names` config. The stable CCD key stays on the PC. The phone receives `nickname` and `can_rename` (§6.5 item 6). Android uses the nickname in the card, map, lock status and chip, with a pencil and map long-press for editing. Older servers leave rename controls hidden. The editor lives on the phone.
+* **Phase 5 target acceptance:** The written Windows focus and display checks passed with a native Edit control and the two active desk monitors. Hands-on checks remain for Brave/ChatGPT and the other M5.1 IME cases, the M5.2 TV jump/lock/disconnect flow, and M5.4 phone rename/reset, persistence across PC reboot and app reinstall, and mixed-version devices. Follow the Phase 4 TV checklist for release.
+* **Phase 5 backend gate:** 560 passed, 6 conditionally skipped, and 1 existing HKCU Run-key test blocked by sandbox permissions. `backend/dist/PcRemote.exe` built with the GUI and WinRT media dependencies.
+* **Phase 5 Android gate:** 93 unit and Robolectric tests passed. The written opt-in dry-run integration passed separately against the Windows backend, including the mock TV's rename and reset. `assembleDebug` built `android/app/build/outputs/apk/debug/app-debug.apk`.
 * **Phase 6 (TV remote mode, decided 2026-12-19):** **PLANNED (late)** — Android-only TCL Google TV remote over Wi-Fi (Android TV Remote protocol v2: mTLS + PIN pairing + Protobuf, TV link only), M6.1 D-pad/volume, M6.2 text input. Needs a recorded `AGENTS.md` §5.1 exception before coding; the PC link is unchanged. See `IMPLEMENTATION_PLAN.md` Phase 6.

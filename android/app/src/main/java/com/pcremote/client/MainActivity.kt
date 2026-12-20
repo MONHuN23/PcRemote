@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
                             hapticsEnabled = uiState.hapticsEnabled,
                             onJump = viewModel::jumpToDisplay,
                             onLock = viewModel::setDisplayLock,
+                            onRename = viewModel::renameDisplay,
                             onClose = { viewModel.setDisplaySheetOpen(false) },
                             modifier = Modifier.align(Alignment.BottomCenter),
                         )

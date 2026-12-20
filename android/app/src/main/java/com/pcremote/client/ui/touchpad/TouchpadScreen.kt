@@ -450,13 +450,13 @@ private fun DisplaysChip(displays: DisplayUiState, isOpen: Boolean, onClick: () 
         ) {
             Icon(
                 imageVector = if (locked != null) Icons.Default.Lock else Icons.Default.DesktopWindows,
-                contentDescription = if (locked != null) "Cursor locked to ${locked.name}" else "Displays",
+                contentDescription = if (locked != null) "Cursor locked to ${locked.label}" else "Displays",
                 modifier = Modifier.size(18.dp),
                 tint = content,
             )
             Spacer(modifier = Modifier.width(4.dp))
             Text(
-                text = locked?.name ?: displays.displays.size.toString(),
+                text = locked?.label ?: displays.displays.size.toString(),
                 style = MaterialTheme.typography.labelLarge,
                 color = content,
                 maxLines = 1,

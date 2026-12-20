@@ -71,9 +71,12 @@ def sort_displays(displays: Sequence[DisplayInfo]) -> list[DisplayInfo]:
 
 # Two desk monitors (left 100 %, middle primary 125 %) and a 4K TV on the right at 200 %.
 MOCK_DISPLAYS: tuple[DisplayInfo, ...] = (
-    DisplayInfo("mock-left", "DELL U2719D", -2560, 0, 2560, 1440, 1.0, 60.0),
-    DisplayInfo("mock-main", "LG 27GL850", 0, 0, 2560, 1440, 1.25, 144.0, primary=True),
-    DisplayInfo("mock-tv", "TCL TV", 2560, 0, 3840, 2160, 2.0, 60.0),
+    DisplayInfo("mock-left", "DELL U2719D", -2560, 0, 2560, 1440, 1.0, 60.0,
+                can_rename=True, stable_key="mock:left"),
+    DisplayInfo("mock-main", "LG 27GL850", 0, 0, 2560, 1440, 1.25, 144.0, primary=True,
+                can_rename=True, stable_key="mock:main"),
+    DisplayInfo("mock-tv", "TCL TV", 2560, 0, 3840, 2160, 2.0, 60.0,
+                can_rename=True, stable_key="mock:tv"),
 )
 
 

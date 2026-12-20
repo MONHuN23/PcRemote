@@ -4,6 +4,7 @@ import com.pcremote.client.data.UdpDiscoveryClient
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.OkHttpWebSocketTransport
 import com.pcremote.client.protocol.ClickMessage
+import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.ConfigMessage
 import com.pcremote.client.protocol.DisplaysMessage
 import com.pcremote.client.protocol.FocusDisplayMessage
@@ -20,6 +21,7 @@ import com.pcremote.client.protocol.MouseButton
 import com.pcremote.client.protocol.MoveMessage
 import com.pcremote.client.protocol.PingMessage
 import com.pcremote.client.protocol.PongMessage
+import com.pcremote.client.protocol.RenameDisplayMessage
 import com.pcremote.client.protocol.ScrollMessage
 import com.pcremote.client.protocol.TextMessage
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +35,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -141,6 +144,28 @@ class LiveBackendIntegrationTest {
             assertEquals("ok", locked.result)
             assertEquals(tv.id, locked.locked)
             assertTrue(locked.displays.first { it.id == tv.id }.cursor)
+
+            suspend fun displayReply(command: ClientMessage): DisplaysMessage {
+                val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<DisplaysMessage>().first() }
+                }
+                assertTrue(transport.send(command))
+                return reply.await()
+            }
+
+            assertTrue(tv.canRename)
+            val renamed = displayReply(RenameDisplayMessage(tv.id, "Living room"))
+            assertEquals("ok", renamed.result)
+            val namedTv = renamed.displays.single { it.id == tv.id }
+            assertEquals("Living room", namedTv.nickname)
+            assertEquals(tv.name, namedTv.name)
+            assertEquals(tv.id, renamed.locked)
+
+            val reset = displayReply(RenameDisplayMessage(tv.id, null))
+            assertEquals("ok", reset.result)
+            val resetTv = reset.displays.single { it.id == tv.id }
+            assertNull(resetTv.nickname)
+            assertEquals(tv.name, resetTv.label)
 
             transport.disconnect()
             val disconnected = withTimeout(3_000L) {
