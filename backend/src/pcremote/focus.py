@@ -2,7 +2,8 @@
 
 After the phone clicks or presses a key, the watcher asks a ``FocusProbe`` (on
 Windows: UI Automation + system caret, see ``win32_focus.py``) what has keyboard
-focus a few times over the next second, and reports ``True``/``False`` through a
+focus a few times over the next second, and reports ``True``/``False`` (plus an
+``"open"``/``"hint"`` intent for ``True``, see ``focus_rules.py``) through a
 callback whenever "a text field is focused" changes. The server turns that into
 the server -> client ``focus`` message so the phone can open its keyboard.
 
@@ -16,55 +17,50 @@ import logging
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Protocol
 
-log = logging.getLogger("pcremote.focus")
+from .focus_rules import (  # re-exported: tests and older imports use pcremote.focus
+    TRIGGER_CLICK,
+    TRIGGER_KEY,
+    TRIGGER_SHORTCUT,
+    UIA_COMBOBOX,
+    UIA_DOCUMENT,
+    UIA_EDIT,
+    FocusInfo,
+    Trigger,
+    is_text_input,
+    popup_intent,
+)
+from .protocol import FOCUS_INTENT_OPEN
 
-# UI Automation control type ids (UIAutomationClient.h)
-UIA_COMBOBOX = 50003
-UIA_EDIT = 50004
-UIA_DOCUMENT = 50030
+__all__ = [
+    "DEFAULT_CHECK_DELAYS",
+    "UIA_COMBOBOX",
+    "UIA_DOCUMENT",
+    "UIA_EDIT",
+    "FocusInfo",
+    "FocusProbe",
+    "FocusWatcher",
+    "Trigger",
+    "is_text_input",
+]
+
+log = logging.getLogger("pcremote.focus")
 
 # Seconds after a trigger at which focus is sampled. Apps (and web pages) need
 # a moment to move focus after a click, so one sample is not enough.
 DEFAULT_CHECK_DELAYS: tuple[float, ...] = (0.15, 0.45, 1.2)
 
-
-@dataclass(frozen=True)
-class FocusInfo:
-    """What the probe saw. ``control_type`` is None when UI Automation gave nothing."""
-
-    control_type: int | None = None
-    is_enabled: bool = True
-    value_pattern: bool = False
-    value_read_only: bool = True
-    has_caret: bool = False
-
-
-def is_text_input(info: FocusInfo) -> bool:
-    """True when the focused element accepts typed text."""
-    if not info.is_enabled:
-        return False
-    ct = info.control_type
-    if ct == UIA_EDIT:
-        # Plain edit boxes, browser <input>/<textarea>, address bars. A read-only
-        # one (e.g. a log viewer) reports ValuePattern.IsReadOnly = true.
-        return not (info.value_pattern and info.value_read_only)
-    if ct in (UIA_DOCUMENT, UIA_COMBOBOX):
-        # Web pages are Documents too, but read-only; search boxes such as
-        # Google's are role=combobox with a writable value.
-        if info.value_pattern:
-            return not info.value_read_only
-        return info.has_caret  # e.g. Word: no ValuePattern, but a blinking caret
-    # Unknown/other element (or UI Automation unavailable): a system caret in
-    # the foreground window is the classic Win32 "text is being edited" signal.
-    return info.has_caret
+# on_result(text_input, intent): intent is "open"/"hint" for True, None for False.
+FocusCallback = Callable[[bool, str | None], None]
 
 
 class FocusProbe(Protocol):
-    def query(self) -> FocusInfo | None:
-        """Inspect the current keyboard focus; None when nothing could be read."""
+    def query(self, detailed: bool = False) -> FocusInfo | None:
+        """Inspect the current keyboard focus; None when nothing could be read.
+
+        ``detailed`` also reads the element's rectangle and UIA framework id.
+        """
 
     def close(self) -> None: ...
 
@@ -72,11 +68,13 @@ class FocusProbe(Protocol):
 class FocusWatcher:
     """Samples focus after triggers on a daemon thread and reports changes.
 
-    * ``trigger(click=...)`` (re)starts a sampling schedule; triggers arriving
-      faster than the first delay (held Backspace, fast arrows) just push it back.
-    * ``True`` is reported as soon as it is seen. After a *click* it is reported
-      even if unchanged, so clicking into the same field reopens a keyboard the
-      user closed on the phone.
+    * ``trigger(...)`` (re)starts a sampling schedule; triggers arriving faster
+      than the first delay (held Backspace, fast arrows) just push it back. A
+      plain key never downgrades a pending click/shortcut trigger.
+    * ``True`` is reported with an intent (``focus_rules.popup_intent``) as soon
+      as it is seen. After a click/shortcut it is reported even if unchanged, so
+      clicking into the same field reopens a keyboard the user closed on the
+      phone; a later ``"open"`` sample upgrades an earlier ``"hint"``.
     * ``False`` is reported only once two samples agree (or on the last sample),
       so a momentary focus hop during a click does not close the phone keyboard.
     """
@@ -84,7 +82,7 @@ class FocusWatcher:
     def __init__(
         self,
         probe_factory: Callable[[], FocusProbe],
-        on_result: Callable[[bool], None],
+        on_result: FocusCallback,
         *,
         delays: tuple[float, ...] = DEFAULT_CHECK_DELAYS,
         clock: Callable[[], float] = time.monotonic,
@@ -100,6 +98,8 @@ class FocusWatcher:
         self._assert_true = False  # a click is waiting for its "True" re-assert
         self._prev_sample: bool | None = None  # previous sample of this schedule
         self._last: bool | None = None  # last value reported
+        self._last_intent: str | None = None  # intent of the last reported True
+        self._trigger = Trigger()  # what started the current schedule
         self._gen = 0  # bumped by reset(); drops samples taken before it
         self._stopped = False
         self._thread: threading.Thread | None = None
@@ -118,14 +118,25 @@ class FocusWatcher:
             self._thread.join(timeout)
             self._thread = None
 
-    def trigger(self, *, click: bool = False) -> None:
-        """Called from the asyncio thread after phone input; never blocks for long."""
+    def trigger(self, *, click: bool = False, shortcut: bool = False,
+                point: tuple[int, int] | None = None, smart: bool = True) -> None:
+        """Called from the asyncio thread after phone input; never blocks for long.
+
+        ``point`` is the cursor position of a click (physical pixels), ``smart``
+        False (``manual`` mode) makes every text field a hint.
+        """
+        kind = TRIGGER_CLICK if click else TRIGGER_SHORTCUT if shortcut else TRIGGER_KEY
+        trig = Trigger(kind, point if click else None, smart)
         with self._cond:
+            if trig.causal:
+                self._assert_true = True
+            elif self._schedule and self._trigger.causal:
+                # keep the pending click/shortcut's meaning (but don't re-arm its assert)
+                trig = Trigger(self._trigger.kind, self._trigger.point, smart)
+            self._trigger = trig
             now = self._clock()
             self._schedule = [now + d for d in self._delays]
             self._prev_sample = None
-            if click:
-                self._assert_true = True
             self._cond.notify_all()
 
     def reset(self) -> None:
@@ -135,31 +146,34 @@ class FocusWatcher:
             self._assert_true = False
             self._prev_sample = None
             self._last = None
+            self._last_intent = None
+            self._trigger = Trigger()
             self._gen += 1
 
     # -- worker thread ---------------------------------------------------------
 
-    def _next_due(self) -> int | None:
-        """Wait until a sample is due; return the generation, or None when stopped."""
+    def _next_due(self) -> tuple[int, Trigger] | None:
+        """Wait until a sample is due; return (generation, trigger), or None when stopped."""
         with self._cond:
             while not self._stopped:
                 if self._schedule:
                     wait = self._schedule[0] - self._clock()
                     if wait <= 0:
                         self._schedule.pop(0)
-                        return self._gen
+                        return self._gen, self._trigger
                     self._cond.wait(wait)
                 else:
                     self._cond.wait()
             return None
 
-    def _decide(self, sample: bool) -> bool:
+    def _decide(self, sample: bool, intent: str | None) -> bool:
         """Update state for one sample; True if it must be reported. Lock held."""
         last_of_schedule = not self._schedule
         prev, self._prev_sample = self._prev_sample, sample
         report = False
         if sample:
-            report = self._last is not True or self._assert_true
+            report = (self._last is not True or self._assert_true
+                      or (intent == FOCUS_INTENT_OPEN and self._last_intent != FOCUS_INTENT_OPEN))
             self._assert_true = False
         elif self._last is not False and (prev is False or last_of_schedule):
             report = True
@@ -167,6 +181,7 @@ class FocusWatcher:
             self._assert_true = False
         if report:
             self._last = sample
+            self._last_intent = intent
         return report
 
     def _run(self) -> None:
@@ -178,25 +193,27 @@ class FocusWatcher:
         log.info("text-field focus detection active")
         try:
             while True:
-                gen = self._next_due()
-                if gen is None:
+                due = self._next_due()
+                if due is None:
                     return
+                gen, trig = due
                 try:
-                    info = probe.query()
+                    info = probe.query(trig.needs_detail)
                 except Exception:
                     log.debug("focus probe failed", exc_info=True)
                     info = None
                 if info is None:
                     continue
                 sample = is_text_input(info)
+                intent = popup_intent(info, trig) if sample else None
                 with self._cond:
                     if gen != self._gen or self._stopped:
                         continue
-                    report = self._decide(sample)
+                    report = self._decide(sample, intent)
                 if report:
-                    log.debug("text field focused: %s (%s)", sample, info)
+                    log.debug("text field focused: %s %s (%s, %s)", sample, intent, trig, info)
                     try:
-                        self._on_result(sample)
+                        self._on_result(sample, intent)
                     except Exception:
                         log.exception("focus callback failed")
         finally:

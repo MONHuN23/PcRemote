@@ -8,7 +8,7 @@
 ## 1. Behaviour
 
 * `PcRemote.exe` (double-click) opens a small dark window (Android app colours) and a tray icon. `python -m pcremote` stays console-only unless `--gui` is given.
-* The window shows: server status (starting / ready / phone connected + its IP / error), this PC's name, LAN IP address(es) + port with **Copy**, the PIN in large digits with **Copy** and **New**, switches for **Start with Windows**, **Auto keyboard** (`focus_detection_enabled`) and **Require PIN** (`auth_enabled`), plus **Hide to tray** and **Quit PcRemote**.
+* The window shows: server status (starting / ready / phone connected + its IP / error), this PC's name, LAN IP address(es) + port with **Copy**, the PIN in large digits with **Copy** and **New**, switches for **Start with Windows**, **Auto keyboard** (`keyboard_popup_mode`: on = `"smart"`, off = `"disabled"`; the phone picks Off / Manual / Smart within that) and **Require PIN** (`auth_enabled`), plus **Hide to tray** and **Quit PcRemote**.
 * Closing the window (X) only hides it; the server keeps running. The first hide shows a tray notification. Tray menu: **Open PcRemote** (default, also on icon click), PC name, status, PIN, **Quit**. The tray icon gets a green dot while a phone is connected. Only **Quit** stops the server.
 * Without pystray/Pillow (no tray) closing minimises to the taskbar instead. Without a usable window toolkit/display, `run_gui` falls back to console mode with the tray.
 * Startup errors in window mode (bad `config.json`, port in use...) are shown in a message box / the status line instead of a console. Window mode also logs to `pcremote.log` next to `config.json` (rotating, 512 KB).
@@ -32,7 +32,7 @@ Tray and single-instance callbacks never touch Tk: they post `"show"` / `"quit"`
 | :--- | :--- | :--- |
 | New PIN | `pin` | live (the server reads `cfg.pin` on every login; connected phone stays connected) |
 | Require PIN | `auth_enabled` | server restart in the background (discovery advertises `auth_required` at start) |
-| Auto keyboard | `focus_detection_enabled` | server restart in the background (the focus watcher is created at start) |
+| Auto keyboard | `keyboard_popup_mode` (`"smart"` / `"disabled"`) | server restart in the background (the focus watcher is created at start) |
 | Start with Windows | — (registry) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `PcRemote` = `"<PcRemote.exe>" --minimized` |
 
 `autostart.Autostart(run_key, command)` takes a `RunKey` (`get/set/delete`) so tests use a dict fake. When the frozen exe starts and the Run value points elsewhere (exe moved), `repair()` re-points it.

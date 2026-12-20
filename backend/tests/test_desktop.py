@@ -195,7 +195,7 @@ def test_focus_and_pin_switches_save_and_restart(tmp_path: Path) -> None:
     assert fake.restarted.wait(2)
     assert cfg.auth_enabled is False
     saved = json.loads(path.read_text("utf-8"))
-    assert saved["focus_detection_enabled"] is False and saved["auth_enabled"] is False
+    assert saved["keyboard_popup_mode"] == "disabled" and saved["auth_enabled"] is False
     assert saved["ws_port"] == 9876
 
 

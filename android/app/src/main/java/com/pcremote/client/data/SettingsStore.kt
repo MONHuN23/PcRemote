@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.pcremote.client.protocol.KeyboardPopupMode
 import com.pcremote.client.protocol.ProtocolConstants
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,7 +31,11 @@ data class AppSettings(
     val scrollSpeed: Float = 1.0f,
     val naturalScroll: Boolean = true,
     val hapticsEnabled: Boolean = true,
+    val keyboardPopupMode: KeyboardPopupMode = KeyboardPopupMode.SMART,
 )
+
+private fun parseKeyboardPopupMode(name: String?): KeyboardPopupMode =
+    KeyboardPopupMode.entries.firstOrNull { it.name == name } ?: KeyboardPopupMode.SMART
 
 interface SettingsStore {
     val settings: Flow<AppSettings>
@@ -40,6 +45,7 @@ interface SettingsStore {
     suspend fun saveScrollSpeed(value: Float)
     suspend fun saveNaturalScroll(enabled: Boolean)
     suspend fun saveHapticsEnabled(enabled: Boolean)
+    suspend fun saveKeyboardPopupMode(mode: KeyboardPopupMode)
 }
 
 private val Context.pcRemoteDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -58,6 +64,7 @@ class DataStoreSettingsStore(
         val SCROLL_SPEED = floatPreferencesKey("scroll_speed")
         val NATURAL_SCROLL = booleanPreferencesKey("natural_scroll")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        val KEYBOARD_POPUP_MODE = stringPreferencesKey("keyboard_popup_mode")
     }
 
     override val settings: Flow<AppSettings> = context.pcRemoteDataStore.data.map { prefs ->
@@ -69,6 +76,7 @@ class DataStoreSettingsStore(
             scrollSpeed = sanitizeUiScale(prefs[Keys.SCROLL_SPEED] ?: 1.0f),
             naturalScroll = prefs[Keys.NATURAL_SCROLL] ?: true,
             hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
+            keyboardPopupMode = parseKeyboardPopupMode(prefs[Keys.KEYBOARD_POPUP_MODE]),
         )
     }
 
@@ -118,6 +126,12 @@ class DataStoreSettingsStore(
             prefs[Keys.HAPTICS_ENABLED] = enabled
         }
     }
+
+    override suspend fun saveKeyboardPopupMode(mode: KeyboardPopupMode) {
+        context.pcRemoteDataStore.edit { prefs ->
+            prefs[Keys.KEYBOARD_POPUP_MODE] = mode.name
+        }
+    }
 }
 
 class InMemorySettingsStore(
@@ -161,5 +175,9 @@ class InMemorySettingsStore(
 
     override suspend fun saveHapticsEnabled(enabled: Boolean) {
         state.update { it.copy(hapticsEnabled = enabled) }
+    }
+
+    override suspend fun saveKeyboardPopupMode(mode: KeyboardPopupMode) {
+        state.update { it.copy(keyboardPopupMode = mode) }
     }
 }

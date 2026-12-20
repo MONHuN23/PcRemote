@@ -229,6 +229,10 @@ class Win32InputController:
             return None
         return pt
 
+    def cursor_position(self) -> tuple[int, int] | None:
+        pt = self._cursor_pos()
+        return None if pt is None else (int(pt.x), int(pt.y))
+
     # -- mouse ---------------------------------------------------------------
 
     def move_cursor_pixels(self, dx_px: int, dy_px: int) -> None:

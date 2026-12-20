@@ -8,8 +8,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -23,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.pcremote.client.protocol.KeyboardPopupMode
 import com.pcremote.client.ui.UiState
 import java.util.Locale
 
@@ -34,6 +38,7 @@ fun SettingsSheet(
     onScrollSpeedChange: (Float) -> Unit,
     onNaturalScrollChange: (Boolean) -> Unit,
     onHapticsEnabledChange: (Boolean) -> Unit,
+    onKeyboardPopupModeChange: (KeyboardPopupMode) -> Unit,
     onReconnect: () -> Unit,
     onSwitchPc: () -> Unit,
     onDismiss: () -> Unit,
@@ -52,6 +57,7 @@ fun SettingsSheet(
             onScrollSpeedChange = onScrollSpeedChange,
             onNaturalScrollChange = onNaturalScrollChange,
             onHapticsEnabledChange = onHapticsEnabledChange,
+            onKeyboardPopupModeChange = onKeyboardPopupModeChange,
             onReconnect = {
                 onReconnect()
                 onDismiss()
@@ -74,10 +80,12 @@ fun SettingsSheetContent(
     onReconnect: () -> Unit,
     onSwitchPc: () -> Unit,
     modifier: Modifier = Modifier,
+    onKeyboardPopupModeChange: (KeyboardPopupMode) -> Unit = {},
 ) {
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 8.dp)
             .navigationBarsPadding()
             .testTag("settings_sheet"),
@@ -188,6 +196,13 @@ fun SettingsSheetContent(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+        KeyboardPopupModeSelector(
+            mode = uiState.keyboardPopupMode,
+            onModeChange = onKeyboardPopupModeChange,
+        )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -211,5 +226,63 @@ fun SettingsSheetContent(
         }
 
         Spacer(modifier = Modifier.height(6.dp))
+    }
+}
+
+private data class PopupModeOption(
+    val mode: KeyboardPopupMode,
+    val label: String,
+    val description: String,
+)
+
+private val POPUP_MODE_OPTIONS = listOf(
+    PopupModeOption(
+        KeyboardPopupMode.DISABLED,
+        "Off",
+        "Never opens by itself. The PC doesn't watch for text fields.",
+    ),
+    PopupModeOption(
+        KeyboardPopupMode.MANUAL,
+        "Manual",
+        "Never opens by itself; the Keyboard button shows a dot when a PC text field is focused.",
+    ),
+    PopupModeOption(
+        KeyboardPopupMode.SMART,
+        "Smart",
+        "Opens when you tap into a text field or press Ctrl+T / Ctrl+L. Buttons that only move " +
+            "focus (e.g. a sidebar menu) just show the dot.",
+    ),
+)
+
+/** Off / Manual / Smart choice for the automatic phone keyboard (M5.1). */
+@Composable
+private fun KeyboardPopupModeSelector(
+    mode: KeyboardPopupMode,
+    onModeChange: (KeyboardPopupMode) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = "Auto Keyboard",
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (option in POPUP_MODE_OPTIONS) {
+                FilterChip(
+                    selected = option.mode == mode,
+                    onClick = { onModeChange(option.mode) },
+                    label = { Text(option.label) },
+                    modifier = Modifier.testTag("popup_mode_${option.mode.name.lowercase()}"),
+                )
+            }
+        }
+        Text(
+            text = POPUP_MODE_OPTIONS.first { it.mode == mode }.description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("popup_mode_description"),
+        )
     }
 }

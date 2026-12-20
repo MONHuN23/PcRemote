@@ -12,7 +12,9 @@ import com.pcremote.client.data.transport.RemoteTransport
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.ConfigMessage
 import com.pcremote.client.protocol.ErrorMessage
+import com.pcremote.client.protocol.FocusIntent
 import com.pcremote.client.protocol.FocusMessage
+import com.pcremote.client.protocol.KeyboardPopupMode
 import com.pcremote.client.protocol.MediaSessionAction
 import com.pcremote.client.protocol.MediaSessionInfo
 import com.pcremote.client.protocol.MediaSessionMessage
@@ -65,8 +67,16 @@ data class UiState(
     val media: MediaUiState = MediaUiState(),
     /** Bumped each time the PC reports a focused text field: re-shows the soft keyboard. */
     val keyboardFocusRequest: Int = 0,
+    /** When the keyboard pops up by itself (Settings > Auto keyboard). */
+    val keyboardPopupMode: KeyboardPopupMode = KeyboardPopupMode.SMART,
+    /** The PC says a text field has keyboard focus right now. */
+    val pcTextFieldFocused: Boolean = false,
     val errorMessage: String? = null,
-)
+) {
+    /** Dot on the dock's Keyboard button: "you could type now" without popping the keyboard up. */
+    val showKeyboardHint: Boolean
+        get() = pcTextFieldFocused && !isKeyboardSheetOpen && keyboardPopupMode != KeyboardPopupMode.DISABLED
+}
 
 class RemoteViewModel(
     private val transport: RemoteTransport,
@@ -100,6 +110,9 @@ class RemoteViewModel(
     /** True while the keyboard sheet is open only because the PC focused a text field. */
     private var keyboardAutoOpened = false
 
+    /** When the user last closed the keyboard sheet (monotonic ms): no auto re-open right after. */
+    private var keyboardClosedAtMs: Long? = null
+
     init {
         observeSettings()
         observeConnectionState()
@@ -116,6 +129,9 @@ class RemoteViewModel(
                         scrollSpeed = settings.scrollSpeed,
                         naturalScroll = settings.naturalScroll,
                         hapticsEnabled = settings.hapticsEnabled,
+                        keyboardPopupMode = settings.keyboardPopupMode,
+                        pcTextFieldFocused = state.pcTextFieldFocused &&
+                            settings.keyboardPopupMode != KeyboardPopupMode.DISABLED,
                         currentHost = settings.lastHost ?: state.currentHost,
                         currentPort = if (settings.lastHost != null) settings.lastPort else state.currentPort,
                     )
@@ -170,12 +186,13 @@ class RemoteViewModel(
                         is ConnectionState.Reconnecting,
                         -> state.copy(
                             connectionState = newState,
+                            pcTextFieldFocused = false,
                         )
                     }
                 }
 
                 if (newState is ConnectionState.Connected && !wasConnected) {
-                    transport.send(ConfigMessage(sensitivity = _uiState.value.sensitivity))
+                    transport.send(currentConfig())
                     // A (possibly different) PC: ask again whether it knows media control.
                     _uiState.update { it.copy(media = MediaUiState(pinnedSession = it.media.pinnedSession)) }
                 }
@@ -195,7 +212,7 @@ class RemoteViewModel(
                     _uiState.update { it.copy(errorMessage = msg.message) }
                 }
                 if (msg is FocusMessage) {
-                    onRemoteTextFocus(msg.textInput)
+                    onRemoteTextFocus(msg)
                 }
                 if (msg is MediaStateMessage) {
                     onMediaState(msg)
@@ -205,26 +222,44 @@ class RemoteViewModel(
     }
 
     /**
-     * The PC says a text field gained (true) or lost (false) focus. Opens the keyboard
-     * sheet automatically and closes it again only if it was opened that way, so a
-     * sheet the user opened by hand is never yanked away.
+     * The PC says a text field gained (true) or lost (false) focus.
+     *
+     * The sheet opens by itself only in [KeyboardPopupMode.SMART] and only for intent
+     * "open" (the user clicked into the field, or sent Ctrl+T / Ctrl+L), and not within
+     * [KEYBOARD_REOPEN_COOLDOWN_MS] after the user closed it. Everything else just lights
+     * the dot on the Keyboard button. "false" closes the sheet only if it opened by itself,
+     * so a sheet the user opened by hand is never yanked away.
      */
-    private fun onRemoteTextFocus(textInput: Boolean) {
+    private fun onRemoteTextFocus(msg: FocusMessage) {
         val state = _uiState.value
-        if (textInput) {
-            if (state.connectionState !is ConnectionState.Connected ||
-                state.isConnectionSheetOpen || state.isSettingsSheetOpen || state.isMediaSheetOpen
-            ) {
-                return
+        if (state.keyboardPopupMode == KeyboardPopupMode.DISABLED) return
+        if (!msg.textInput) {
+            _uiState.update { it.copy(pcTextFieldFocused = false) }
+            if (keyboardAutoOpened) {
+                keyboardAutoOpened = false
+                _uiState.update { it.copy(isKeyboardSheetOpen = false) }
             }
-            if (!state.isKeyboardSheetOpen) keyboardAutoOpened = true
-            _uiState.update {
-                it.copy(isKeyboardSheetOpen = true, keyboardFocusRequest = it.keyboardFocusRequest + 1)
-            }
-        } else if (keyboardAutoOpened) {
-            keyboardAutoOpened = false
-            _uiState.update { it.copy(isKeyboardSheetOpen = false) }
+            return
         }
+        _uiState.update { it.copy(pcTextFieldFocused = true) }
+        if (state.keyboardPopupMode != KeyboardPopupMode.SMART || msg.intent != FocusIntent.OPEN) return
+        if (state.connectionState !is ConnectionState.Connected ||
+            state.isConnectionSheetOpen || state.isSettingsSheetOpen || state.isMediaSheetOpen
+        ) {
+            return
+        }
+        if (!state.isKeyboardSheetOpen) {
+            val closedAt = keyboardClosedAtMs
+            if (closedAt != null && clockMs() - closedAt < KEYBOARD_REOPEN_COOLDOWN_MS) return
+            keyboardAutoOpened = true
+        }
+        _uiState.update {
+            it.copy(isKeyboardSheetOpen = true, keyboardFocusRequest = it.keyboardFocusRequest + 1)
+        }
+    }
+
+    private fun noteKeyboardClosedByUser(wasOpen: Boolean, nowOpen: Boolean) {
+        if (wasOpen && !nowOpen) keyboardClosedAtMs = clockMs()
     }
 
     fun onAppBackground() {
@@ -345,6 +380,8 @@ class RemoteViewModel(
 
     fun toggleKeyboardSheet() {
         keyboardAutoOpened = false
+        val wasOpen = _uiState.value.isKeyboardSheetOpen
+        noteKeyboardClosedByUser(wasOpen, !wasOpen)
         _uiState.update {
             val open = !it.isKeyboardSheetOpen
             it.copy(isKeyboardSheetOpen = open, isMediaSheetOpen = it.isMediaSheetOpen && !open)
@@ -354,6 +391,7 @@ class RemoteViewModel(
 
     fun setKeyboardSheetOpen(open: Boolean) {
         keyboardAutoOpened = false
+        noteKeyboardClosedByUser(_uiState.value.isKeyboardSheetOpen, open)
         _uiState.update {
             it.copy(isKeyboardSheetOpen = open, isMediaSheetOpen = it.isMediaSheetOpen && !open)
         }
@@ -365,7 +403,10 @@ class RemoteViewModel(
     fun toggleMediaSheet() = setMediaSheetOpen(!_uiState.value.isMediaSheetOpen)
 
     fun setMediaSheetOpen(open: Boolean) {
-        if (open) keyboardAutoOpened = false
+        if (open) {
+            keyboardAutoOpened = false
+            noteKeyboardClosedByUser(_uiState.value.isKeyboardSheetOpen, false)
+        }
         _uiState.update {
             it.copy(
                 isMediaSheetOpen = open,
@@ -467,8 +508,28 @@ class RemoteViewModel(
             settingsStore.saveSensitivity(clamped)
         }
         if (transport.connectionState.value is ConnectionState.Connected) {
-            transport.send(ConfigMessage(sensitivity = clamped))
+            transport.send(currentConfig())
         }
+    }
+
+    /** Off / Manual / Smart: saved on the phone and told to the PC (it skips work when off). */
+    fun setKeyboardPopupMode(mode: KeyboardPopupMode) {
+        _uiState.update {
+            it.copy(
+                keyboardPopupMode = mode,
+                pcTextFieldFocused = it.pcTextFieldFocused && mode != KeyboardPopupMode.DISABLED,
+            )
+        }
+        viewModelScope.launch {
+            settingsStore.saveKeyboardPopupMode(mode)
+        }
+        if (transport.connectionState.value is ConnectionState.Connected) {
+            transport.send(currentConfig())
+        }
+    }
+
+    private fun currentConfig(): ConfigMessage = _uiState.value.let {
+        ConfigMessage(sensitivity = it.sensitivity, keyboardPopupMode = it.keyboardPopupMode)
     }
 
     fun setScrollSpeed(value: Float) {
@@ -505,6 +566,9 @@ class RemoteViewModel(
     companion object {
         const val MEDIA_POLL_INTERVAL_MS = 1500L
         const val MEDIA_RESULT_SHOWN_MS = 4000L
+
+        /** No automatic re-open this soon after the user closed the keyboard sheet. */
+        const val KEYBOARD_REOPEN_COOLDOWN_MS = 1500L
 
         fun factory(
             transport: RemoteTransport,

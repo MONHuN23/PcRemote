@@ -51,12 +51,14 @@ class FakeProbe:
         self.focus = focus
         self.script: list[FocusInfo] = []  # one-shot answers, used before ``focus``
         self.queries = 0
+        self.detailed: list[bool] = []  # the ``detailed`` flag of each query
         self.closed = threading.Event()
         self.thread: threading.Thread | None = None
 
-    def query(self) -> FocusInfo | None:
+    def query(self, detailed: bool = False) -> FocusInfo | None:
         self.thread = threading.current_thread()
         self.queries += 1
+        self.detailed.append(detailed)
         if self.script:
             return self.script.pop(0)
         if isinstance(self.focus, Exception):
@@ -76,7 +78,7 @@ def watcher():
 
     def factory(probe: FakeProbe, delays: tuple[float, ...] = DELAYS):
         results: queue.Queue[bool] = queue.Queue()
-        w = FocusWatcher(lambda: probe, results.put, delays=delays)
+        w = FocusWatcher(lambda: probe, lambda value, _intent: results.put(value), delays=delays)
         w.start()
         made.append(w)
         return w, results
@@ -204,7 +206,7 @@ def test_reset_forgets_state(watcher) -> None:
 
 def test_stop_closes_probe_and_survives_factory_failure() -> None:
     probe = FakeProbe(EDIT)
-    w = FocusWatcher(lambda: probe, lambda _v: None, delays=DELAYS)
+    w = FocusWatcher(lambda: probe, lambda _v, _i: None, delays=DELAYS)
     w.start()
     w.stop()
     assert probe.closed.wait(2)
@@ -212,7 +214,7 @@ def test_stop_closes_probe_and_survives_factory_failure() -> None:
     def broken() -> FakeProbe:
         raise OSError("no COM here")
 
-    w2 = FocusWatcher(broken, lambda _v: None)
+    w2 = FocusWatcher(broken, lambda _v, _i: None)
     w2.start()
     w2.trigger(click=True)  # must not raise even though the thread exited
     w2.stop()
@@ -221,7 +223,7 @@ def test_stop_closes_probe_and_survives_factory_failure() -> None:
 def test_callback_errors_do_not_kill_watcher() -> None:
     calls: list[bool] = []
 
-    def flaky(v: bool) -> None:
+    def flaky(v: bool, _intent: str | None) -> None:
         calls.append(v)
         if len(calls) == 1:
             raise RuntimeError("boom")
@@ -241,6 +243,124 @@ def test_callback_errors_do_not_kill_watcher() -> None:
 
 def test_bad_delays_rejected() -> None:
     with pytest.raises(ValueError):
-        FocusWatcher(FakeProbe, lambda _v: None, delays=())
+        FocusWatcher(FakeProbe, lambda _v, _i: None, delays=())
     with pytest.raises(ValueError):
-        FocusWatcher(FakeProbe, lambda _v: None, delays=(-1.0,))
+        FocusWatcher(FakeProbe, lambda _v, _i: None, delays=(-1.0,))
+
+
+# ---- M5.1: popup intent ("open" / "hint") ----------------------------------------
+
+FIELD_RECT = (100, 200, 500, 240)
+WEB_FIELD = FocusInfo(UIA_EDIT, value_pattern=True, value_read_only=False,
+                      rect=FIELD_RECT, framework_id="Chrome")
+
+
+class DetailProbe(FakeProbe):
+    """Like the real probe: rect/framework only for detailed queries."""
+
+    def query(self, detailed: bool = False) -> FocusInfo | None:
+        info = super().query(detailed)
+        if info is not None and not detailed:
+            info = FocusInfo(info.control_type, info.is_enabled, info.value_pattern,
+                             info.value_read_only, info.has_caret)
+        return info
+
+
+@pytest.fixture
+def iwatcher():
+    made: list[FocusWatcher] = []
+
+    def factory(probe: FakeProbe, delays: tuple[float, ...] = DELAYS):
+        results: queue.Queue[tuple[bool, str | None]] = queue.Queue()
+        w = FocusWatcher(lambda: probe, lambda v, i: results.put((v, i)), delays=delays)
+        w.start()
+        made.append(w)
+        return w, results
+
+    yield factory
+    for w in made:
+        w.stop()
+
+
+def test_click_inside_field_opens(iwatcher) -> None:
+    probe = DetailProbe(WEB_FIELD)
+    w, results = iwatcher(probe)
+    w.trigger(click=True, point=(300, 220))
+    assert results.get(timeout=2) == (True, "open")
+    settle(w)
+    assert probe.detailed and all(probe.detailed)
+
+
+def test_script_focus_after_button_click_is_hint(iwatcher) -> None:
+    probe = DetailProbe(WEB_FIELD)
+    w, results = iwatcher(probe)
+    w.trigger(click=True, point=(20, 20))  # ChatGPT sidebar button
+    assert results.get(timeout=2) == (True, "hint")
+    settle(w)
+    assert drain(results) == []
+
+
+def test_autofocus_after_key_is_hint_and_skips_detail(iwatcher) -> None:
+    probe = DetailProbe(WEB_FIELD)
+    w, results = iwatcher(probe)
+    w.trigger()  # Enter -> new page focuses its search box
+    assert results.get(timeout=2) == (True, "hint")
+    settle(w)
+    assert probe.detailed and not any(probe.detailed)
+
+
+def test_shortcut_opens_and_reasserts(iwatcher) -> None:
+    probe = DetailProbe(WEB_FIELD)
+    w, results = iwatcher(probe)
+    w.trigger(shortcut=True)
+    assert results.get(timeout=2) == (True, "open")
+    settle(w)
+    w.trigger(shortcut=True)  # Ctrl+L again after the user closed the phone keyboard
+    assert results.get(timeout=2) == (True, "open")
+    settle(w)
+    assert not any(probe.detailed)
+
+
+def test_manual_mode_only_hints(iwatcher) -> None:
+    probe = DetailProbe(WEB_FIELD)
+    w, results = iwatcher(probe)
+    w.trigger(click=True, point=(300, 220), smart=False)
+    assert results.get(timeout=2) == (True, "hint")
+    settle(w)
+    assert not any(probe.detailed)  # manual never reads rectangles
+
+
+def test_later_open_upgrades_earlier_hint(iwatcher) -> None:
+    probe = DetailProbe(WEB_FIELD)
+    w, results = iwatcher(probe)
+    w.trigger(click=True, point=(20, 20))
+    assert results.get(timeout=2) == (True, "hint")
+    settle(w)
+    w.trigger(click=True, point=(300, 220))  # now really into the field
+    assert results.get(timeout=2) == (True, "open")
+    settle(w)
+    w.trigger()  # a key in the same field: no downgrade, no repeat
+    settle(w)
+    assert drain(results) == []
+
+
+def test_key_does_not_downgrade_pending_click(iwatcher) -> None:
+    probe = DetailProbe(BUTTON)
+    w, results = iwatcher(probe, delays=(0.05, 0.1, 0.15))
+    w.trigger(click=True, point=(300, 220))
+    w.trigger()  # e.g. a fast arrow right after the click, before the first sample
+    probe.focus = WEB_FIELD
+    assert results.get(timeout=2) == (True, "open")
+    settle(w)
+    assert drain(results) == []
+
+
+def test_false_has_no_intent(iwatcher) -> None:
+    probe = DetailProbe(WEB_FIELD)
+    w, results = iwatcher(probe)
+    w.trigger(click=True, point=(300, 220))
+    assert results.get(timeout=2) == (True, "open")
+    settle(w)
+    probe.focus = PAGE
+    w.trigger(click=True, point=(5, 5))
+    assert results.get(timeout=2) == (False, None)

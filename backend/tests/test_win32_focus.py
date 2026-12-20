@@ -42,10 +42,12 @@ class FakeComObject:
         return self.refs
 
 
-def make_element(props: dict[int, tuple[int, int]]) -> FakeComObject:
-    """props: property id -> (vt, value)."""
+def make_element(props: dict[int, tuple[int, Any]]) -> FakeComObject:
+    """props: property id -> (vt, value); value is a str for VT_BSTR, a tuple for VT_ARRAY|VT_R8."""
     proto = wf._FUNCTYPE(wf.HRESULT, ctypes.c_void_p, ctypes.c_int32, ctypes.POINTER(wf.VARIANT))
     elem: FakeComObject
+
+    keep: list[Any] = []  # BSTR / SAFEARRAY memory handed out (the fake VariantClear frees nothing)
 
     def get_prop(this: int, prop_id: int, out: Any) -> int:
         assert this == elem.ptr
@@ -55,6 +57,16 @@ def make_element(props: dict[int, tuple[int, int]]) -> FakeComObject:
         out.contents.vt = vt
         if vt == wf.VT_BOOL:
             out.contents.u.boolVal = -1 if value else 0
+        elif vt == wf.VT_BSTR:
+            buf = ctypes.create_unicode_buffer(value)
+            keep.append(buf)
+            out.contents.u.ptrs[0] = ctypes.addressof(buf)
+        elif vt == wf.VT_ARRAY | wf.VT_R8:
+            data = (ctypes.c_double * len(value))(*value)
+            arr = wf.SAFEARRAY(cDims=1, cbElements=8, pvData=ctypes.addressof(data))
+            arr.rgsabound[0].cElements = len(value)
+            keep.extend((data, arr))
+            out.contents.u.ptrs[0] = ctypes.addressof(arr)
         else:
             out.contents.u.lVal = value
         return 0
@@ -135,6 +147,8 @@ def test_struct_layouts_match_windows() -> None:
     assert ctypes.sizeof(wf.VARIANT) == (24 if ptr == 8 else 16)
     assert ctypes.sizeof(wf.GUITHREADINFO) == (72 if ptr == 8 else 48)
     assert wf.GUITHREADINFO.hwndCaret.offset == (48 if ptr == 8 else 28)
+    assert ctypes.sizeof(wf.SAFEARRAY) == (32 if ptr == 8 else 24)
+    assert wf.SAFEARRAY.pvData.offset == (16 if ptr == 8 else 12)
 
 
 def test_guid_bytes() -> None:
@@ -231,3 +245,73 @@ def test_uia_unavailable_uses_caret_only() -> None:
 def test_default_constructor_fails_off_windows() -> None:
     with pytest.raises(AttributeError):
         wf.Win32FocusProbe()
+
+
+# ---- M5.1: detailed query (BoundingRectangle + FrameworkId) -----------------------
+
+BSTR, R8_ARRAY = wf.VT_BSTR, wf.VT_ARRAY | wf.VT_R8
+EDIT_PROPS = {
+    wf.UIA_CONTROL_TYPE_PROPERTY_ID: (I4, UIA_EDIT),
+    wf.UIA_IS_ENABLED_PROPERTY_ID: (BOOL, 1),
+    wf.UIA_IS_VALUE_PATTERN_AVAILABLE_PROPERTY_ID: (BOOL, 1),
+    wf.UIA_VALUE_IS_READ_ONLY_PROPERTY_ID: (BOOL, 0),
+    wf.UIA_BOUNDING_RECTANGLE_PROPERTY_ID: (R8_ARRAY, (100.0, 200.4, 400.0, 39.6)),
+    wf.UIA_FRAMEWORK_ID_PROPERTY_ID: (BSTR, "Chrome"),
+}
+
+
+def test_detailed_query_reads_rect_and_framework() -> None:
+    elem = make_element(EDIT_PROPS)
+    probe, _uia, _ole, aut = probe_for(elem)
+    info = probe.query(detailed=True)
+    assert info == FocusInfo(UIA_EDIT, value_pattern=True, value_read_only=False,
+                             rect=(100, 200, 500, 240), framework_id="Chrome")
+    assert aut.cleared == 6 and elem.refs == 0
+
+
+def test_plain_query_skips_rect_and_framework() -> None:
+    probe, _uia, _ole, aut = probe_for(make_element(EDIT_PROPS))
+    info = probe.query()
+    assert info is not None and info.rect is None and info.framework_id is None
+    assert aut.cleared == 4  # two fewer cross-process property reads
+
+
+def test_detailed_query_tolerates_missing_or_bad_values() -> None:
+    props = dict(EDIT_PROPS)
+    props[wf.UIA_BOUNDING_RECTANGLE_PROPERTY_ID] = (R8_ARRAY, (0.0, 0.0, 0.0, 0.0))  # offscreen
+    del props[wf.UIA_FRAMEWORK_ID_PROPERTY_ID]
+    probe, *_ = probe_for(make_element(props))
+    info = probe.query(detailed=True)
+    assert info is not None and info.rect is None and info.framework_id is None
+    props[wf.UIA_FRAMEWORK_ID_PROPERTY_ID] = (BSTR, "")
+    probe, *_ = probe_for(make_element(props))
+    info = probe.query(detailed=True)
+    assert info is not None and info.framework_id is None
+
+
+@pytest.mark.parametrize("bounds,expected", [
+    ((10.0, 20.0, 30.0, 40.0), (10, 20, 40, 60)),
+    ((-2560.0, 0.0, 100.5, 20.0), (-2560, 0, -2460, 20)),  # monitor left of the primary
+    ((1.0, 2.0, 0.0, 5.0), None), ((1.0, 2.0, 3.0), None), (None, None), ("x", None),
+    ((float("nan"), 0.0, 1.0, 1.0), None),
+])
+def test_rect_from_bounds(bounds: Any, expected: Any) -> None:
+    assert wf.rect_from_bounds(bounds) == expected
+
+
+def test_variant_bstr_and_array_decoding() -> None:
+    v = wf.VARIANT()
+    buf = ctypes.create_unicode_buffer("Win32")
+    v.vt, v.u.ptrs[0] = BSTR, ctypes.addressof(buf)
+    assert wf.variant_value(v) == "Win32"
+    v.u.ptrs[0] = None
+    assert wf.variant_value(v) == ""
+    v.vt = R8_ARRAY
+    assert wf.variant_value(v) is None  # NULL SAFEARRAY
+    data = (ctypes.c_double * 2)(1.5, 2.5)
+    arr = wf.SAFEARRAY(cDims=2, cbElements=8, pvData=ctypes.addressof(data))
+    v.u.ptrs[0] = ctypes.addressof(arr)
+    assert wf.variant_value(v) is None  # not one-dimensional
+    arr.cDims = 1
+    arr.rgsabound[0].cElements = 2
+    assert wf.variant_value(v) == (1.5, 2.5)

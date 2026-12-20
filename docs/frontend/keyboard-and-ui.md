@@ -14,8 +14,13 @@ The **Live typing** chip switches between them (off = compose, the default; a sh
    * **Enter after send** chip is an on/off *switch*, not an action (shows a check mark when on, default on): Send then also dispatches `key: "enter"`. With an empty field, Send just presses Enter when the switch is on.
 2. **Live typing:** Auto-correct-disabled sentinel buffer that immediately emits single-character `text` and `key: "backspace"` as typed.
 
-### Automatic Opening (`focus` hint)
-When the backend reports `{"type":"focus","text_input":true}` (a PC text field got focus after a click/key), `RemoteViewModel` opens the sheet and bumps `UiState.keyboardFocusRequest`, which makes `KeyboardSheet` re-focus its field and show the IME again. `text_input: false` closes the sheet only if it was opened this way; a sheet opened with the keyboard button is never closed by the PC. Hints are ignored while the connection or settings sheet is open.
+### Automatic Opening (`focus` hint, Auto Keyboard modes, M5.1)
+Settings > **Auto Keyboard** has three chips, saved in `SettingsStore` (`keyboard_popup_mode`, default **Smart**) and sent to the PC in every `config` message (`ConfigMessage.keyboardPopupMode`):
+* **Off** (`DISABLED`): `focus` messages are ignored; the PC stops its UI Automation queries.
+* **Manual** (`MANUAL`): the sheet never opens by itself; while a PC text field is focused, the dock's **Keyboard** button shows a small dot (`UiState.showKeyboardHint`, tag `keyboard_hint_badge`).
+* **Smart** (`SMART`): `{"type":"focus","text_input":true,"intent":"open"}` (you clicked into the field, or sent `Ctrl+T` / `Ctrl+L`) opens the sheet and bumps `UiState.keyboardFocusRequest`, which makes `KeyboardSheet` re-focus its field and show the IME again. `intent: "hint"` (a page script moved focus, e.g. the ChatGPT sidebar button in Brave) only shows the dot. A missing `intent` (PC older than M5.1) counts as `"open"`; an unknown value as a hint.
+
+After the user closes the sheet (close button, Keyboard button, or opening the media sheet) it does not reopen by itself for `KEYBOARD_REOPEN_COOLDOWN_MS` = 1.5 s. `text_input: false` clears the dot and closes the sheet only if it was opened by a `focus` message; a sheet opened with the Keyboard button is never closed by the PC. Opening is skipped while the connection, settings or media sheet is open (the dot still shows).
 
 ### Special Keys & TV Browser Shortcut Strip
 One-tap pills above the text bar:
@@ -27,7 +32,7 @@ One-tap pills above the text bar:
 ## 2. Connection & Settings Sheets (`ui/connection/ConnectionSheet.kt`)
 
 * **Connection Sheet:** Lists UDP-discovered PCs (`< 1s` scan), manual `IP:Port` fallback field, conditional 4-digit PIN prompt (shown **only** when `auth_required == true` or close code `4001`), and clear status badges: `Connected`, `Reconnecting...`, `PIN Required`, `Disconnected`.
-* **Minimal Settings Sheet:** Pointer Sensitivity slider (`0.5x..2.5x`, sends `config`), Scroll Speed slider (`0.5x..2.5x`), Natural Scrolling toggle, Haptic Feedback toggle, Reconnect / Switch PC button.
+* **Minimal Settings Sheet** (scrollable): Pointer Sensitivity slider (`0.5x..2.5x`, sends `config`), Scroll Speed slider (`0.5x..2.5x`), Natural Scrolling toggle, Haptic Feedback toggle, Auto Keyboard chips (Off / Manual / Smart, sends `config`), Reconnect / Switch PC button.
 
 ---
 

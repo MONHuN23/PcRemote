@@ -239,6 +239,7 @@ fun TouchpadScreen(
         QuickControlsDock(
             hapticsEnabled = uiState.hapticsEnabled,
             isKeyboardOpen = uiState.isKeyboardSheetOpen,
+            keyboardHint = uiState.showKeyboardHint,
             onSendMessage = onSendMessage,
             onToggleKeyboard = onToggleKeyboard,
         )

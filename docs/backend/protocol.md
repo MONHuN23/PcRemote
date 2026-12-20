@@ -21,7 +21,7 @@ PcRemote intentionally has **no database** (no SQLite, no ORM, no `database/` fo
   * `mouse_mode: Literal["absolute_delta", "relative_raw"]` (default `"absolute_delta"`)
   * `ballistics`: `v_low` (`12.0`), `v_high` (`140.0`), `g_min` (`1.2`), `g_max` (`14.0`), `power` (`1.15`)
   * `precision_assist_enabled: bool` (default `false`, optional `M2.8` only)
-  * `focus_detection_enabled: bool` (default `true`; `--no-focus-detect` turns it off for one run) — sends `focus` hints so the phone keyboard opens on PC text fields (see [focus.md](focus.md))
+  * `keyboard_popup_mode: "disabled" | "manual" | "smart"` (default `"smart"`; `--no-focus-detect` sets `"disabled"` for one run; the legacy `focus_detection_enabled: false` is still read as `"disabled"`, and `ServerConfig.focus_detection_enabled` remains as an on/off property) — sends `focus` hints so the phone keyboard opens on PC text fields; the phone's own mode can only make it stricter (see [focus.md](focus.md))
   * `media_control_enabled: bool` (default `true`; `--no-media-control` turns it off for one run) — lets the phone control browser videos / media apps (see [media.md](media.md))
 * **Planned Functions (`config.py`):**
   * `load_config(path: Path | None = None) -> ServerConfig` — Reads JSON, applies defaults for missing fields, generates & saves initial config if absent.
@@ -58,7 +58,7 @@ Uses Python `dataclasses` (no `pydantic`). Pure module with zero I/O or Win32 im
 | `text` | `text: str` (`1..1024` chars) |
 | `key` | `key: str` (allowlisted canonical name), `modifiers: list[str] = []` (`ctrl`, `shift`, `alt`, `win`) |
 | `media` | `action: "volume_up"\|"volume_down"\|"volume_mute"\|"play_pause"\|"next_track"\|"prev_track"` |
-| `config` | `sensitivity: float` (`0.25..4.0`) |
+| `config` | `sensitivity: float` (`0.25..4.0`, optional), `keyboard_popup_mode: str` (optional, `disabled`/`manual`/`smart`); at least one present, `null` = absent |
 | `ping` | `ts: int` |
 
 ### Server -> Client Message Dataclasses
@@ -66,7 +66,7 @@ Uses Python `dataclasses` (no `pydantic`). Pure module with zero I/O or Win32 im
 * `AuthOkMessage(session_id)`
 * `PongMessage(ts)`
 * `ErrorMessage(code, message)`
-* `FocusMessage(text_input)` — serialized as `{"type":"focus","text_input":true|false}` (`CONTEXT.md` §6.5 item 4)
+* `FocusMessage(text_input, intent=None)` — serialized as `{"type":"focus","text_input":true|false}` plus `"intent":"open"|"hint"` when `text_input` is true and an intent is set (`CONTEXT.md` §6.5 item 4)
 * `MediaSessionMessage(action, session=None, offset=0.0)` (client) and `MediaStateMessage(available, sessions: tuple[MediaSession, ...], target, result)` (server) — `CONTEXT.md` §6.4 item 10 / §6.5 item 5
 
 ### Allowed `key` Identifiers

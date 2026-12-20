@@ -7,6 +7,11 @@ vtable slots, checked against ``UIAutomationClient.idl``:
 * ``IUIAutomation::GetFocusedElement``           -> slot 8
 * ``IUIAutomationElement::GetCurrentPropertyValue`` -> slot 10
 
+For the M5.1 smart keyboard a *detailed* query also reads ``BoundingRectangle``
+(a SAFEARRAY of 4 doubles: left, top, width, height in physical pixels, the
+same space as ``GetCursorPos`` in our Per-Monitor-V2 process) and
+``FrameworkId`` (a BSTR such as ``"Chrome"`` or ``"Win32"``).
+
 Chromium-based browsers (Chrome, Edge) switch on their accessibility tree when
 a UI Automation client asks, so web text fields are reported as Edit/ComboBox.
 ``GetGUIThreadInfo`` (is there a system caret in the foreground thread?) covers
@@ -19,10 +24,11 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import math
 import uuid
 from typing import Any
 
-from .focus import FocusInfo
+from .focus_rules import FocusInfo, Rect
 
 log = logging.getLogger("pcremote.win32_focus")
 
@@ -38,12 +44,15 @@ SLOT_RELEASE = 2
 SLOT_GET_FOCUSED_ELEMENT = 8  # IUIAutomation (IUnknown 0-2, then 5 methods before it)
 SLOT_GET_CURRENT_PROPERTY_VALUE = 10  # IUIAutomationElement
 
+UIA_BOUNDING_RECTANGLE_PROPERTY_ID = 30001
 UIA_CONTROL_TYPE_PROPERTY_ID = 30003
 UIA_IS_ENABLED_PROPERTY_ID = 30010
+UIA_FRAMEWORK_ID_PROPERTY_ID = 30024
 UIA_IS_VALUE_PATTERN_AVAILABLE_PROPERTY_ID = 30043
 UIA_VALUE_IS_READ_ONLY_PROPERTY_ID = 30046
 
-VT_EMPTY, VT_I4, VT_BOOL = 0, 3, 11
+VT_EMPTY, VT_I4, VT_R8, VT_BSTR, VT_BOOL = 0, 3, 5, 8, 11
+VT_ARRAY = 0x2000
 
 
 class GUID(ctypes.Structure):
@@ -68,6 +77,18 @@ class VARIANT(ctypes.Structure):
                 ("u", _VARIANT_DATA)]
 
 
+class SAFEARRAYBOUND(ctypes.Structure):
+    _fields_ = [("cElements", ctypes.c_uint32), ("lLbound", ctypes.c_int32)]
+
+
+class SAFEARRAY(ctypes.Structure):
+    """One-dimensional view of oaidl.h's SAFEARRAY (32 bytes on x64)."""
+
+    _fields_ = [("cDims", ctypes.c_uint16), ("fFeatures", ctypes.c_uint16),
+                ("cbElements", ctypes.c_uint32), ("cLocks", ctypes.c_uint32),
+                ("pvData", ctypes.c_void_p), ("rgsabound", SAFEARRAYBOUND * 1)]
+
+
 class RECT(ctypes.Structure):
     _fields_ = [("left", ctypes.c_int32), ("top", ctypes.c_int32),
                 ("right", ctypes.c_int32), ("bottom", ctypes.c_int32)]
@@ -81,13 +102,42 @@ class GUITHREADINFO(ctypes.Structure):
                 ("rcCaret", RECT)]
 
 
-def variant_value(var: VARIANT) -> int | bool | None:
-    """Decode the VT_I4 / VT_BOOL values UI Automation returns; None otherwise."""
+VariantValue = int | bool | str | tuple[float, ...] | None
+
+
+def _double_array(ptr: int | None) -> tuple[float, ...] | None:
+    if not ptr:
+        return None
+    arr = ctypes.cast(ctypes.c_void_p(ptr), ctypes.POINTER(SAFEARRAY)).contents
+    if arr.cDims != 1 or arr.cbElements != ctypes.sizeof(ctypes.c_double) or not arr.pvData:
+        return None
+    n = min(int(arr.rgsabound[0].cElements), 16)
+    data = ctypes.cast(ctypes.c_void_p(arr.pvData), ctypes.POINTER(ctypes.c_double))
+    return tuple(float(data[i]) for i in range(n))
+
+
+def variant_value(var: VARIANT) -> VariantValue:
+    """Decode the VARIANTs UI Automation returns for the properties we read; None otherwise."""
     if var.vt == VT_I4:
         return int(var.u.lVal)
     if var.vt == VT_BOOL:
         return var.u.boolVal != 0  # VARIANT_TRUE is -1
+    if var.vt == VT_BSTR:
+        ptr = var.u.ptrs[0]
+        return ctypes.wstring_at(ptr) if ptr else ""
+    if var.vt == VT_ARRAY | VT_R8:
+        return _double_array(var.u.ptrs[0])
     return None
+
+
+def rect_from_bounds(bounds: VariantValue) -> Rect | None:
+    """UIA ``[left, top, width, height]`` -> ``(left, top, right, bottom)``; None if unusable."""
+    if not isinstance(bounds, tuple) or len(bounds) < 4:
+        return None
+    left, top, width, height = bounds[:4]
+    if not all(map(math.isfinite, (left, top, width, height))) or width <= 0 or height <= 0:
+        return None
+    return (round(left), round(top), round(left + width), round(top + height))
 
 
 def com_method(obj: int, slot: int, *argtypes: Any) -> Any:
@@ -147,7 +197,7 @@ class Win32FocusProbe:
             return None
         return int(elem.value)
 
-    def _property(self, elem: int, prop_id: int) -> int | bool | None:
+    def _property(self, elem: int, prop_id: int) -> VariantValue:
         var = VARIANT()
         get = com_method(elem, SLOT_GET_CURRENT_PROPERTY_VALUE,
                          ctypes.c_int32, ctypes.POINTER(VARIANT))
@@ -158,7 +208,7 @@ class Win32FocusProbe:
         finally:
             self._oleaut32.VariantClear(ctypes.byref(var))
 
-    def query(self) -> FocusInfo | None:
+    def query(self, detailed: bool = False) -> FocusInfo | None:
         caret = self.caret_present()
         elem = self._focused_element()
         if elem is None:
@@ -169,6 +219,11 @@ class Win32FocusProbe:
             has_value = self._property(elem, UIA_IS_VALUE_PATTERN_AVAILABLE_PROPERTY_ID) is True
             read_only = (self._property(elem, UIA_VALUE_IS_READ_ONLY_PROPERTY_ID)
                          if has_value else True)
+            rect: Rect | None = None
+            framework: VariantValue = None
+            if detailed:
+                rect = rect_from_bounds(self._property(elem, UIA_BOUNDING_RECTANGLE_PROPERTY_ID))
+                framework = self._property(elem, UIA_FRAMEWORK_ID_PROPERTY_ID)
         finally:
             com_release(elem)
         return FocusInfo(
@@ -177,4 +232,6 @@ class Win32FocusProbe:
             value_pattern=has_value,
             value_read_only=read_only is not False,
             has_caret=bool(caret),
+            rect=rect,
+            framework_id=framework if isinstance(framework, str) and framework else None,
         )

@@ -10,6 +10,8 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Sequence
 
+from .protocol import KEYBOARD_POPUP_MODES
+
 log = logging.getLogger("pcremote.config")
 
 MOUSE_MODES = ("absolute_delta", "relative_raw")
@@ -38,12 +40,23 @@ class ServerConfig:
     mouse_mode: str = "absolute_delta"
     ballistics: BallisticsConfig = field(default_factory=BallisticsConfig)
     precision_assist_enabled: bool = False
-    focus_detection_enabled: bool = True
+    # Phone keyboard popup: "disabled" (no UI Automation at all), "manual" (badge
+    # only) or "smart". The phone picks its own mode too; the stricter one wins.
+    keyboard_popup_mode: str = "smart"
     media_control_enabled: bool = True
     # CLI-only (never persisted)
     dry_run: bool = False
     verbose: bool = False
     tray: bool = False
+
+    @property
+    def focus_detection_enabled(self) -> bool:
+        """v0.1.x on/off view of ``keyboard_popup_mode`` (off = "disabled", on = "smart")."""
+        return self.keyboard_popup_mode != "disabled"
+
+    @focus_detection_enabled.setter
+    def focus_detection_enabled(self, enabled: bool) -> None:
+        self.keyboard_popup_mode = "smart" if enabled else "disabled"
 
 
 _RUNTIME_ONLY = {"dry_run", "verbose", "tray"}
@@ -113,10 +126,15 @@ def config_from_dict(data: dict[str, Any]) -> ServerConfig:
         if not isinstance(data["precision_assist_enabled"], bool):
             raise ConfigError("precision_assist_enabled must be a boolean")
         cfg.precision_assist_enabled = data["precision_assist_enabled"]
-    if "focus_detection_enabled" in data:
+    if "focus_detection_enabled" in data:  # legacy key; keyboard_popup_mode wins
         if not isinstance(data["focus_detection_enabled"], bool):
             raise ConfigError("focus_detection_enabled must be a boolean")
-        cfg.focus_detection_enabled = data["focus_detection_enabled"]
+        if not data["focus_detection_enabled"]:
+            cfg.keyboard_popup_mode = "disabled"
+    if "keyboard_popup_mode" in data:
+        if data["keyboard_popup_mode"] not in KEYBOARD_POPUP_MODES:
+            raise ConfigError(f"keyboard_popup_mode must be one of {KEYBOARD_POPUP_MODES}")
+        cfg.keyboard_popup_mode = data["keyboard_popup_mode"]
     if "media_control_enabled" in data:
         if not isinstance(data["media_control_enabled"], bool):
             raise ConfigError("media_control_enabled must be a boolean")
@@ -199,7 +217,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-pin", action="store_true", help="disable PIN authentication")
     p.add_argument("--dry-run", action="store_true", help="log input instead of moving the real cursor")
     p.add_argument("--no-focus-detect", action="store_true",
-                   help="don't tell the phone when a PC text field is focused (no auto keyboard)")
+                   help="don't tell the phone when a PC text field is focused (keyboard_popup_mode "
+                        "'disabled': no auto keyboard, no UI Automation queries)")
     p.add_argument("--no-media-control", action="store_true",
                    help="don't let the phone control browser videos / media apps (play, +/-15 s)")
     p.add_argument("--tray", action="store_true", help="show a system tray icon (needs pystray + Pillow)")
@@ -225,7 +244,7 @@ def apply_cli_overrides(cfg: ServerConfig, args: argparse.Namespace) -> ServerCo
     if args.no_pin:
         cfg.auth_enabled = False
     if getattr(args, "no_focus_detect", False):
-        cfg.focus_detection_enabled = False
+        cfg.keyboard_popup_mode = "disabled"
     if getattr(args, "no_media_control", False):
         cfg.media_control_enabled = False
     cfg.dry_run = bool(args.dry_run)

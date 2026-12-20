@@ -16,7 +16,7 @@ import pytest
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="needs a Windows desktop")
 
 
-def _run_probe_while_pumping(timeout: float = 15.0) -> dict[str, object]:
+def _run_probe_while_pumping(timeout: float = 15.0, detailed: bool = False) -> dict[str, object]:
     """Query the probe on a worker thread while this (UI) thread pumps messages."""
     from pcremote.win32_focus import Win32FocusProbe
 
@@ -28,7 +28,7 @@ def _run_probe_while_pumping(timeout: float = 15.0) -> dict[str, object]:
             probe = Win32FocusProbe()
             try:
                 result["uia"] = probe._uia is not None
-                result["info"] = probe.query()
+                result["info"] = probe.query(detailed)
             finally:
                 probe.close()
         except BaseException as exc:  # surfaced by the assertion below
@@ -82,5 +82,18 @@ def test_live_probe_detects_focused_edit_control() -> None:
         assert info is not None
         assert info.control_type == UIA_EDIT, info  # type: ignore[attr-defined]
         assert is_text_input(info)  # type: ignore[arg-type]
+        assert info.rect is None  # type: ignore[attr-defined]  # plain queries skip it
+
+        # M5.1: the real BoundingRectangle (SAFEARRAY) + FrameworkId (BSTR) decoding
+        from pcremote.focus_rules import Trigger, popup_intent, rect_contains
+
+        info = _run_probe_while_pumping(detailed=True)["info"]
+        assert info is not None and info.rect is not None, info  # type: ignore[attr-defined]
+        left, top, right, bottom = info.rect  # type: ignore[attr-defined]
+        assert right - left >= 100 and bottom - top >= 30, info
+        assert info.framework_id == "Win32", info  # type: ignore[attr-defined]
+        centre = ((left + right) // 2, (top + bottom) // 2)
+        assert rect_contains(info.rect, centre, slop=0)  # type: ignore[attr-defined]
+        assert popup_intent(info, Trigger("click", centre)) == "open"  # type: ignore[arg-type]
     finally:
         user32.DestroyWindow(hwnd)

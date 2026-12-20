@@ -1,5 +1,7 @@
 package com.pcremote.client.protocol
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -102,6 +104,34 @@ enum class MediaSessionAction {
     SEEK,
 }
 
+/**
+ * When the phone keyboard pops up for a focused PC text field (Settings > Auto keyboard).
+ * Sent in [ConfigMessage]; the PC also skips its UI Automation work for [DISABLED].
+ */
+@Serializable
+enum class KeyboardPopupMode {
+    /** Never; the PC doesn't even look for text fields. */
+    @SerialName("disabled")
+    DISABLED,
+
+    /** Never opens by itself; the dock's Keyboard button shows a dot when a field is focused. */
+    @SerialName("manual")
+    MANUAL,
+
+    /** Opens only when you click into a field (or Ctrl+T / Ctrl+L); other focus changes = dot. */
+    @SerialName("smart")
+    SMART,
+}
+
+/** Values of [FocusMessage.intent]. */
+object FocusIntent {
+    /** The user clicked into the field (or sent Ctrl+T / Ctrl+L): open the keyboard. */
+    const val OPEN = "open"
+
+    /** Focus moved there by itself (page script, autofocus): show a hint only. */
+    const val HINT = "hint"
+}
+
 @Serializable
 enum class KeyModifier {
     @SerialName("ctrl")
@@ -198,10 +228,15 @@ data class MediaMessage(
     val action: MediaAction,
 ) : ClientMessage
 
+/** Session settings. [keyboardPopupMode] is left out of the JSON when null (older servers ignore it). */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 @SerialName("config")
 data class ConfigMessage(
     val sensitivity: Float,
+    @SerialName("keyboard_popup_mode")
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val keyboardPopupMode: KeyboardPopupMode? = null,
 ) : ClientMessage
 
 @Serializable
@@ -259,12 +294,17 @@ data class ErrorMessage(
 /**
  * Server hint: keyboard focus on the PC moved into ([textInput] = true) or out of a
  * text field. Optional (backend may not send it); used to open the keyboard sheet.
+ * [intent] ([FocusIntent]) says whether the user clicked into the field ("open") or
+ * focus just moved there ("hint"); servers before M5.1 don't send it, which means "open".
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 @SerialName("focus")
 data class FocusMessage(
     @SerialName("text_input")
     val textInput: Boolean,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val intent: String = FocusIntent.OPEN,
 ) : ServerMessage
 
 /** One media session on the PC (e.g. Chrome, following its most recently playing tab). */
