@@ -221,6 +221,7 @@ All Phase 3 code lives under `android/` (Kotlin + Jetpack Compose).
   * **2-finger tap** (`< 220 ms`, movement `< 4.5 mm`): sends `click(right)` + medium haptic tick.
   * **Long-press & drag** (`> 320 ms` stationary hold -> haptic confirmation -> move) **and** **double-tap & drag**: sends `mouse_button(left, down)`, streams `move` deltas, and guarantees `mouse_button(left, up)` on finger release or gesture cancel (`try/finally`).
   * **2-finger drag**: streams smooth fractional `scroll(dx, dy)` messages respecting the user's Natural Scrolling preference.
+  * *(Post-v0.1.5 note: double-tap & drag as shipped sends the first tap's `click` immediately, so Windows sees a double-click before the drag; fixed and extended with drag lock in **M7.1**.)*
   * Touching near left/right screen edges inside the touchpad exclusion zone moves the cursor smoothly instead of triggering Android's system Back navigation.
 * **Required Tests:**
   * `GestureProcessorTest.kt` verifying `px -> mm` conversion across 320 dpi and 520 dpi displays, single tap vs move slop, 2-finger tap vs 2-finger scroll disambiguation, long-press drag & cancel `up` guarantee, and historical sample coalescing.
@@ -414,3 +415,67 @@ Once Phases 2 and 3 pass all automated tests, execute the following validation s
 * **Required Tests:** IME message encode/decode tests, ViewModel test for auto-open on `RemoteImeShowRequest`.
 
 > **Not in Phase 6:** a mouse cursor on the TV (the Wi-Fi protocol has no pointer messages). If a real cursor is wanted later, the Bluetooth HID variant (`BluetoothHidDevice`, API 28+, check `bluetooth.profile.hid.device.enabled` on the phone) is the separate option.
+
+---
+
+## Phase 7: Touchpad Gestures & Video Shortcuts (Requested 2026-12-20)
+
+> **Source:** Boss's feature ideas of 2026-12-20 (video fullscreen + zoom, double-tap-and-drag / drag lock, gesture settings screen, Android vs. Windows split), with a short code investigation of `GestureProcessor.kt` (v0.1.5, `main` @ `019a056`).
+>
+> **Where the work lives (decision rule):** the phone decides *what the user meant* (gesture recognition, timing, mapping a gesture to an action, settings UI); the PC only *executes* existing wire commands (`click`, `mouse_button`, `move`, `scroll`, `key`, `media`, `media_session`). Everything below fits the v1 wire contract, so **Phase 7 needs no backend change and no wire change** except the optional M7.2 step B.
+>
+> | Area | Android (`android/**`) | Windows backend (`backend/**`) |
+> |---|---|---|
+> | Double-tap-and-drag fix, drag lock (M7.1) | all logic in `GestureProcessor.kt` + `TouchpadScreen.kt`, settings in `SettingsStore`/`SettingsSheet` | none (already releases held buttons in `release_all()` on disconnect / `4002`) |
+> | Fullscreen + zoom (M7.2) | buttons in `MediaSheet`, sent as existing `key` messages | step A: none; step B (optional): new `video` command that focuses the player window first |
+> | Gesture settings (M7.3) | new `GestureSettingsScreen`, mapping table in `SettingsStore`, dispatcher in `RemoteViewModel` | none (actions reuse existing messages) |
+>
+> **Order:** M7.1 is a bug fix in Android code only and touches nothing Phase 5 touches, so it can run **before or in parallel with M5.1**. M7.2 step A is small and independent. M7.3 builds on M7.1 (same state machine) and should come after it. Run the Phase 4 real-hardware checklist on the TV setup for each milestone.
+
+### Investigation: why double-tap-and-drag misbehaves today
+
+`GestureProcessor.kt` (v0.1.5) does recognise *tap, then touch again within 280 ms and move ≥ 1.5 mm* and sends `mouse_button(left, down)`. It still feels broken because:
+
+1. **The first tap is sent as a click immediately.** The sequence Windows receives is `click(left)` → `mouse_button(left, down)` at the same spot within the double-click time (500 ms). Windows treats that as a **double-click followed by a drag**: on a window title bar the double-click maximizes/restores the window (so the drag "jumps" or snaps instead of moving the window), on desktop icons and in Explorer it **opens the item**, in text it selects whole words. Real Windows precision touchpads avoid this by **holding back the first tap's click** until it is clear no second touch follows.
+2. **Very tight timing.** A tap counts only if it is shorter than 180 ms; the second touch must start within 280 ms of the lift and within 3.5 mm of the first tap. A relaxed couch tap (~200 ms) or a second touch slightly off-spot silently falls back to plain cursor movement.
+3. **No drag lock.** Lifting the finger always sends `mouse_button(left, up)`, so a long drag across a 4K TV must be done in one continuous swipe.
+
+### Milestone M7.1: Reliable Tap-and-Drag + Drag Lock (Android only)
+
+* **Objective:** Make double-tap-and-drag behave like a laptop touchpad and add an optional **drag lock**: the button stays pressed after lifting the finger until the next tap, so windows and sliders can be dragged across the TV in several strokes.
+* **Scope:**
+  * **Deferred tap click:** after a 1-finger tap, wait up to the double-tap window before sending `click(left)`. If no second touch arrives, send the click (via a tick job, like the existing long-press job). If a second touch arrives and moves, send only `mouse_button(left, down)` (no click first). If the second touch is a quick tap, send `click(left, count=2)` (the wire already allows `count: 2`). Cost: ~250 ms extra latency on single clicks; only paid while tap-and-drag is enabled (setting off = today's instant click, no tap-drag).
+  * **Relaxed, tunable thresholds:** tap max 180 → ~220 ms, double-tap window 280 → ~300 ms measured from lift, second-touch radius 3.5 → ~8 mm. Expose "Tap speed" and "Double-tap window" in settings (M7.3 can move them to the gesture screen).
+  * **Drag lock (setting, default off):** in a tap-drag (and optionally long-press drag) lifting the finger does **not** release; the touchpad shows a "Dragging - tap to drop" banner and the drag haptic. A 1-finger move continues the drag; a **tap** sends `mouse_button(left, up)`; a 2-finger tap also drops (never right-clicks while locked).
+  * **Safety (zero stuck input):** release on `onCancel()` (pointer-input restart, app to background, sheet opened over the touchpad), on disconnect (backend `release_all()` already covers the PC side), and after an inactivity timeout (default 5 s without touch, setting 2-30 s) with a haptic + banner fade.
+* **Expected Deliverables:** `ui/touchpad/GestureProcessor.kt` (new states `TAP_PENDING`, `DRAG_LOCKED`; pending-click and lock-timeout ticks), `ui/touchpad/TouchpadScreen.kt` (tick jobs, banner), `data/SettingsStore.kt` (`tap_drag_enabled` default `true`, `drag_lock_enabled` default `false`, `drag_lock_timeout_s`, timing keys), `ui/connection/SettingsSheet.kt` (toggles), `docs/frontend/touchpad.md`.
+* **Dependencies:** none (v0.1.5).
+* **Acceptance Criteria:**
+  * Double-tap-and-drag on a window title bar moves the window without maximizing it; on a desktop icon it moves the icon without opening it.
+  * With drag lock on, a window can be dragged from one TV edge to the other in 3 strokes and dropped by a tap; leaving the app or 5 s idle always releases the button.
+  * Single tap still clicks, double tap still double-clicks (e.g. opens a file); with tap-and-drag off, clicks are instant as in v0.1.5.
+* **Required Tests:** `GestureProcessorTest.kt`: deferred click fires after the window, no `click` before a tap-drag `down`, quick double tap -> `click(count=2)`, drag lock continue / tap-to-drop / 2-finger-tap-drop / timeout / `onCancel` release, relaxed thresholds; update the existing double-tap-drag tests that expect an immediate click.
+
+### Milestone M7.2: Video Fullscreen & Zoom from the Phone
+
+* **Objective:** Fullscreen on/off and video zoom in/out from the phone, without aiming the cursor at the player's buttons.
+* **Investigation:** Windows media sessions (`media_session`, SMTC) only offer play/pause/seek/next; there is **no fullscreen or zoom** in that API. The reliable way is the player's own keyboard shortcuts, which PcRemote can already send with `key`:
+  * Fullscreen toggle: `F` (YouTube, Netflix, Prime Video, Twitch, Vimeo, DriveCinema, VLC and mpv), exit: `Esc` (all browsers and players). `F11` is the *browser* fullscreen, not the video's, so it is not used.
+  * Zoom: there is no common "video zoom" key in web players. Default proposal: browser page zoom `Ctrl` + `plus` / `Ctrl` + `minus` / `Ctrl` + `0` (scales the page and the player; works in Brave/Chrome/Edge/Firefox); alternative for zooming *into* the picture (also fullscreen video): Windows Magnifier `Win` + `plus` / `Win` + `minus` / `Win` + `Esc`, which follows the cursor. **Which one Boss means is an open question (see decision card); the key mapping stays configurable either way.**
+  * Limit: keys go to the **foreground** window and its **active tab**; the browser media session can follow a background tab. This is fine for the couch case (the video is on screen), and the sheet shows a hint "Click the video once if nothing happens".
+* **Step A (Android only, no wire change):** a "Video" row in `MediaSheet` (and as dock long-press shortcuts): **Fullscreen**, **Exit**, **Zoom -**, **Zoom +**, **Reset zoom**, sending `key` messages. Keys are editable in settings (per-action key + modifiers, from the existing `KEYS` set), so players with other shortcuts (e.g. VLC aspect/crop `A`/`C`, a player's own `+`/`-`) can be mapped.
+* **Step B (optional, backend):** new client -> server `video {action: "fullscreen" | "exit_fullscreen" | "zoom_in" | "zoom_out" | "zoom_reset", session?}` that first brings the window of the media session's app (`media_state` id -> process -> top-level window) to the foreground, then sends the configured keys. Only if step A misses too often because the video window is not focused. Needs `CONTEXT.md` §6 + §10 (additive), `docs/backend/media.md`, a config key for key profiles, and Windows foreground-lock handling (`AllowSetForegroundWindow` / the existing injected-input path); mocked in `pytest`.
+* **Dependencies:** none for step A; step B after M5.1 merges (both touch `protocol.py`/`server.py`).
+* **Acceptance Criteria:** YouTube and DriveCinema in Brave on the TV enter and exit fullscreen from the phone; zoom +/-/reset works for the chosen zoom target; remapped keys are persisted.
+* **Required Tests:** Android ViewModel tests (button -> expected `KeyMessage`, custom mapping persisted); step B: protocol parse/serialize tests, mocked window-focus + key sequence tests, old clients unaffected.
+
+### Milestone M7.3: Gesture Settings Screen (Android only)
+
+* **Objective:** A dedicated **Gesture settings** screen where the user picks the action for each gesture and tunes timing.
+* **Recommended depth: predefined gestures, freely assignable actions.** The app keeps a fixed list of gestures it can recognise reliably; the user chooses what each one does. Free-form "draw your own gesture" recognition is **not recommended**: on a touchpad every touch is also cursor movement, so a shape recognizer adds delay to every swipe and causes accidental triggers, and it needs a recording/training UI plus a much larger test matrix. (Final say: Boss, see decision card.)
+* **Gestures (fixed list):** 1-finger tap, 1-finger double tap, 1-finger long press, 2-finger tap, 2-finger double tap, 3-finger tap, 3-finger swipe up/down/left/right, 2-finger pinch in/out, edge swipe from left/right. Cursor move, 2-finger scroll and tap-and-drag stay fixed (they are the touchpad itself); 3-finger and pinch recognition are new in `GestureProcessor` and must not delay 1-/2-finger gestures.
+* **Actions (pick list):** None, Left/Right/Middle click, Double click, Toggle drag lock, Open keyboard, Media (play/pause, next, previous, -15 s/+15 s via `media_session`, volume up/down/mute), Video fullscreen / exit / zoom +/- (M7.2), Windows shortcuts (Alt+Tab, Win+Tab task view, Win+D show desktop, Alt+F4, browser back/forward, new tab, close tab), and **Custom shortcut**: any key from `KEYS` + modifiers, recorded in a small picker. Defaults reproduce today's behaviour (tap = left click, 2-finger tap = right click, the rest None or sensible presets such as 3-finger swipe left/right = browser back/forward, 3-finger swipe down = Win+D).
+* **Expected Deliverables:** `ui/gestures/GestureSettingsScreen.kt` (list of gestures, action picker, timing sliders from M7.1, "Reset to defaults"), `data/GestureBindings.kt` (enum `Gesture`, sealed `GestureAction`, JSON in one `SettingsStore` string key with a version field; unknown entries fall back to defaults), `GestureProcessor.kt` (emits abstract `GestureEvent.Recognized(gesture)` for mappable gestures instead of hard-wired clicks), `RemoteViewModel.kt` (maps gesture -> action -> existing `ClientMessage`s; shortcuts sent atomically as one `key` message), `SettingsSheet.kt` (entry "Gestures..."), `docs/frontend/touchpad.md` + `docs/frontend/keyboard-and-ui.md`.
+* **Dependencies:** M7.1 (shared state machine); M7.2 step A for the video actions.
+* **Acceptance Criteria:** remapping 2-finger tap to middle click and 3-finger swipe down to Win+D works live without reconnecting; settings survive app restart and upgrades; defaults behave exactly like M7.1; an unrecognised 3-finger touch never moves the cursor or leaves a button held.
+* **Required Tests:** `GestureProcessorTest.kt` for 3-finger tap/swipe and pinch vs 2-finger scroll disambiguation, binding JSON round-trip + corrupt/old-version fallback, ViewModel tests (each action type -> expected messages), Compose UI test for picking an action.
