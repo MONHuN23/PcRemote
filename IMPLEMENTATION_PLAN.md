@@ -308,8 +308,8 @@ Once Phases 2 and 3 pass all automated tests, execute the following validation s
 > 1. Next big feature: **smart auto-keyboard** (M5.1).
 > 2. Keyboard popup: **three-mode setting `disabled` / `manual` / `smart`, default `smart`**.
 > 3. Multi-monitor: cursor jump/lock (M5.2) **and** guarded display switching from the phone as a second phase (M5.3).
-> 5. **Display nicknames (2026-12-20):** rename the monitors from the phone (e.g. "Left", "Desk", "TV") so the Displays card shows your names; planned as **M5.4**, docs only for now.
 > 4. **TV control (revised the same evening):** add a **TCL Google TV remote mode over Wi-Fi** (Android TV Remote protocol v2) as a late phase (Phase 6), starting with D-pad + volume. The Bluetooth mouse/keyboard variant stays optional/later.
+> 5. **Display nicknames (2026-12-20):** rename the monitors from the phone (e.g. "Left", "Desk", "TV") so the Displays card shows your names; planned as **M5.4**, docs only for now.
 >
 > **Rules (unchanged):** additive wire changes only (`PROTOCOL_VERSION` stays `1`; old clients drop unknown types), update `CONTEXT.md` §6 + §10 and the matching `docs/` file before/with the code, pure stdlib `ctypes` (no `comtypes`/`pycaw`), mocks in all `pytest` runs, the `move` hot path stays COM-free. Run the Phase 4 real-hardware checklist on the TV setup alongside (it is the release gate for each milestone).
 
