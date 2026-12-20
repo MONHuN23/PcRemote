@@ -4,12 +4,16 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import json
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
 from websockets.asyncio.client import ClientConnection, connect
 
+from pcremote import config as cfgmod
 from pcremote import win32_display as wd
 from pcremote import win32_input as w
 from pcremote.__main__ import build_display_provider
@@ -30,6 +34,7 @@ from pcremote.protocol import (
     FocusDisplayMessage,
     GetDisplaysMessage,
     ProtocolError,
+    RenameDisplayMessage,
     parse_client_message,
     parse_server_message,
     serialize_client_message,
@@ -72,22 +77,51 @@ def test_bad_focus_display_rejected(raw: str) -> None:
 
 def test_client_messages_round_trip() -> None:
     for msg in (GetDisplaysMessage(), FocusDisplayMessage("a-1", lock=True, jump=False),
-                FocusDisplayMessage(None, lock=False, jump=False)):
+                FocusDisplayMessage(None, lock=False, jump=False),
+                RenameDisplayMessage("a-1", "TV"), RenameDisplayMessage("a-1", None)):
         assert parse_client_message(serialize_client_message(msg)) == msg
 
 
+@pytest.mark.parametrize(("name", "expected"), [
+    ("  Movie Room  ", "Movie Room"), ("", None), (" \t ", None), (None, None),
+    ("  " + "📺" * 32 + "  ", "📺" * 32),
+])
+def test_rename_display_normalizes_name(name: str | None, expected: str | None) -> None:
+    raw = json.dumps({"type": "rename_display", "id": "tv", "name": name})
+    assert parse_client_message(raw) == RenameDisplayMessage("tv", expected)
+
+
+@pytest.mark.parametrize("fields", [
+    {"id": "tv"}, {"id": "tv", "name": "a" * 33}, {"id": "tv", "name": False},
+    {"id": "tv", "name": "\ud800"}, {"id": "", "name": None},
+    {"id": "x" * 129, "name": None}, {"id": None, "name": "TV"}, {"name": None},
+])
+def test_bad_rename_display_rejected(fields: dict[str, Any]) -> None:
+    with pytest.raises(ProtocolError) as info:
+        parse_client_message(json.dumps({"type": "rename_display", **fields}))
+    assert info.value.code == "INVALID_PAYLOAD"
+
+
 def test_displays_message_wire_format() -> None:
-    msg = DisplaysMessage(True, (DisplayInfo("1a2-4", "TCL TV", 2560, 0, 3840, 2160, 2.0,
-                                             59.9401, False, True),), "1a2-4", "ok")
+    msg = DisplaysMessage(True, (
+        DisplayInfo("1a2-4", "TCL TV", 2560, 0, 3840, 2160, 2.0, 59.9401,
+                    cursor=True, nickname="TV", can_rename=True, stable_key="private"),
+    ), "1a2-4", "ok")
     data = json.loads(serialize_server_message(msg))
     assert data == {
         "type": "displays", "available": True, "locked": "1a2-4", "result": "ok",
         "displays": [{"id": "1a2-4", "name": "TCL TV", "x": 2560, "y": 0, "width": 3840,
                       "height": 2160, "scale": 2.0, "refresh_hz": 59.94, "primary": False,
-                      "cursor": True}],
+                      "cursor": True, "nickname": "TV", "can_rename": True}],
     }
     back = parse_server_message(serialize_server_message(msg))
     assert isinstance(back, DisplaysMessage) and back.locked == "1a2-4"
+    assert back.displays[0].nickname == "TV" and back.displays[0].stable_key is None
+    legacy_row = data["displays"][0]
+    del legacy_row["nickname"], legacy_row["can_rename"]
+    legacy = parse_server_message(json.dumps(data))
+    assert isinstance(legacy, DisplaysMessage)
+    assert legacy.displays[0].nickname is None and legacy.displays[0].can_rename is False
     empty = json.loads(serialize_server_message(DisplaysMessage(False)))
     assert empty == {"type": "displays", "available": False, "displays": [], "locked": None,
                      "result": None}
@@ -237,9 +271,10 @@ ServerFactory = Callable[..., Awaitable[PcRemoteServer]]
 async def make_server() -> AsyncIterator[ServerFactory]:
     servers: list[PcRemoteServer] = []
 
-    async def factory(displays: Any = "mock") -> PcRemoteServer:
-        cfg = ServerConfig(host="127.0.0.1", ws_port=0, auth_enabled=False, pin="1234")
-        provider = MockDisplayController() if displays == "mock" else displays
+    async def factory(displays: Any = "mock", config_path: Path | None = None) -> PcRemoteServer:
+        cfg = cfgmod.load_config(config_path) if config_path else ServerConfig()
+        cfg.host, cfg.ws_port, cfg.auth_enabled, cfg.dry_run = "127.0.0.1", 0, False, True
+        provider = build_display_provider(cfg) if displays == "mock" else displays
         srv = PcRemoteServer(cfg, LoggingMockInputController(), hostname="TEST-PC",
                              displays=provider)
         await srv.start()
@@ -280,6 +315,110 @@ async def test_get_displays_lists_and_marks_cursor(make_server: ServerFactory) -
     assert [d["name"] for d in reply["displays"]] == ["DELL U2719D", "LG 27GL850", "TCL TV"]
     assert [d["cursor"] for d in reply["displays"]] == [False, False, True]
     assert reply["displays"][2]["scale"] == 2.0 and reply["displays"][1]["primary"] is True
+
+
+async def test_dry_run_renames_survive_new_session_and_server(
+    make_server: ServerFactory, tmp_path: Path,
+) -> None:
+    config_path = tmp_path / "config.json"
+    config_path.write_text('{"pin":"1234","future_setting":true}', encoding="utf-8")
+    srv = await make_server(config_path=config_path)
+    async with await session(srv) as ws:
+        reply = await ask(ws, type="rename_display", id=TV.id, name="  TV  ")
+        tv = reply["displays"][2]
+        assert reply["result"] == "ok" and tv["name"] == "TCL TV"
+        assert tv["nickname"] == "TV" and tv["can_rename"] is True
+        assert "stable_key" not in tv
+        assert (await ask(ws, type="get_displays"))["displays"][2]["nickname"] == "TV"
+        reply = await ask(ws, type="rename_display", id=MAIN.id, name="TV")
+        assert [d["nickname"] for d in reply["displays"]] == [None, "TV", "TV"]
+    async with await session(srv) as ws:
+        assert (await ask(ws, type="get_displays"))["displays"][2]["nickname"] == "TV"
+
+    saved = json.loads(config_path.read_text(encoding="utf-8"))
+    assert saved == {
+        "pin": "1234", "future_setting": True, "display_names": {"mock:tv": "TV", "mock:main": "TV"},
+    }
+    new_tv = replace(TV, id="tv-new-id")
+    restarted = await make_server(MockDisplayController([LEFT, MAIN, new_tv]), config_path)
+    async with await session(restarted) as ws:
+        assert (await ask(ws, type="get_displays"))["displays"][2]["nickname"] == "TV"
+        reply = await ask(ws, type="rename_display", id=new_tv.id, name=None)
+        assert reply["result"] == "ok" and reply["displays"][2]["nickname"] is None
+    assert cfgmod.load_config(config_path).display_names == {"mock:main": "TV"}
+
+
+async def test_rename_display_looks_up_fresh_list(
+    make_server: ServerFactory, tmp_path: Path,
+) -> None:
+    no_ccd = replace(TV, stable_key=None, can_rename=False)
+    provider = MockDisplayController([MAIN, no_ccd])
+    srv = await make_server(provider, tmp_path / "config.json")
+    async with await session(srv) as ws:
+        assert (await ask(ws, type="get_displays"))["displays"][1]["can_rename"] is False
+        reply = await ask(ws, type="rename_display", id=no_ccd.id, name="TV")
+        assert reply["result"] == "unsupported"
+        provider.displays = [no_ccd]
+        reply = await ask(ws, type="rename_display", id=MAIN.id, name="Desk")
+        assert reply["result"] == "not_found"
+    assert not srv.config.display_names
+
+
+async def test_rename_failure_preserves_existing_display_names(
+    make_server: ServerFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = tmp_path / "config.json"
+    srv = await make_server(config_path=config_path)
+    async with await session(srv) as ws:
+        await ask(ws, type="rename_display", id=TV.id, name="TV")
+        previous = config_path.read_bytes()
+
+        def cannot_replace(self: Path, target: Path) -> Path:
+            assert target == config_path
+            raise OSError("permission denied")
+
+        monkeypatch.setattr(Path, "replace", cannot_replace)
+        reply = await ask(ws, type="rename_display", id=TV.id, name="New name")
+        assert reply["result"] == "failed"
+        assert reply["displays"][2]["nickname"] == "TV"
+        assert config_path.read_bytes() == previous
+        assert list(tmp_path.iterdir()) == [config_path]
+
+
+async def test_rename_write_keeps_input_responsive_and_merges_desktop_changes(
+    make_server: ServerFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = tmp_path / "config.json"
+    srv = await make_server(config_path=config_path)
+    write_started = asyncio.Event()
+    release_write = threading.Event()
+    loop = asyncio.get_running_loop()
+    write_config = cfgmod._write_config
+
+    def wait_on_nickname_write(path: Path, data: dict[str, Any]) -> None:
+        if data.get("display_names") and data["keyboard_popup_mode"] == "smart":
+            loop.call_soon_threadsafe(write_started.set)
+            assert release_write.wait(5)
+        write_config(path, data)
+
+    monkeypatch.setattr(cfgmod, "_write_config", wait_on_nickname_write)
+    async with await session(srv) as ws:
+        await ws.send(json.dumps({"type": "rename_display", "id": TV.id, "name": "TV"}))
+        desktop_write: asyncio.Task[None] | None = None
+        try:
+            await asyncio.wait_for(write_started.wait(), 5)
+            desktop_write = asyncio.create_task(asyncio.to_thread(
+                cfgmod.update_config_file, config_path, {"keyboard_popup_mode": "manual"}))
+            await ws.send(json.dumps({"type": "ping", "ts": 7}))
+            assert json.loads(await asyncio.wait_for(ws.recv(), 5)) == {"type": "pong", "ts": 7}
+        finally:
+            release_write.set()
+            if desktop_write is not None:
+                await desktop_write
+        reply = json.loads(await asyncio.wait_for(ws.recv(), 5))
+        assert reply["result"] == "ok"
+    saved = cfgmod.load_config(config_path)
+    assert saved.keyboard_popup_mode == "manual" and saved.display_names == {"mock:tv": "TV"}
 
 
 async def test_jump_lock_flick_and_disconnect_unlocks(make_server: ServerFactory) -> None:
@@ -396,6 +535,20 @@ def test_string_luid_and_refresh_helpers() -> None:
     assert wd.refresh_hz(wd.DISPLAYCONFIG_RATIONAL(0, 0)) is None
 
 
+def test_stable_key_prefers_device_path_then_valid_edid() -> None:
+    pkt = wd.DISPLAYCONFIG_TARGET_DEVICE_NAME()
+    pkt.edidManufactureId = 0x4C2D
+    pkt.edidProductCodeId = 0x1234
+    assert wd.monitor_key(pkt) is None  # only valid when CCD sets the flag
+    pkt.flags = wd.DISPLAYCONFIG_EDID_IDS_VALID
+    assert wd.monitor_key(pkt) == "edid:4c2d:1234:0"
+    pkt.connectorInstance = 2
+    assert wd.monitor_key(pkt) == "edid:4c2d:1234:2"
+    path = r"\\?\DISPLAY#SAM1234#UID4352"
+    pkt.monitorDevicePath[:len(path)] = list(map(ord, path))
+    assert wd.monitor_key(pkt) == path
+
+
 def test_build_displays_joins_by_gdi_name() -> None:
     monitors = [
         wd.MonitorRecord(r"\\.\DISPLAY3", (2560, 0, 6400, 2160), False, 2.0),
@@ -404,8 +557,8 @@ def test_build_displays_joins_by_gdi_name() -> None:
         wd.MonitorRecord(r"\\.\DISPLAY7", (0, 1440, 1920, 2520), False, 1.0),  # no CCD path
     ]
     paths = [
-        wd.PathRecord(0x1A2, 0x1100, r"\\.\DISPLAY1", "DELL U2720Q", 60.0),
-        wd.PathRecord(0x1A2, 0x1101, r"\\.\display2", "DELL U2720Q", 59.95),
+        wd.PathRecord(0x1A2, 0x1100, r"\\.\DISPLAY1", "DELL U2720Q", 60.0, "port-1"),
+        wd.PathRecord(0x1A2, 0x1101, r"\\.\display2", "DELL U2720Q", 59.95, "port-2"),
         wd.PathRecord(0x1A2, 0x1102, r"\\.\DISPLAY3", "TCL TV", 60.0),
         wd.PathRecord(0x1A2, 0x1103, r"\\.\DISPLAY9", "Ghost", None),  # no desktop: skipped
     ]
@@ -417,6 +570,20 @@ def test_build_displays_joins_by_gdi_name() -> None:
     tv = out[-1]
     assert (tv.x, tv.y, tv.width, tv.height, tv.scale, tv.primary) == (2560, 0, 3840, 2160, 2.0, False)
     assert out[1].primary is True
+    assert [d.stable_key for d in out] == ["port-2", "port-1", None, None]
+    assert [d.can_rename for d in out] == [True, True, False, False]
+
+
+def test_ambiguous_edid_keys_cannot_be_renamed() -> None:
+    paths = [
+        wd.PathRecord(1, 1, "DISPLAY1", "DELL U2720Q", stable_key="edid:1234:abcd:0"),
+        wd.PathRecord(2, 1, "DISPLAY2", "DELL U2720Q", stable_key="edid:1234:abcd:0"),
+    ]
+    monitors = [
+        wd.MonitorRecord("DISPLAY1", (0, 0, 1920, 1080)),
+        wd.MonitorRecord("DISPLAY2", (1920, 0, 3840, 1080)),
+    ]
+    assert all(not d.can_rename and d.stable_key is None for d in wd.build_displays(paths, monitors))
 
 
 def test_empty_friendly_name_falls_back_to_number() -> None:
@@ -435,3 +602,4 @@ def test_provider_falls_back_to_monitors_when_ccd_fails() -> None:
 
     out = Provider(user32=object()).list_displays()
     assert [(d.id, d.name, d.primary) for d in out] == [(r"\\.\DISPLAY1", "Display 1", True)]
+    assert out[0].can_rename is False and out[0].stable_key is None

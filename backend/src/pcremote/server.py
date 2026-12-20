@@ -19,7 +19,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 
 from .ballistics import PointerBallistics
-from .config import ServerConfig
+from .config import ConfigError, ServerConfig, update_display_name
 from .display_backend import (
     DisplayProvider,
     display_at,
@@ -53,6 +53,7 @@ from .protocol import (
     PingMessage,
     PongMessage,
     ProtocolError,
+    RenameDisplayMessage,
     ScrollMessage,
     ServerMessage,
     TextMessage,
@@ -172,6 +173,10 @@ class PcRemoteServer:
             self._server.close()
             await self._server.wait_closed()
             self._server = None
+        # A nickname write already sent to a worker must finish before the GUI
+        # can restart with the same in-memory config.
+        async with self._display_busy:
+            pass
         for task in list(self._bg):
             task.cancel()
         self.media.close()
@@ -280,7 +285,7 @@ class PcRemoteServer:
                     # Cross-process calls (up to seconds for a hung app): never block input.
                     self._spawn(self._media_request(conn, msg))
                     continue
-                if isinstance(msg, (GetDisplaysMessage, FocusDisplayMessage)):
+                if isinstance(msg, (GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage)):
                     self._spawn(self._display_request(conn, msg))
                     continue
                 reply = self._dispatch(msg)
@@ -392,26 +397,33 @@ class PcRemoteServer:
         if state is not None and self.active is conn:
             await self._send_quietly(conn, state)
 
-    # -- displays: list, jump, lock (multi-monitor) --------------------------------
+    # -- displays: list, jump, lock, rename ----------------------------------------
 
-    async def _display_request(self, conn: ServerConnection,
-                               msg: GetDisplaysMessage | FocusDisplayMessage) -> None:
+    async def _display_request(
+        self, conn: ServerConnection, msg: GetDisplaysMessage | FocusDisplayMessage | RenameDisplayMessage,
+    ) -> None:
         async with self._display_busy:
             reply = await self._display_reply(conn, msg)
         if reply is not None and self.active is conn:
             await self._send_quietly(conn, reply)
 
-    async def _display_reply(self, conn: ServerConnection,
-                             msg: GetDisplaysMessage | FocusDisplayMessage) -> DisplaysMessage | None:
-        command = isinstance(msg, FocusDisplayMessage)
+    async def _display_reply(
+        self, conn: ServerConnection, msg: GetDisplaysMessage | FocusDisplayMessage | RenameDisplayMessage,
+    ) -> DisplaysMessage | None:
+        if self.active is not conn:
+            return None
         if self.displays is None:
-            return DisplaysMessage(False, result="unavailable" if command else None)
+            if isinstance(msg, RenameDisplayMessage):
+                return DisplaysMessage(False, result="unsupported")
+            result = None if isinstance(msg, GetDisplaysMessage) else "unavailable"
+            return DisplaysMessage(False, result=result)
         try:
             async with asyncio.timeout(DISPLAY_QUERY_TIMEOUT_S):
                 displays = await asyncio.to_thread(self.displays.list_displays)
         except Exception as exc:  # incl. timeout: a stuck driver must not hang the session
             log.warning("listing displays failed: %r", exc)
-            return DisplaysMessage(False, result="failed" if command else None)
+            result = None if isinstance(msg, GetDisplaysMessage) else "failed"
+            return DisplaysMessage(False, result=result)
         if self.active is not conn:
             return None  # replaced while we listed: never lock the new session's cursor
         result: str | None = None
@@ -421,6 +433,10 @@ class PcRemoteServer:
             except Exception:
                 log.exception("focus_display failed")
                 result = "failed"
+        elif isinstance(msg, RenameDisplayMessage):
+            result = await self._rename_display(msg, displays)
+            if self.active is not conn:
+                return None
         if self.locked_display is not None and find_display(displays, self.locked_display) is None:
             self._set_lock(None, None)  # the locked display went away: never trap the cursor
         try:
@@ -428,8 +444,30 @@ class PcRemoteServer:
         except Exception:
             cursor = None
         here = display_at(displays, cursor)
-        shown = tuple(replace(d, cursor=d is here) for d in displays)
+        shown = tuple(
+            replace(
+                d, cursor=d is here,
+                nickname=self.config.display_names.get(d.stable_key) if d.stable_key else None,
+                can_rename=d.stable_key is not None and self.config.config_path is not None,
+            )
+            for d in displays
+        )
         return DisplaysMessage(True, shown, self.locked_display, result)
+
+    async def _rename_display(self, msg: RenameDisplayMessage, displays: list[DisplayInfo]) -> str:
+        target = find_display(displays, msg.id)
+        if target is None:
+            return "not_found"
+        path, key = self.config.config_path, target.stable_key
+        if path is None or key is None:
+            return "unsupported"
+        try:
+            names = await asyncio.to_thread(update_display_name, path, key, msg.name)
+        except (OSError, ConfigError) as exc:
+            log.warning("Could not save display nickname: %s", exc)
+            return "failed"
+        self.config.display_names = names
+        return "ok"
 
     def _focus_display(self, msg: FocusDisplayMessage, displays: list[DisplayInfo]) -> str:
         """Apply a jump/lock request on the event-loop thread; returns the wire result."""

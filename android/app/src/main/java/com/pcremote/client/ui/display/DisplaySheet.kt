@@ -1,9 +1,11 @@
 package com.pcremote.client.ui.display
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,38 +13,53 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.pcremote.client.protocol.DisplayInfo
+import com.pcremote.client.protocol.ProtocolConstants.MAX_DISPLAY_NICKNAME_LENGTH
 import com.pcremote.client.ui.DisplayUiState
 import java.util.Locale
 import kotlin.math.max
@@ -61,7 +78,8 @@ fun displayDetails(d: DisplayInfo): String {
 /** One line under the list explaining why nothing happened (null = nothing to say). */
 fun displayResultHint(result: String?): String? = when (result) {
     "not_found" -> "That display is gone (switched off?). The list is up to date now."
-    "failed" -> "The PC couldn't move the cursor. Try again."
+    "failed" -> "The PC couldn't complete the display action. Try again."
+    "unsupported" -> "The PC can't rename this display."
     "unavailable" -> "This PC can't list its displays."
     else -> null
 }
@@ -94,11 +112,19 @@ fun DisplaySheet(
     hapticsEnabled: Boolean,
     onJump: (String) -> Unit,
     onLock: (String, Boolean) -> Unit,
+    onRename: (String, String?) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
     val currentHaptics by rememberUpdatedState(hapticsEnabled)
+    var editingDisplayId by rememberSaveable { mutableStateOf<String?>(null) }
+    val editingDisplay = state.displays.firstOrNull { it.id == editingDisplayId && it.canRename }
+        ?.takeIf { state.supported && state.available }
+    LaunchedEffect(editingDisplay?.id) {
+        if (editingDisplay == null) editingDisplayId = null
+    }
+
     fun tick() {
         if (currentHaptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
@@ -128,7 +154,7 @@ fun DisplaySheet(
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        text = state.lockedDisplay?.let { "Cursor locked to ${it.name}" }
+                        text = state.lockedDisplay?.let { "Cursor locked to ${it.label}" }
                             ?: "Jump: cursor to the middle of a screen · Lock: keep it there",
                         style = MaterialTheme.typography.bodySmall,
                         color = if (state.locked != null) {
@@ -169,6 +195,10 @@ fun DisplaySheet(
                         tick()
                         onJump(id)
                     },
+                    onRename = { id ->
+                        tick()
+                        editingDisplayId = id
+                    },
                 )
             }
 
@@ -185,6 +215,10 @@ fun DisplaySheet(
                         tick()
                         onLock(display.id, lock)
                     },
+                    onRename = {
+                        tick()
+                        editingDisplayId = display.id
+                    },
                 )
             }
 
@@ -198,6 +232,54 @@ fun DisplaySheet(
             }
         }
     }
+
+    if (editingDisplay != null) {
+        RenameDisplayDialog(
+            display = editingDisplay,
+            onDismiss = { editingDisplayId = null },
+            onSave = { nickname ->
+                editingDisplayId = null
+                onRename(editingDisplay.id, nickname)
+            },
+        )
+    }
+}
+
+@Composable
+private fun RenameDisplayDialog(
+    display: DisplayInfo,
+    onDismiss: () -> Unit,
+    onSave: (String?) -> Unit,
+) {
+    var nickname by rememberSaveable(display.id) { mutableStateOf(display.nickname.orEmpty()) }
+    fun save() = onSave(nickname.trim().takeIf { it.isNotEmpty() })
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 400.dp),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        title = { Text("Rename display") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = nickname,
+                    onValueChange = { value ->
+                        val count = minOf(value.codePointCount(0, value.length), MAX_DISPLAY_NICKNAME_LENGTH)
+                        nickname = value.substring(0, value.offsetByCodePoints(0, count))
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("display_nickname"),
+                    label = { Text("Nickname") },
+                    placeholder = { Text(display.name) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { save() }),
+                )
+                TextButton(onClick = { onSave(null) }) { Text("Use monitor name") }
+            }
+        },
+        confirmButton = { TextButton(onClick = { save() }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 /** Tiny map of the desktop layout; the cursor's display is filled, the locked one outlined. */
@@ -206,6 +288,7 @@ private fun DisplayMap(
     displays: List<DisplayInfo>,
     locked: String?,
     onTap: (String) -> Unit,
+    onRename: (String) -> Unit,
 ) {
     val outline = MaterialTheme.colorScheme.outline
     val cursorFill = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
@@ -213,37 +296,72 @@ private fun DisplayMap(
     val lockColor = MaterialTheme.colorScheme.primary
     val currentDisplays by rememberUpdatedState(displays)
     val currentOnTap by rememberUpdatedState(onTap)
-    Canvas(
+    val currentOnRename by rememberUpdatedState(onRename)
+    val canRename = displays.any { it.canRename }
+    Layout(
         modifier = Modifier
             .fillMaxWidth()
             .height(64.dp)
             .testTag("display_map")
             .semantics { contentDescription = "Display layout: tap a screen to move the cursor there" }
-            .pointerInput(Unit) {
-                detectTapGestures { pos ->
+            .pointerInput(canRename) {
+                fun displayAt(pos: Offset): DisplayInfo? {
                     val rects = layoutRects(currentDisplays, size.width.toFloat(), size.height.toFloat())
-                    val hit = rects.indexOfFirst { it.contains(pos) }
-                    if (hit >= 0) currentOnTap(currentDisplays[hit].id)
+                    return currentDisplays.getOrNull(rects.indexOfFirst { it.contains(pos) })
                 }
+                detectTapGestures(
+                    onTap = { pos -> displayAt(pos)?.let { currentOnTap(it.id) } },
+                    onLongPress = if (canRename) {
+                        { pos -> displayAt(pos)?.takeIf { it.canRename }?.let { currentOnRename(it.id) } }
+                    } else {
+                        null
+                    },
+                )
             },
-    ) {
-        val rects = layoutRects(displays, size.width, size.height)
-        rects.forEachIndexed { i, r ->
-            val d = displays[i]
-            val corner = CornerRadius(4.dp.toPx())
-            drawRoundRect(
-                color = if (d.cursor) cursorFill else idleFill,
-                topLeft = Offset(r.left, r.top),
-                size = Size(r.width, r.height),
-                cornerRadius = corner,
-            )
-            drawRoundRect(
-                color = if (d.id == locked) lockColor else outline,
-                topLeft = Offset(r.left, r.top),
-                size = Size(r.width, r.height),
-                cornerRadius = corner,
-                style = Stroke(width = (if (d.id == locked) 3.dp else 1.dp).toPx()),
-            )
+        content = {
+            val shape = RoundedCornerShape(4.dp)
+            displays.forEachIndexed { index, display ->
+                val isLocked = display.id == locked
+                Box(
+                    modifier = Modifier
+                        .background(if (display.cursor) cursorFill else idleFill, shape)
+                        .border(if (isLocked) 3.dp else 1.dp, if (isLocked) lockColor else outline, shape)
+                        .testTag("display_map_$index")
+                        .semantics(mergeDescendants = true) {
+                            onClick(label = "Jump to ${display.label}") {
+                                onTap(display.id)
+                                true
+                            }
+                            if (display.canRename) {
+                                onLongClick(label = "Rename ${display.label}") {
+                                    onRename(display.id)
+                                    true
+                                }
+                            }
+                        }
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = display.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        },
+    ) { measurables, constraints ->
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        val rects = layoutRects(displays, width.toFloat(), height.toFloat())
+        val tiles = rects.zip(measurables).map { (rect, tile) ->
+            tile.measure(Constraints.fixed(max(0, rect.width.roundToInt()), max(0, rect.height.roundToInt())))
+        }
+        layout(width, height) {
+            tiles.forEachIndexed { index, tile ->
+                tile.place(rects[index].left.roundToInt(), rects[index].top.roundToInt())
+            }
         }
     }
 }
@@ -255,6 +373,7 @@ private fun DisplayRow(
     locked: Boolean,
     onJump: () -> Unit,
     onLock: (Boolean) -> Unit,
+    onRename: () -> Unit,
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -275,23 +394,30 @@ private fun DisplayRow(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = display.name,
+                    text = display.label,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val tags = buildList {
+                val details = buildList {
+                    if (display.nickname != null) add("(${display.name})")
+                    add(displayDetails(display))
                     if (display.cursor) add("cursor here")
                     if (display.primary) add("main display")
                 }
                 Text(
-                    text = (listOf(displayDetails(display)) + tags).joinToString(" · "),
+                    text = details.joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = if (display.nickname == null) 1 else 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (display.canRename) {
+                IconButton(onClick = onRename, modifier = Modifier.testTag("display_rename_$index")) {
+                    Icon(Icons.Default.Edit, contentDescription = "Rename ${display.label}", modifier = Modifier.size(22.dp))
+                }
             }
             FilledTonalButton(
                 onClick = onJump,
@@ -306,7 +432,7 @@ private fun DisplayRow(
             ) {
                 Icon(
                     imageVector = if (locked) Icons.Default.Lock else Icons.Default.LockOpen,
-                    contentDescription = if (locked) "Unlock cursor from ${display.name}" else "Lock cursor to ${display.name}",
+                    contentDescription = if (locked) "Unlock cursor from ${display.label}" else "Lock cursor to ${display.label}",
                     tint = if (locked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(22.dp),
                 )

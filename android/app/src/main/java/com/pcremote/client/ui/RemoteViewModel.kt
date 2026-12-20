@@ -24,6 +24,7 @@ import com.pcremote.client.protocol.MediaSessionInfo
 import com.pcremote.client.protocol.MediaSessionMessage
 import com.pcremote.client.protocol.MediaStateMessage
 import com.pcremote.client.protocol.ProtocolConstants
+import com.pcremote.client.protocol.RenameDisplayMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -54,7 +55,7 @@ data class MediaUiState(
     val targetSession: MediaSessionInfo? get() = sessions.firstOrNull { it.id == target }
 }
 
-/** The PC's displays (monitors, TV) for cursor jump / lock. */
+/** The PC's displays (monitors, TV) for cursor jump, lock and rename. */
 data class DisplayUiState(
     /** False once the PC answered that it doesn't know displays (older PcRemote). */
     val supported: Boolean = true,
@@ -65,7 +66,7 @@ data class DisplayUiState(
     val displays: List<DisplayInfo> = emptyList(),
     /** Display the cursor is locked to (phone moves can't leave it); null = free. */
     val locked: String? = null,
-    /** Result of the last jump/lock (ok | not_found | failed | unavailable). */
+    /** Result of the last display command. */
     val lastResult: String? = null,
 ) {
     /** More than one display: worth a button in the top bar. */
@@ -131,6 +132,8 @@ class RemoteViewModel(
     private var previousConnectionState: ConnectionState = ConnectionState.Disconnected
     private var discoverJob: Job? = null
     private var mediaPollJob: Job? = null
+    private var reportedDisplays: List<DisplayInfo> = emptyList()
+    private var renameUnsupported = false
 
     /** True while the keyboard sheet is open only because the PC focused a text field. */
     private var keyboardAutoOpened = false
@@ -213,7 +216,7 @@ class RemoteViewModel(
                             connectionState = newState,
                             pcTextFieldFocused = false,
                             // The PC drops the cursor lock when the session ends.
-                            displays = state.displays.copy(locked = null),
+                            displays = state.displays.copy(locked = null, displays = reportedDisplays),
                         )
                     }
                 }
@@ -223,6 +226,8 @@ class RemoteViewModel(
                     // A (possibly different) PC: ask again whether it knows media control.
                     _uiState.update { it.copy(media = MediaUiState(pinnedSession = it.media.pinnedSession)) }
                     // Ask for the PC's displays once: the top bar shows a Displays button for 2+.
+                    reportedDisplays = emptyList()
+                    renameUnsupported = false
                     _uiState.update { it.copy(displays = DisplayUiState(loading = true)) }
                     transport.send(GetDisplaysMessage)
                 }
@@ -243,6 +248,10 @@ class RemoteViewModel(
                     _uiState.update {
                         it.copy(displays = it.displays.copy(supported = false, loading = false, locked = null))
                     }
+                } else if (msg is ErrorMessage && msg.code == "UNKNOWN_TYPE" && msg.message.contains("rename_display")) {
+                    renameUnsupported = true
+                    reportedDisplays = reportedDisplays.map { it.copy(canRename = false) }
+                    _uiState.update { it.copy(displays = it.displays.copy(displays = reportedDisplays)) }
                 } else if (msg is ErrorMessage && msg.code != "AUTH_FAILED") {
                     _uiState.update { it.copy(errorMessage = msg.message) }
                 }
@@ -573,14 +582,36 @@ class RemoteViewModel(
         _uiState.update { it.copy(displays = it.displays.copy(locked = if (lock) id else null)) }
     }
 
+    /** Update the nickname immediately, then replace it with the next list from the PC. */
+    fun renameDisplay(id: String, name: String?) {
+        val displays = _uiState.value.displays
+        if (!displays.supported || displays.displays.none { it.id == id && it.canRename }) return
+        val nickname = name?.trim()?.takeIf { it.isNotEmpty() }
+        if (nickname != null && nickname.codePointCount(0, nickname.length) > ProtocolConstants.MAX_DISPLAY_NICKNAME_LENGTH) return
+
+        if (!transport.send(RenameDisplayMessage(id, nickname))) {
+            _uiState.update { it.copy(displays = it.displays.copy(lastResult = "failed")) }
+            return
+        }
+        _uiState.update { state ->
+            state.copy(
+                displays = state.displays.copy(
+                    displays = state.displays.displays.map { if (it.id == id) it.copy(nickname = nickname) else it },
+                    lastResult = null,
+                ),
+            )
+        }
+    }
+
     private fun onDisplays(msg: DisplaysMessage) {
+        reportedDisplays = if (renameUnsupported) msg.displays.map { it.copy(canRename = false) } else msg.displays
         _uiState.update {
             it.copy(
                 displays = it.displays.copy(
                     supported = true,
                     available = msg.available,
                     loading = false,
-                    displays = msg.displays,
+                    displays = reportedDisplays,
                     locked = msg.locked,
                     lastResult = msg.result ?: it.displays.lastResult,
                 ),

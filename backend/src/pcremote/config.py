@@ -6,15 +6,21 @@ import json
 import logging
 import os
 import secrets
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Lock
 from typing import Any, Sequence
 
-from .protocol import KEYBOARD_POPUP_MODES
+from .protocol import KEYBOARD_POPUP_MODES, normalize_display_nickname
 
 log = logging.getLogger("pcremote.config")
 
 MOUSE_MODES = ("absolute_delta", "relative_raw")
+MAX_DISPLAY_NAMES = 64
+_config_write_lock = Lock()
 
 
 class ConfigError(ValueError):
@@ -44,10 +50,12 @@ class ServerConfig:
     # only) or "smart". The phone picks its own mode too; the stricter one wins.
     keyboard_popup_mode: str = "smart"
     media_control_enabled: bool = True
-    # CLI-only (never persisted)
+    display_names: dict[str, str] = field(default_factory=dict)
+    # Runtime fields (never persisted)
     dry_run: bool = False
     verbose: bool = False
     tray: bool = False
+    config_path: Path | None = field(default=None, repr=False, compare=False)
 
     @property
     def focus_detection_enabled(self) -> bool:
@@ -59,7 +67,7 @@ class ServerConfig:
         self.keyboard_popup_mode = "smart" if enabled else "disabled"
 
 
-_RUNTIME_ONLY = {"dry_run", "verbose", "tray"}
+_RUNTIME_ONLY = {"dry_run", "verbose", "tray", "config_path"}
 
 
 def generate_pin() -> str:
@@ -84,6 +92,27 @@ def _num(name: str, value: Any) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ConfigError(f"ballistics.{name} must be a number")
     return float(value)
+
+
+def _read_display_names(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict):
+        log.warning("Ignoring display_names: expected an object")
+        return {}
+    names: dict[str, str] = {}
+    for key, name in value.items():
+        if not isinstance(key, str) or not key.strip() or not isinstance(name, str):
+            continue
+        try:
+            nickname = normalize_display_nickname(name)
+        except ValueError:
+            continue
+        if nickname is not None:
+            names[key] = nickname
+            if len(names) == MAX_DISPLAY_NAMES:
+                break
+    if len(names) != len(value):
+        log.warning("Ignoring invalid or excess display_names entries")
+    return names
 
 
 def config_from_dict(data: dict[str, Any]) -> ServerConfig:
@@ -139,6 +168,8 @@ def config_from_dict(data: dict[str, Any]) -> ServerConfig:
         if not isinstance(data["media_control_enabled"], bool):
             raise ConfigError("media_control_enabled must be a boolean")
         cfg.media_control_enabled = data["media_control_enabled"]
+    if "display_names" in data:
+        cfg.display_names = _read_display_names(data["display_names"])
     return cfg
 
 
@@ -146,12 +177,27 @@ def config_to_dict(cfg: ServerConfig) -> dict[str, Any]:
     d = asdict(cfg)
     for k in _RUNTIME_ONLY:
         d.pop(k, None)
+    d["display_names"] = _read_display_names(d["display_names"])
     return d
 
 
-def save_config(cfg: ServerConfig, path: Path) -> None:
+def _write_config(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(config_to_dict(cfg), indent=2) + "\n", encoding="utf-8")
+    temp_path: Path | None = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                prefix=f".{path.name}.", delete=False) as f:
+            temp_path = Path(f.name)
+            f.write(json.dumps(data, indent=2) + "\n")
+        temp_path.replace(path)
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
+def save_config(cfg: ServerConfig, path: Path) -> None:
+    with _config_write_lock:
+        _write_config(path, config_to_dict(cfg))
 
 
 def resolve_config_path(path: Path | None = None) -> Path:
@@ -173,14 +219,15 @@ def load_config(path: Path | None = None) -> ServerConfig:
     if path.is_file():
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, UnicodeError) as exc:
             raise ConfigError(f"{path}: invalid JSON: {exc}") from exc
         cfg = config_from_dict(data)
+        cfg.config_path = path
         if not cfg.pin:
             cfg.pin = generate_pin()
             save_config(cfg, path)
         return cfg
-    cfg = ServerConfig(pin=generate_pin())
+    cfg = ServerConfig(pin=generate_pin(), config_path=path)
     try:
         save_config(cfg, path)
         log.info("Created default config at %s", path)
@@ -189,24 +236,40 @@ def load_config(path: Path | None = None) -> ServerConfig:
     return cfg
 
 
-def update_config_file(path: Path, changes: dict[str, Any]) -> None:
-    """Change only ``changes`` in the file (GUI settings), keeping every other key as stored.
-
-    Unlike :func:`save_config` this never writes CLI overrides (``--port``,
-    ``--no-pin``...) into the file. The result is validated before it is written.
-    """
-    data: dict[str, Any] = {}
-    if path.is_file():
+@contextmanager
+def _edit_config_file(path: Path) -> Iterator[dict[str, Any]]:
+    with _config_write_lock:
         try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            data = {}
+        except (json.JSONDecodeError, UnicodeError) as exc:
             raise ConfigError(f"{path}: invalid JSON: {exc}") from exc
-        if isinstance(loaded, dict):
-            data = loaded
-    data.update(changes)
-    config_from_dict(data)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        if not isinstance(data, dict):
+            raise ConfigError("config root must be a JSON object")
+        yield data
+        config_from_dict(data)
+        _write_config(path, data)
+
+
+def update_config_file(path: Path, changes: dict[str, Any]) -> None:
+    """Apply the desktop settings to the current file while preserving its other keys."""
+    with _edit_config_file(path) as data:
+        data.update(changes)
+
+
+def update_display_name(path: Path, key: str, name: str | None) -> dict[str, str]:
+    """Persist one nickname and return the full saved nickname map."""
+    with _edit_config_file(path) as data:
+        names = _read_display_names(data.get("display_names", {}))
+        if name is None:
+            names.pop(key, None)
+        else:
+            if key not in names and len(names) >= MAX_DISPLAY_NAMES:
+                raise ConfigError(f"Display nickname limit of {MAX_DISPLAY_NAMES} reached")
+            names[key] = name
+        data["display_names"] = names
+    return names
 
 
 def build_arg_parser() -> argparse.ArgumentParser:

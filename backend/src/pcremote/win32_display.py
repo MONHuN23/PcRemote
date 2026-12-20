@@ -2,9 +2,10 @@
 
 * CCD (``GetDisplayConfigBufferSizes`` / ``QueryDisplayConfig`` /
   ``DisplayConfigGetDeviceInfo``) gives each active path's EDID friendly name
-  ("TCL TV"), refresh rate, GDI source name (``\\\\.\\DISPLAY3``) and the stable
-  id ``(adapter LUID, target id)``. ``\\\\.\\DISPLAYn`` numbers can change when a
-  display is plugged in, so they are never used as the id when CCD works.
+  ("TCL TV"), refresh rate, GDI source name (``\\\\.\\DISPLAY3``), the current
+  id ``(adapter LUID, target id)``, and a separate key for persistent nicknames.
+  ``\\\\.\\DISPLAYn`` numbers can change when a display is plugged in, so the
+  provider uses them only when CCD is unavailable.
 * ``EnumDisplayMonitors`` + ``GetMonitorInfoW`` + ``GetDpiForMonitor`` give the
   rectangle (physical pixels under Per-Monitor DPI Awareness V2), primary flag
   and scale, matched to the CCD path by GDI device name.
@@ -19,6 +20,7 @@ import ctypes
 import logging
 import re
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any
@@ -35,6 +37,7 @@ UINT16 = ctypes.c_uint16
 QDC_ONLY_ACTIVE_PATHS = 0x2
 DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1
 DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2
+DISPLAYCONFIG_EDID_IDS_VALID = 0x4
 ERROR_SUCCESS = 0
 ERROR_INSUFFICIENT_BUFFER = 122
 MONITORINFOF_PRIMARY = 0x1
@@ -169,6 +172,7 @@ class PathRecord:
     gdi_name: str  # \\.\DISPLAY3: the source this target shows
     friendly_name: str  # EDID name, "" for many laptop panels
     refresh_hz: float | None = None
+    stable_key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -187,6 +191,16 @@ def luid_value(luid: LUID) -> int:
 
 def path_id(adapter: int, target_id: int) -> str:
     return f"{adapter:x}-{target_id:x}"
+
+
+def monitor_key(target: DISPLAYCONFIG_TARGET_DEVICE_NAME) -> str | None:
+    device_path = wstr(target.monitorDevicePath)
+    if device_path:
+        return device_path
+    if target.flags & DISPLAYCONFIG_EDID_IDS_VALID:
+        return (f"edid:{target.edidManufactureId:04x}:{target.edidProductCodeId:04x}:"
+                f"{target.connectorInstance}")
+    return None
 
 
 def _number_name(gdi_name: str) -> str:
@@ -216,17 +230,25 @@ def build_displays(paths: Sequence[PathRecord], monitors: Sequence[MonitorRecord
             continue  # path without a desktop (shouldn't happen for active paths)
         used.add(mon.gdi_name.upper())
         out.append(_info(path_id(p.adapter, p.target_id), p.friendly_name.strip()
-                         or _number_name(p.gdi_name), mon, p.refresh_hz))
+                         or _number_name(p.gdi_name), mon, p.refresh_hz, p.stable_key))
     for m in monitors:
         if m.gdi_name.upper() not in used:
             out.append(_info(m.gdi_name, _number_name(m.gdi_name), m, None))
+    # The EDID fallback can collide when identical monitors share a connector
+    # instance across adapters. Suppress ambiguous keys for the whole list.
+    counts = Counter(d.stable_key for d in out if d.stable_key is not None)
+    for i, d in enumerate(out):
+        if counts[d.stable_key] > 1:
+            out[i] = replace(d, stable_key=None, can_rename=False)
     return _dedupe_names(sort_displays(out))
 
 
-def _info(display_id: str, name: str, mon: MonitorRecord, hz: float | None) -> DisplayInfo:
+def _info(display_id: str, name: str, mon: MonitorRecord, hz: float | None,
+          stable_key: str | None = None) -> DisplayInfo:
     left, top, right, bottom = mon.rect
     return DisplayInfo(display_id, name, left, top, right - left, bottom - top,
-                       mon.scale, hz, mon.primary)
+                       mon.scale, hz, mon.primary, can_rename=stable_key is not None,
+                       stable_key=stable_key)
 
 
 def _dedupe_names(displays: list[DisplayInfo]) -> list[DisplayInfo]:
@@ -294,11 +316,13 @@ class Win32DisplayProvider:
         out = []
         for p in raw:
             src, tgt = p.sourceInfo, p.targetInfo
+            name, key = self._target_name(tgt.adapterId, int(tgt.id))
             out.append(PathRecord(
                 adapter=luid_value(tgt.adapterId), target_id=int(tgt.id),
                 gdi_name=self._source_name(src.adapterId, int(src.id)),
-                friendly_name=self._target_name(tgt.adapterId, int(tgt.id)),
+                friendly_name=name,
                 refresh_hz=refresh_hz(tgt.refreshRate),
+                stable_key=key,
             ))
         return out
 
@@ -335,11 +359,11 @@ class Win32DisplayProvider:
             return ""
         return wstr(pkt.viewGdiDeviceName)
 
-    def _target_name(self, adapter: LUID, target_id: int) -> str:
+    def _target_name(self, adapter: LUID, target_id: int) -> tuple[str, str | None]:
         pkt = DISPLAYCONFIG_TARGET_DEVICE_NAME()
         if not self._device_info(pkt, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, adapter, target_id):
-            return ""
-        return wstr(pkt.monitorFriendlyDeviceName)
+            return "", None
+        return wstr(pkt.monitorFriendlyDeviceName), monitor_key(pkt)
 
     # -- monitors --------------------------------------------------------------------
 

@@ -256,7 +256,7 @@ private fun DisplaysRow(uiState: UiState, onOpenDisplays: () -> Unit) {
                 style = MaterialTheme.typography.bodyLarge,
             )
             Text(
-                text = displays.lockedDisplay?.let { "Cursor locked to ${it.name}" }
+                text = displays.lockedDisplay?.let { "Cursor locked to ${it.label}" }
                     ?: if (displays.available && displays.displays.isNotEmpty()) {
                         "${displays.displays.size} on the PC · jump or lock the cursor"
                     } else {
