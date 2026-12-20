@@ -14,6 +14,7 @@ import com.pcremote.client.protocol.ClickMessage
 import com.pcremote.client.protocol.ErrorMessage
 import com.pcremote.client.protocol.HelloMessage
 import com.pcremote.client.protocol.KeyMessage
+import com.pcremote.client.protocol.KeyboardPopupMode
 import com.pcremote.client.protocol.MouseAction
 import com.pcremote.client.protocol.MouseButton
 import com.pcremote.client.protocol.MouseButtonMessage
@@ -219,6 +220,7 @@ class AdversarialRegressionTest {
             override suspend fun saveScrollSpeed(value: Float) = Unit
             override suspend fun saveNaturalScroll(enabled: Boolean) = Unit
             override suspend fun saveHapticsEnabled(enabled: Boolean) = Unit
+            override suspend fun saveKeyboardPopupMode(mode: KeyboardPopupMode) = Unit
         }
         val vmStore = ViewModelStore()
         val vm = ViewModelProvider(
