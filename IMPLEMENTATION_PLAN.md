@@ -308,6 +308,7 @@ Once Phases 2 and 3 pass all automated tests, execute the following validation s
 > 1. Next big feature: **smart auto-keyboard** (M5.1).
 > 2. Keyboard popup: **three-mode setting `disabled` / `manual` / `smart`, default `smart`**.
 > 3. Multi-monitor: cursor jump/lock (M5.2) **and** guarded display switching from the phone as a second phase (M5.3).
+> 5. **Display nicknames (2026-12-20):** rename the monitors from the phone (e.g. "Left", "Desk", "TV") so the Displays card shows your names; planned as **M5.4**, docs only for now.
 > 4. **TV control (revised the same evening):** add a **TCL Google TV remote mode over Wi-Fi** (Android TV Remote protocol v2) as a late phase (Phase 6), starting with D-pad + volume. The Bluetooth mouse/keyboard variant stays optional/later.
 >
 > **Rules (unchanged):** additive wire changes only (`PROTOCOL_VERSION` stays `1`; old clients drop unknown types), update `CONTEXT.md` §6 + §10 and the matching `docs/` file before/with the code, pure stdlib `ctypes` (no `comtypes`/`pycaw`), mocks in all `pytest` runs, the `move` hot path stays COM-free. Run the Phase 4 real-hardware checklist on the TV setup alongside (it is the release gate for each milestone).
@@ -370,6 +371,31 @@ Once Phases 2 and 3 pass all automated tests, execute the following validation s
 * **Dependencies:** M5.2 complete, plus a manual check on the real PC first (research Q1.2/Q1.3): does the TV path stay available when the TV is in standby (HDMI hot-plug), and does disable -> re-enable work on this GPU driver. Expect 1–4 s HDMI blanking and Windows switching the audio output to/from the TV.
 * **Acceptance Criteria:** "TV only" and "Extend all" round-trip on the real 3-display PC; not confirming (or closing the app) restores the previous layout within ~15 s; requests that would leave zero active displays are rejected with an error.
 * **Required Tests:** mocked `SetDisplayConfig` tests: zero-active rejection, 3-monitor primary coordinate shift, `SDC_VALIDATE` failure path, revert on timeout and on disconnect, confirm cancels revert.
+
+---
+
+### Milestone M5.4: Display Nicknames (Rename Monitors from the Phone)
+
+> **Status:** **Planned (requested by Boss 2026-12-20), docs only, not started.** Can be built right after M5.2 (independent of M5.3, but M5.3 should show the same names).
+
+* **Objective:** Give each display your own name ("Left", "Desk", "TV") instead of the EDID name ("DELL U2720Q", "DELL U2720Q 2"), shown everywhere the display appears (Displays card, top-bar chip, map tooltip, later the M5.3 switching UI). Two identical desk monitors become easy to tell apart.
+* **Where the name lives: on the PC, in `config.json`** (not on the phone): it belongs to the monitor, so every phone and the desktop window see the same names, and it survives reinstalling the app. Still no database: one flat key in the existing JSON file.
+* **Stable key (important):** the M5.2 `id` (`<adapter LUID>-<target id>`) can change after a reboot, so it can't be the key. Use the monitor's **device interface path** from CCD `DISPLAYCONFIG_TARGET_DEVICE_NAME.monitorDevicePath` (e.g. `\\?\DISPLAY#TCL0101#5&2a7c...&UID4352#{e6f07b5f-...}`), which already is in the struct `win32_display.py` reads. It stays the same across reboots and identifies the monitor *on that port*. Fallback when it is empty: `EDID manufacturer id + product code + connectorInstance` (`edidManufactureId`, `edidProductCodeId`, `connectorInstance`, also in the same struct). Monitors listed without CCD (GDI-name fallback) can't be renamed (`rename` answers `"unsupported"`).
+  * Consequence to accept: moving a monitor to another cable/port (or a different GPU) gives it a new key, so its nickname must be set again; the EDID name is shown meanwhile. Two identical monitors still get two keys (different ports).
+* **Config:** new key `display_names: {"<stable key>": "TV", ...}` (default `{}`), loaded/saved by `config.py` like the other keys (validated on load: string -> string, names trimmed, 1..32 chars; bad entries dropped with a warning). Write through the existing `save_config` (the same file the desktop window writes); no extra file. Stale keys (monitor never seen again) are kept, they are tiny; at most 64 entries.
+* **Wire (additive, `PROTOCOL_VERSION` stays 1; update `CONTEXT.md` §6 + §10 first):**
+  * `displays[]` gains `nickname` (string or `null`) and `can_rename` (bool). `name` stays the EDID / "Display n" name, so old phones keep working unchanged. Clients show `nickname ?: name`.
+  * New client -> server `rename_display {id, name}`: `name` = new nickname (trimmed, 1..32 chars), `null` or `""` = remove it (back to the monitor's own name). The server answers with `displays` and `result: "ok" | "not_found" | "unsupported" | "failed"` (failed = config file could not be written).
+  * Older servers answer `UNKNOWN_TYPE`: the app hides the pencil.
+* **Backend:** `win32_display.py` puts the stable key on `PathRecord` (read `monitorDevicePath` + EDID ids; not sent on the wire, the phone only sees `id`); `DisplayInfo` gets `nickname` / `can_rename` filled from `config.display_names`; `server.py` handles `rename_display` (look up the display by `id` in a fresh list, map to its stable key, update the config, save, reply). `MockDisplayController` gets fixed fake keys so `--dry-run` can rename too. Dedupe rule from M5.2 (`" 2"` suffix) applies to EDID names only; two equal nicknames are allowed (the user's choice).
+* **Android:**
+  * `DisplaySheet`: pencil icon on each row (`display_rename_$index`, only when `can_rename`) -> small dialog with a text field prefilled with the current nickname, **Save**, **Use monitor name** (clears it) and Cancel; 32-char limit, IME action Done = Save. Row title = nickname, subtitle shows the EDID name in brackets when a nickname is set ("TV · TCL TV · 3840×2160 · 60 Hz").
+  * Long-press on a map rectangle opens the same dialog.
+  * Top-bar chip and "Cursor locked to ..." use the nickname. `Messages.kt` (`RenameDisplayMessage`, `DisplayInfo.nickname/canRename`), `RemoteViewModel.renameDisplay(id, name)` with optimistic update (PC reply wins).
+* **Desktop window (optional, small):** a "Displays" row listing the names with a rename button, reusing the same config key. Skip if it grows the window too much.
+* **Docs:** `CONTEXT.md` §6.4 (new `rename_display`), §6.5 item 6 (`nickname`, `can_rename`), §10; `docs/backend/display.md` (stable key section); `docs/backend/protocol.md` (config key `display_names`); `docs/frontend/keyboard-and-ui.md` (rename dialog).
+* **Acceptance Criteria:** rename the TV to "TV" and the desk monitors to "Left" / "Right" from the phone; the names show in the card, chip and lock status; they survive a PC reboot and an app reinstall; "Use monitor name" brings back "TCL TV"; an old phone still sees `name` and works; an old server hides the pencil.
+* **Required Tests:** config load/save of `display_names` (validation, trimming, limits, unknown/garbage entries), stable-key choice (device path, EDID fallback, no-CCD = `can_rename: false`), `rename_display` parsing (length, `null`/`""` clears), server round trip (rename -> next `get_displays` has the nickname, survives a new session, save failure -> `"failed"`), `MockDisplayController` rename in `--dry-run`, Android ViewModel (optimistic update, old-server hide) and sheet tests (pencil, dialog Save / Use monitor name).
 
 ---
 
