@@ -11,6 +11,7 @@ import com.pcremote.client.protocol.ConfigMessage
 import com.pcremote.client.protocol.ErrorMessage
 import com.pcremote.client.protocol.FocusIntent
 import com.pcremote.client.protocol.FocusMessage
+import com.pcremote.client.protocol.GetDisplaysMessage
 import com.pcremote.client.protocol.KeyboardPopupMode
 import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.ui.RemoteViewModel
@@ -103,7 +104,10 @@ class RemoteViewModelTest {
         assertEquals(9876, state.currentPort)
         assertEquals(ConnectionState.Connected("TV-PC", "mock-session-1"), state.connectionState)
         assertEquals(
-            listOf(ConfigMessage(sensitivity = 1.6f, keyboardPopupMode = KeyboardPopupMode.SMART)),
+            listOf(
+                ConfigMessage(sensitivity = 1.6f, keyboardPopupMode = KeyboardPopupMode.SMART),
+                GetDisplaysMessage,
+            ),
             transport.getSentMessages(),
         )
     }
@@ -432,7 +436,10 @@ class RemoteViewModelTest {
         )
         val vm = connectedViewModel(transport, settings)
         assertEquals(KeyboardPopupMode.MANUAL, vm.uiState.value.keyboardPopupMode)
-        assertEquals(listOf(ConfigMessage(1.0f, KeyboardPopupMode.MANUAL)), transport.getSentMessages())
+        assertEquals(
+            listOf(ConfigMessage(1.0f, KeyboardPopupMode.MANUAL), GetDisplaysMessage),
+            transport.getSentMessages(),
+        )
     }
 
     @Test

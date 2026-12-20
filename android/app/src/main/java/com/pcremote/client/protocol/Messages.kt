@@ -259,6 +259,25 @@ data class MediaSessionMessage(
     val offset: Float = 0f,
 ) : ClientMessage
 
+/** Ask for the PC's displays (monitors / TV); the server answers with [DisplaysMessage]. */
+@Serializable
+@SerialName("get_displays")
+data object GetDisplaysMessage : ClientMessage
+
+/**
+ * Cursor to a PC display: [jump] warps it to the display's centre; [lock] = true keeps it on
+ * that display (phone moves can't leave it; the PC's own mouse stays free); [lock] = false
+ * releases any lock. [id] = null (with lock = false, jump = false) just unlocks.
+ * The server answers with [DisplaysMessage].
+ */
+@Serializable
+@SerialName("focus_display")
+data class FocusDisplayMessage(
+    val id: String?,
+    val lock: Boolean = false,
+    val jump: Boolean = true,
+) : ClientMessage
+
 @Serializable
 sealed interface ServerMessage
 
@@ -344,5 +363,38 @@ data class MediaStateMessage(
     val available: Boolean,
     val sessions: List<MediaSessionInfo> = emptyList(),
     val target: String? = null,
+    val result: String? = null,
+) : ServerMessage
+
+/** One active display on the PC; position and size are physical pixels on the Windows desktop. */
+@Serializable
+data class DisplayInfo(
+    val id: String,
+    /** The monitor's own name, e.g. "TCL TV" ("Display 2" when it reports none). */
+    val name: String,
+    val x: Int = 0,
+    val y: Int = 0,
+    val width: Int = 0,
+    val height: Int = 0,
+    /** Windows display scale: 1.5 = 150 %. */
+    val scale: Double = 1.0,
+    @SerialName("refresh_hz")
+    val refreshHz: Double? = null,
+    val primary: Boolean = false,
+    /** The cursor is on this display right now. */
+    val cursor: Boolean = false,
+)
+
+/**
+ * Reply to [GetDisplaysMessage] / [FocusDisplayMessage]: every display (left to right),
+ * the display the cursor is [locked] to (null = free), and the [result] of a
+ * focus_display (ok | not_found | failed | unavailable; null for a plain query).
+ */
+@Serializable
+@SerialName("displays")
+data class DisplaysMessage(
+    val available: Boolean,
+    val displays: List<DisplayInfo> = emptyList(),
+    val locked: String? = null,
     val result: String? = null,
 ) : ServerMessage

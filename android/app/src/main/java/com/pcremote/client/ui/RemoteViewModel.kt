@@ -11,9 +11,13 @@ import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.RemoteTransport
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.ConfigMessage
+import com.pcremote.client.protocol.DisplayInfo
+import com.pcremote.client.protocol.DisplaysMessage
 import com.pcremote.client.protocol.ErrorMessage
+import com.pcremote.client.protocol.FocusDisplayMessage
 import com.pcremote.client.protocol.FocusIntent
 import com.pcremote.client.protocol.FocusMessage
+import com.pcremote.client.protocol.GetDisplaysMessage
 import com.pcremote.client.protocol.KeyboardPopupMode
 import com.pcremote.client.protocol.MediaSessionAction
 import com.pcremote.client.protocol.MediaSessionInfo
@@ -50,6 +54,25 @@ data class MediaUiState(
     val targetSession: MediaSessionInfo? get() = sessions.firstOrNull { it.id == target }
 }
 
+/** The PC's displays (monitors, TV) for cursor jump / lock. */
+data class DisplayUiState(
+    /** False once the PC answered that it doesn't know displays (older PcRemote). */
+    val supported: Boolean = true,
+    /** False when the PC can't list displays (not Windows, or the query failed). */
+    val available: Boolean = false,
+    val loading: Boolean = false,
+    /** Left to right, as Windows arranges them. */
+    val displays: List<DisplayInfo> = emptyList(),
+    /** Display the cursor is locked to (phone moves can't leave it); null = free. */
+    val locked: String? = null,
+    /** Result of the last jump/lock (ok | not_found | failed | unavailable). */
+    val lastResult: String? = null,
+) {
+    /** More than one display: worth a button in the top bar. */
+    val hasChoice: Boolean get() = supported && available && displays.size > 1
+    val lockedDisplay: DisplayInfo? get() = displays.firstOrNull { it.id == locked }
+}
+
 data class UiState(
     val connectionState: ConnectionState = ConnectionState.Disconnected,
     val currentHost: String? = null,
@@ -65,6 +88,8 @@ data class UiState(
     val isKeyboardSheetOpen: Boolean = false,
     val isMediaSheetOpen: Boolean = false,
     val media: MediaUiState = MediaUiState(),
+    val isDisplaySheetOpen: Boolean = false,
+    val displays: DisplayUiState = DisplayUiState(),
     /** Bumped each time the PC reports a focused text field: re-shows the soft keyboard. */
     val keyboardFocusRequest: Int = 0,
     /** When the keyboard pops up by itself (Settings > Auto keyboard). */
@@ -187,6 +212,8 @@ class RemoteViewModel(
                         -> state.copy(
                             connectionState = newState,
                             pcTextFieldFocused = false,
+                            // The PC drops the cursor lock when the session ends.
+                            displays = state.displays.copy(locked = null),
                         )
                     }
                 }
@@ -195,6 +222,9 @@ class RemoteViewModel(
                     transport.send(currentConfig())
                     // A (possibly different) PC: ask again whether it knows media control.
                     _uiState.update { it.copy(media = MediaUiState(pinnedSession = it.media.pinnedSession)) }
+                    // Ask for the PC's displays once: the top bar shows a Displays button for 2+.
+                    _uiState.update { it.copy(displays = DisplayUiState(loading = true)) }
+                    transport.send(GetDisplaysMessage)
                 }
                 updateMediaPolling()
             }
@@ -208,6 +238,11 @@ class RemoteViewModel(
                     // Older PcRemote on the PC: show "update" in the media sheet, not a banner.
                     _uiState.update { it.copy(media = it.media.copy(supported = false, loading = false)) }
                     updateMediaPolling()
+                } else if (msg is ErrorMessage && isDisplaysUnsupportedError(msg)) {
+                    // Older PcRemote: no Displays button, "update" hint in the sheet, no banner.
+                    _uiState.update {
+                        it.copy(displays = it.displays.copy(supported = false, loading = false, locked = null))
+                    }
                 } else if (msg is ErrorMessage && msg.code != "AUTH_FAILED") {
                     _uiState.update { it.copy(errorMessage = msg.message) }
                 }
@@ -216,6 +251,9 @@ class RemoteViewModel(
                 }
                 if (msg is MediaStateMessage) {
                     onMediaState(msg)
+                }
+                if (msg is DisplaysMessage) {
+                    onDisplays(msg)
                 }
             }
         }
@@ -244,7 +282,8 @@ class RemoteViewModel(
         _uiState.update { it.copy(pcTextFieldFocused = true) }
         if (state.keyboardPopupMode != KeyboardPopupMode.SMART || msg.intent != FocusIntent.OPEN) return
         if (state.connectionState !is ConnectionState.Connected ||
-            state.isConnectionSheetOpen || state.isSettingsSheetOpen || state.isMediaSheetOpen
+            state.isConnectionSheetOpen || state.isSettingsSheetOpen || state.isMediaSheetOpen ||
+            state.isDisplaySheetOpen
         ) {
             return
         }
@@ -384,7 +423,11 @@ class RemoteViewModel(
         noteKeyboardClosedByUser(wasOpen, !wasOpen)
         _uiState.update {
             val open = !it.isKeyboardSheetOpen
-            it.copy(isKeyboardSheetOpen = open, isMediaSheetOpen = it.isMediaSheetOpen && !open)
+            it.copy(
+                isKeyboardSheetOpen = open,
+                isMediaSheetOpen = it.isMediaSheetOpen && !open,
+                isDisplaySheetOpen = it.isDisplaySheetOpen && !open,
+            )
         }
         updateMediaPolling()
     }
@@ -393,7 +436,11 @@ class RemoteViewModel(
         keyboardAutoOpened = false
         noteKeyboardClosedByUser(_uiState.value.isKeyboardSheetOpen, open)
         _uiState.update {
-            it.copy(isKeyboardSheetOpen = open, isMediaSheetOpen = it.isMediaSheetOpen && !open)
+            it.copy(
+                isKeyboardSheetOpen = open,
+                isMediaSheetOpen = it.isMediaSheetOpen && !open,
+                isDisplaySheetOpen = it.isDisplaySheetOpen && !open,
+            )
         }
         updateMediaPolling()
     }
@@ -411,6 +458,7 @@ class RemoteViewModel(
             it.copy(
                 isMediaSheetOpen = open,
                 isKeyboardSheetOpen = it.isKeyboardSheetOpen && !open,
+                isDisplaySheetOpen = it.isDisplaySheetOpen && !open,
                 media = if (open) it.media.copy(loading = it.media.receivedAtMs == 0L, lastResult = null) else it.media,
             )
         }
@@ -473,6 +521,76 @@ class RemoteViewModel(
             )
         }
     }
+
+    // -- displays: jump the cursor to the TV, lock it there ------------------------------
+
+    fun toggleDisplaySheet() = setDisplaySheetOpen(!_uiState.value.isDisplaySheetOpen)
+
+    fun setDisplaySheetOpen(open: Boolean) {
+        if (open) {
+            keyboardAutoOpened = false
+            noteKeyboardClosedByUser(_uiState.value.isKeyboardSheetOpen, false)
+        }
+        _uiState.update {
+            it.copy(
+                isDisplaySheetOpen = open,
+                isKeyboardSheetOpen = it.isKeyboardSheetOpen && !open,
+                isMediaSheetOpen = it.isMediaSheetOpen && !open,
+                displays = if (open) {
+                    it.displays.copy(loading = it.displays.displays.isEmpty(), lastResult = null)
+                } else {
+                    it.displays
+                },
+            )
+        }
+        updateMediaPolling()
+        if (open && _uiState.value.displays.supported) {
+            transport.send(GetDisplaysMessage) // fresh list: a TV may have been switched on
+        }
+    }
+
+    /** Cursor to the centre of [id]. Jumping to another display releases a lock. */
+    fun jumpToDisplay(id: String) {
+        val displays = _uiState.value.displays
+        if (!displays.supported) return
+        val keepLock = displays.locked == id
+        transport.send(FocusDisplayMessage(id = id, lock = keepLock, jump = true))
+        if (!keepLock && displays.locked != null) {
+            _uiState.update { it.copy(displays = it.displays.copy(locked = null)) }
+        }
+    }
+
+    /** Lock the cursor to [id] (it jumps there first if it's elsewhere), or unlock. */
+    fun setDisplayLock(id: String, lock: Boolean) {
+        if (!_uiState.value.displays.supported) return
+        val message = if (lock) {
+            FocusDisplayMessage(id = id, lock = true, jump = false)
+        } else {
+            FocusDisplayMessage(id = null, lock = false, jump = false)
+        }
+        transport.send(message)
+        // Instant feedback; the PC's answer has the final word.
+        _uiState.update { it.copy(displays = it.displays.copy(locked = if (lock) id else null)) }
+    }
+
+    private fun onDisplays(msg: DisplaysMessage) {
+        _uiState.update {
+            it.copy(
+                displays = it.displays.copy(
+                    supported = true,
+                    available = msg.available,
+                    loading = false,
+                    displays = msg.displays,
+                    locked = msg.locked,
+                    lastResult = msg.result ?: it.displays.lastResult,
+                ),
+            )
+        }
+    }
+
+    private fun isDisplaysUnsupportedError(msg: ErrorMessage): Boolean =
+        msg.code == "UNKNOWN_TYPE" &&
+            (msg.message.contains("get_displays") || msg.message.contains("focus_display"))
 
     private fun currentPosition(s: MediaSessionInfo, receivedAtMs: Long): Double? =
         mediaPositionNow(s, receivedAtMs, clockMs())

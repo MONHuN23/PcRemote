@@ -14,6 +14,7 @@ MAX_PIN_LEN = 64
 MAX_CLIENT_NAME_LEN = 128
 MAX_SEEK_OFFSET_S = 3600.0
 MAX_MEDIA_SESSION_ID_LEN = 256
+MAX_DISPLAY_ID_LEN = 128
 
 ERROR_CODES = frozenset(
     {"AUTH_FAILED", "UNAUTHORIZED", "INVALID_JSON", "UNKNOWN_TYPE", "INVALID_PAYLOAD"}
@@ -28,6 +29,7 @@ MEDIA_SESSION_ACTIONS = frozenset(
     {"query", "play_pause", "play", "pause", "next", "previous", "seek"}
 )
 MEDIA_RESULTS = frozenset({"ok", "failed", "no_session", "unsupported", "unavailable"})
+DISPLAY_RESULTS = frozenset({"ok", "not_found", "failed", "unavailable"})
 # Phone keyboard popup modes, least to most automatic (order matters: see focus_rules).
 KEYBOARD_POPUP_MODES = ("disabled", "manual", "smart")
 FOCUS_INTENT_OPEN = "open"  # the user clicked into the field (or Ctrl+L etc.): open the keyboard
@@ -131,10 +133,30 @@ class MediaSessionMessage:
     offset: float = 0.0
 
 
+@dataclass(frozen=True)
+class GetDisplaysMessage:
+    """Ask for the PC's displays (answered with ``displays``)."""
+
+
+@dataclass(frozen=True)
+class FocusDisplayMessage:
+    """Move the cursor to a display and/or lock it there (answered with ``displays``).
+
+    ``jump`` warps the cursor to the display's centre. ``lock: true`` keeps every
+    phone move on that display (the cursor is moved there first if it is
+    elsewhere); ``lock: false`` releases any lock. ``id: None`` (only with
+    ``lock: false``) just unlocks.
+    """
+
+    id: str | None
+    lock: bool = False
+    jump: bool = True
+
+
 ClientMessage = Union[
     AuthMessage, MoveMessage, ClickMessage, MouseButtonMessage, ScrollMessage,
     TextMessage, KeyMessage, MediaMessage, ConfigMessage, PingMessage,
-    MediaSessionMessage,
+    MediaSessionMessage, GetDisplaysMessage, FocusDisplayMessage,
 ]
 
 # ---- server -> client ----------------------------------------------------
@@ -203,8 +225,35 @@ class MediaStateMessage:
     result: str | None = None  # outcome of a command; None for a plain query
 
 
+@dataclass(frozen=True)
+class DisplayInfo:
+    """One active display. Rect and position are physical pixels on the virtual desktop."""
+
+    id: str  # stable while the PC runs: adapter LUID + target id (CCD)
+    name: str  # EDID friendly name, e.g. "TCL TV"; "Display 2" when the monitor has none
+    x: int
+    y: int
+    width: int
+    height: int
+    scale: float = 1.0  # Windows display scale (1.5 = 150 %)
+    refresh_hz: float | None = None
+    primary: bool = False
+    cursor: bool = False  # the cursor is on this display right now
+
+
+@dataclass(frozen=True)
+class DisplaysMessage:
+    """Reply to ``get_displays`` / ``focus_display``."""
+
+    available: bool
+    displays: tuple[DisplayInfo, ...] = ()
+    locked: str | None = None  # id of the display the cursor is locked to
+    result: str | None = None  # outcome of focus_display; None for get_displays
+
+
 ServerMessage = Union[
     HelloMessage, AuthOkMessage, PongMessage, ErrorMessage, FocusMessage, MediaStateMessage,
+    DisplaysMessage,
 ]
 
 
@@ -249,6 +298,15 @@ def _int(d: dict[str, Any], name: str) -> int:
         v = int(v)
     if not isinstance(v, int):
         raise _invalid(f"Field '{name}' must be an integer")
+    return v
+
+
+def _bool(d: dict[str, Any], name: str, default: bool) -> bool:
+    v = d.get(name)
+    if v is None:
+        return default
+    if not isinstance(v, bool):
+        raise _invalid(f"Field '{name}' must be a boolean")
     return v
 
 
@@ -352,11 +410,31 @@ def _p_media_session(d: dict[str, Any]) -> MediaSessionMessage:
     return MediaSessionMessage(action=action, session=session, offset=offset)
 
 
+def _p_get_displays(d: dict[str, Any]) -> GetDisplaysMessage:
+    return GetDisplaysMessage()
+
+
+def _p_focus_display(d: dict[str, Any]) -> FocusDisplayMessage:
+    display_id: str | None = None
+    if d.get("id") is not None:
+        display_id = _str(d, "id")
+        if not 1 <= len(display_id) <= MAX_DISPLAY_ID_LEN:
+            raise _invalid(f"Field 'id' must be 1..{MAX_DISPLAY_ID_LEN} characters")
+    lock = _bool(d, "lock", False)
+    jump = _bool(d, "jump", True)
+    if display_id is None:
+        if lock:
+            raise _invalid("Field 'id' is required to lock the cursor")
+        jump = False  # no display: this is just "unlock"
+    return FocusDisplayMessage(id=display_id, lock=lock, jump=jump)
+
+
 _PARSERS: dict[str, Callable[[dict[str, Any]], ClientMessage]] = {
     "auth": _p_auth, "move": _p_move, "click": _p_click,
     "mouse_button": _p_mouse_button, "scroll": _p_scroll, "text": _p_text,
     "key": _p_key, "media": _p_media, "config": _p_config, "ping": _p_ping,
-    "media_session": _p_media_session,
+    "media_session": _p_media_session, "get_displays": _p_get_displays,
+    "focus_display": _p_focus_display,
 }
 
 
@@ -405,6 +483,15 @@ def _media_session_dict(s: MediaSession) -> dict[str, Any]:
     }
 
 
+def _display_dict(d: DisplayInfo) -> dict[str, Any]:
+    return {
+        "id": d.id, "name": d.name, "x": d.x, "y": d.y, "width": d.width, "height": d.height,
+        "scale": round(d.scale, 2),
+        "refresh_hz": None if d.refresh_hz is None else round(d.refresh_hz, 2),
+        "primary": d.primary, "cursor": d.cursor,
+    }
+
+
 def serialize_server_message(msg: ServerMessage) -> str:
     if isinstance(msg, HelloMessage):
         return _dumps({"type": "hello", "version": msg.version,
@@ -424,6 +511,10 @@ def serialize_server_message(msg: ServerMessage) -> str:
         return _dumps({"type": "media_state", "available": msg.available,
                        "sessions": [_media_session_dict(s) for s in msg.sessions],
                        "target": msg.target, "result": msg.result})
+    if isinstance(msg, DisplaysMessage):
+        return _dumps({"type": "displays", "available": msg.available,
+                       "displays": [_display_dict(d) for d in msg.displays],
+                       "locked": msg.locked, "result": msg.result})
     raise TypeError(f"Not a server message: {type(msg).__name__}")
 
 
@@ -461,6 +552,11 @@ def serialize_client_message(msg: ClientMessage) -> str:
         if msg.action == "seek":
             out["offset"] = msg.offset
         return _dumps(out)
+    if isinstance(msg, GetDisplaysMessage):
+        return _dumps({"type": "get_displays"})
+    if isinstance(msg, FocusDisplayMessage):
+        return _dumps({"type": "focus_display", "id": msg.id, "lock": msg.lock,
+                       "jump": msg.jump})
     raise TypeError(f"Not a client message: {type(msg).__name__}")
 
 
@@ -489,6 +585,12 @@ def parse_server_message(raw: str) -> ServerMessage:
                 available=d["available"],
                 sessions=tuple(MediaSession(**s) for s in d["sessions"]),
                 target=d["target"], result=d["result"],
+            )
+        if t == "displays":
+            return DisplaysMessage(
+                available=d["available"],
+                displays=tuple(DisplayInfo(**x) for x in d["displays"]),
+                locked=d["locked"], result=d["result"],
             )
     except (KeyError, TypeError) as exc:
         raise _invalid(f"Bad server message: {exc}") from exc

@@ -10,6 +10,7 @@ import json
 import logging
 import secrets
 import socket
+from dataclasses import replace
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
@@ -19,6 +20,13 @@ from websockets.http11 import Request, Response
 
 from .ballistics import PointerBallistics
 from .config import ServerConfig
+from .display_backend import (
+    DisplayProvider,
+    display_at,
+    display_center,
+    display_rect,
+    find_display,
+)
 from .focus import DEFAULT_CHECK_DELAYS, FocusProbe, FocusWatcher
 from .focus_rules import effective_popup_mode, is_popup_shortcut
 from .input_backend import InputBackend
@@ -30,8 +38,12 @@ from .protocol import (
     ClickMessage,
     ClientMessage,
     ConfigMessage,
+    DisplayInfo,
+    DisplaysMessage,
     ErrorMessage,
+    FocusDisplayMessage,
     FocusMessage,
+    GetDisplaysMessage,
     HelloMessage,
     KeyMessage,
     MediaMessage,
@@ -60,6 +72,7 @@ MAX_AUTH_ATTEMPTS = 3
 PING_INTERVAL_S = 15.0
 PING_TIMEOUT_S = 10.0
 MAX_FRAME_BYTES = 64 * 1024  # a 1024-char text frame is < 13 KiB even fully \u-escaped
+DISPLAY_QUERY_TIMEOUT_S = 3.0
 
 
 def set_tcp_nodelay(connection: Any) -> bool:
@@ -91,6 +104,7 @@ class PcRemoteServer:
         focus_probe_factory: Callable[[], FocusProbe] | None = None,
         focus_check_delays: tuple[float, ...] | None = None,
         media: MediaController | None = None,
+        displays: DisplayProvider | None = None,
     ) -> None:
         if config.auth_enabled and not config.pin:
             raise ValueError("auth is enabled but no PIN is configured")
@@ -109,6 +123,10 @@ class PcRemoteServer:
         self._loop: asyncio.AbstractEventLoop | None = None
         # No controller = media control not offered: requests answer "available": false.
         self.media = media or MediaController(None)
+        # No provider = multi-monitor control not offered ("available": false).
+        self.displays = displays
+        self.locked_display: str | None = None  # id the cursor is locked to (this session)
+        self._display_busy = asyncio.Lock()  # requests apply in arrival order (lock, unlock...)
         self.focus: FocusWatcher | None = None
         if focus_probe_factory is not None and config.keyboard_popup_mode != "disabled":
             self.focus = FocusWatcher(focus_probe_factory, self._focus_changed,
@@ -262,6 +280,9 @@ class PcRemoteServer:
                     # Cross-process calls (up to seconds for a hung app): never block input.
                     self._spawn(self._media_request(conn, msg))
                     continue
+                if isinstance(msg, (GetDisplaysMessage, FocusDisplayMessage)):
+                    self._spawn(self._display_request(conn, msg))
+                    continue
                 reply = self._dispatch(msg)
             except ProtocolError as exc:
                 await self._send(conn, ErrorMessage(exc.code, exc.message))
@@ -327,6 +348,7 @@ class PcRemoteServer:
         self.ballistics.reset()
         self.sensitivity = 1.0
         self.client_popup_mode = None
+        self.locked_display = None  # release_all() dropped the input layer's lock
         if self.focus is not None:
             self.focus.reset()
 
@@ -369,6 +391,70 @@ class PcRemoteServer:
         state = await self.media.handle(msg)
         if state is not None and self.active is conn:
             await self._send_quietly(conn, state)
+
+    # -- displays: list, jump, lock (multi-monitor) --------------------------------
+
+    async def _display_request(self, conn: ServerConnection,
+                               msg: GetDisplaysMessage | FocusDisplayMessage) -> None:
+        async with self._display_busy:
+            reply = await self._display_reply(conn, msg)
+        if reply is not None and self.active is conn:
+            await self._send_quietly(conn, reply)
+
+    async def _display_reply(self, conn: ServerConnection,
+                             msg: GetDisplaysMessage | FocusDisplayMessage) -> DisplaysMessage | None:
+        command = isinstance(msg, FocusDisplayMessage)
+        if self.displays is None:
+            return DisplaysMessage(False, result="unavailable" if command else None)
+        try:
+            async with asyncio.timeout(DISPLAY_QUERY_TIMEOUT_S):
+                displays = await asyncio.to_thread(self.displays.list_displays)
+        except Exception as exc:  # incl. timeout: a stuck driver must not hang the session
+            log.warning("listing displays failed: %r", exc)
+            return DisplaysMessage(False, result="failed" if command else None)
+        if self.active is not conn:
+            return None  # replaced while we listed: never lock the new session's cursor
+        result: str | None = None
+        if isinstance(msg, FocusDisplayMessage):
+            try:
+                result = self._focus_display(msg, displays)
+            except Exception:
+                log.exception("focus_display failed")
+                result = "failed"
+        if self.locked_display is not None and find_display(displays, self.locked_display) is None:
+            self._set_lock(None, None)  # the locked display went away: never trap the cursor
+        try:
+            cursor = self.input.cursor_position()
+        except Exception:
+            cursor = None
+        here = display_at(displays, cursor)
+        shown = tuple(replace(d, cursor=d is here) for d in displays)
+        return DisplaysMessage(True, shown, self.locked_display, result)
+
+    def _focus_display(self, msg: FocusDisplayMessage, displays: list[DisplayInfo]) -> str:
+        """Apply a jump/lock request on the event-loop thread; returns the wire result."""
+        if not msg.lock:
+            self._set_lock(None, None)
+        if msg.id is None:
+            return "ok"
+        target = find_display(displays, msg.id)
+        if target is None:
+            return "not_found"
+        cursor_on_target = display_at(displays, self.input.cursor_position()) is target
+        if msg.jump or (msg.lock and not cursor_on_target):
+            self.input.warp_cursor(*display_center(target))
+            self.ballistics.reset()  # no leftover velocity carried onto the new display
+        if msg.lock:
+            self._set_lock(target.id, display_rect(target))
+        log.info("display %s: %s%s", target.name, "jump " if msg.jump else "",
+                 "locked" if msg.lock else "unlocked")
+        return "ok"
+
+    def _set_lock(self, display_id: str | None, rect: tuple[int, int, int, int] | None) -> None:
+        if display_id is None and self.locked_display is None:
+            return
+        self.input.set_cursor_lock(rect)
+        self.locked_display = display_id
 
     def _spawn(self, coro: Any) -> None:
         task = asyncio.create_task(coro)

@@ -12,9 +12,10 @@ import logging
 import sys
 from typing import Any, Sequence
 
+from .display_backend import Rect, clamp_point
 from .input_backend import (
-    check_action, check_button, check_count, check_key, check_media_action, check_scroll,
-    check_text,
+    check_action, check_button, check_count, check_key, check_media_action, check_rect,
+    check_scroll, check_text,
 )
 from .win32_keys import (
     KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MEDIA_VK, key_flags, shortcut_sequence, text_units,
@@ -192,6 +193,7 @@ class Win32InputController:
         self.mouse_mode = mouse_mode
         self.held_buttons: set[str] = set()
         self._wheel_rem = [0.0, 0.0]  # sub-WHEEL_DELTA remainder: [horizontal, vertical]
+        self._lock: Rect | None = None  # cursor lock (display rect), cached: no per-move query
         if init_dpi:
             init_dpi_awareness(user32)
 
@@ -239,6 +241,9 @@ class Win32InputController:
         dx_px, dy_px = int(dx_px), int(dy_px)
         if dx_px == 0 and dy_px == 0:
             return
+        if self._lock is not None:
+            self._move_locked(dx_px, dy_px, self._lock)
+            return
         if self.mouse_mode == "relative_raw":
             self._send([mouse_input(MOUSEEVENTF_MOVE, dx_px, dy_px)])
             return
@@ -246,13 +251,38 @@ class Win32InputController:
         if pt is None:  # e.g. secure desktop / workstation locked
             log.debug("GetCursorPos failed; dropping move")
             return
+        self._move_absolute(pt.x + dx_px, pt.y + dy_px)
+
+    def _move_absolute(self, x: int, y: int) -> bool:
+        """One absolute move to virtual-desktop pixel ``(x, y)`` (pixel-centre normalized)."""
         v_left, v_top, v_width, v_height = self._virtual_desktop()
         if v_width <= 0 or v_height <= 0:
             log.debug("virtual desktop has no area; dropping move")
+            return False
+        nx, ny = normalize_absolute(x, y, v_left, v_top, v_width, v_height)
+        return self._send([mouse_input(ABSOLUTE_MOVE_FLAGS, nx, ny)])
+
+    def _move_locked(self, dx_px: int, dy_px: int, lock: Rect) -> None:
+        """Software clamp (not ``ClipCursor``: the desk mouse stays free, nothing leaks).
+
+        Always absolute, also in ``relative_raw`` mode, so the edge is exact. A cursor
+        that the desk mouse moved off the display comes back on the first phone move.
+        """
+        pt = self._cursor_pos()
+        if pt is None:
+            log.debug("GetCursorPos failed; dropping move")
             return
-        nx, ny = normalize_absolute(pt.x + dx_px, pt.y + dy_px,
-                                    v_left, v_top, v_width, v_height)
-        self._send([mouse_input(ABSOLUTE_MOVE_FLAGS, nx, ny)])
+        x, y = clamp_point(pt.x + dx_px, pt.y + dy_px, lock)
+        if (x, y) != (pt.x, pt.y):
+            self._move_absolute(x, y)
+
+    def warp_cursor(self, x: int, y: int) -> None:
+        """Jump to a pixel (display centre) through the same absolute ``SendInput`` path."""
+        self._move_absolute(int(x), int(y))
+
+    def set_cursor_lock(self, rect: Rect | None) -> None:
+        self._lock = check_rect(rect)
+        log.info("cursor lock %s", "off" if self._lock is None else f"on {self._lock}")
 
     def mouse_click(self, button: str, count: int = 1) -> None:
         check_button(button)
@@ -274,6 +304,8 @@ class Win32InputController:
 
     def release_all(self) -> None:
         self._wheel_rem = [0.0, 0.0]  # drop leftover scroll fractions with the session
+        if self._lock is not None:
+            self.set_cursor_lock(None)
         if not self.held_buttons:
             return
         held = sorted(self.held_buttons)

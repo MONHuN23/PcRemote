@@ -5,6 +5,7 @@ import logging
 import math
 from typing import Any, Iterable, Protocol, runtime_checkable
 
+from .display_backend import Rect, clamp_point
 from .protocol import KEYS, MEDIA_ACTIONS, MODIFIERS
 
 log = logging.getLogger("pcremote.input")
@@ -45,6 +46,16 @@ def check_media_action(action: str) -> None:
         raise ValueError(f"unknown media action: {action!r}")
 
 
+def check_rect(rect: Rect | None) -> Rect | None:
+    """Validate a cursor-lock rectangle (left, top, right, bottom; right/bottom exclusive)."""
+    if rect is None:
+        return None
+    left, top, right, bottom = (int(v) for v in rect)
+    if right <= left or bottom <= top:
+        raise ValueError(f"cursor lock rect has no area: {rect!r}")
+    return (left, top, right, bottom)
+
+
 def check_key(key: str, modifiers: Iterable[str] | None) -> tuple[str, ...]:
     """Validate a canonical key + modifiers; return modifiers de-duplicated in order."""
     if key not in KEYS:
@@ -76,8 +87,16 @@ class InputBackend(Protocol):
 
     def media_action(self, action: str) -> None: ...
 
+    def warp_cursor(self, x: int, y: int) -> None:
+        """Put the cursor on physical virtual-desktop pixel ``(x, y)`` (display jump)."""
+        ...
+
+    def set_cursor_lock(self, rect: Rect | None) -> None:
+        """Keep every ``move_cursor_pixels`` inside ``rect`` (None = unlocked)."""
+        ...
+
     def release_all(self) -> None:
-        """Release every mouse button currently held down (and only those)."""
+        """Release every mouse button currently held down (and only those) + the cursor lock."""
         ...
 
     def get_dpi_scale(self) -> float: ...
@@ -100,6 +119,7 @@ class LoggingMockInputController:
         self.held_buttons: set[str] = set()
         self.dpi_scale = dpi_scale
         self.cursor: tuple[int, int] | None = None  # what cursor_position() reports
+        self.lock: Rect | None = None
 
     def _record(self, *event: Any) -> None:
         self.events.append(event)
@@ -107,6 +127,17 @@ class LoggingMockInputController:
 
     def move_cursor_pixels(self, dx_px: int, dy_px: int) -> None:
         self._record("move", int(dx_px), int(dy_px))
+        if self.cursor is not None:  # follow the moves once a position is known
+            x, y = self.cursor[0] + int(dx_px), self.cursor[1] + int(dy_px)
+            self.cursor = clamp_point(x, y, self.lock) if self.lock is not None else (x, y)
+
+    def warp_cursor(self, x: int, y: int) -> None:
+        self._record("warp", int(x), int(y))
+        self.cursor = (int(x), int(y))
+
+    def set_cursor_lock(self, rect: Rect | None) -> None:
+        self.lock = check_rect(rect)
+        self._record("lock", self.lock)
 
     def mouse_click(self, button: str, count: int = 1) -> None:
         check_button(button)
@@ -142,6 +173,8 @@ class LoggingMockInputController:
         for button in sorted(self.held_buttons):
             self._record("mouse_button", button, "up")
         self.held_buttons.clear()
+        if self.lock is not None:
+            self.set_cursor_lock(None)
 
     def get_dpi_scale(self) -> float:
         return self.dpi_scale
