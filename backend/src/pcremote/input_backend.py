@@ -82,6 +82,10 @@ class InputBackend(Protocol):
 
     def get_dpi_scale(self) -> float: ...
 
+    def cursor_position(self) -> tuple[int, int] | None:
+        """Cursor position in physical screen pixels (None if unknown)."""
+        ...
+
 
 class LoggingMockInputController:
     """Records every operation as a tuple in ``events``; tracks ``held_buttons``.
@@ -95,6 +99,7 @@ class LoggingMockInputController:
         self.events: list[tuple[Any, ...]] = []
         self.held_buttons: set[str] = set()
         self.dpi_scale = dpi_scale
+        self.cursor: tuple[int, int] | None = None  # what cursor_position() reports
 
     def _record(self, *event: Any) -> None:
         self.events.append(event)
@@ -140,3 +145,6 @@ class LoggingMockInputController:
 
     def get_dpi_scale(self) -> float:
         return self.dpi_scale
+
+    def cursor_position(self) -> tuple[int, int] | None:
+        return self.cursor

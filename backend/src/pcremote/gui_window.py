@@ -118,7 +118,7 @@ class PcRemoteWindow:
             sc, 0, "Start with Windows", "Runs quietly in the tray when you sign in",
             auto is not None and auto.is_enabled(), actions.set_autostart, enabled=auto is not None)
         self.sw_focus = self._switch_row(
-            sc, 1, "Auto keyboard", "Opens the phone keyboard when you click a text field",
+            sc, 1, "Auto keyboard", "Phone keyboard pops up when you click a text field",
             cfg.focus_detection_enabled, actions.set_focus_detection)
         self.sw_pin = self._switch_row(
             sc, 2, "Require PIN", "Ask for the PIN when a phone connects",

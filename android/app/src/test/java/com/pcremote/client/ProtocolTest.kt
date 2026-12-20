@@ -9,10 +9,12 @@ import com.pcremote.client.protocol.ConfigMessage
 import com.pcremote.client.protocol.DiscoverProbe
 import com.pcremote.client.protocol.DiscoveryMessage
 import com.pcremote.client.protocol.ErrorMessage
+import com.pcremote.client.protocol.FocusIntent
 import com.pcremote.client.protocol.FocusMessage
 import com.pcremote.client.protocol.HelloMessage
 import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.KeyModifier
+import com.pcremote.client.protocol.KeyboardPopupMode
 import com.pcremote.client.protocol.MediaAction
 import com.pcremote.client.protocol.MediaMessage
 import com.pcremote.client.protocol.MouseAction
@@ -124,6 +126,14 @@ class ProtocolTest {
                 message = ConfigMessage(sensitivity = 1.25f),
             ),
             Case(
+                wire = """{"type":"config","sensitivity":1.25,"keyboard_popup_mode":"manual"}""",
+                message = ConfigMessage(sensitivity = 1.25f, keyboardPopupMode = KeyboardPopupMode.MANUAL),
+            ),
+            Case(
+                wire = """{"type":"config","sensitivity":1.0,"keyboard_popup_mode":"disabled"}""",
+                message = ConfigMessage(sensitivity = 1.0f, keyboardPopupMode = KeyboardPopupMode.DISABLED),
+            ),
+            Case(
                 wire = """{"type":"ping","ts":1734601234567}""",
                 message = PingMessage(ts = 1734601234567L),
             ),
@@ -168,6 +178,10 @@ class ProtocolTest {
             Case(
                 wire = """{"type":"focus","text_input":false}""",
                 message = FocusMessage(textInput = false),
+            ),
+            Case(
+                wire = """{"type":"focus","text_input":true,"intent":"hint"}""",
+                message = FocusMessage(textInput = true, intent = FocusIntent.HINT),
             ),
         )
 
@@ -274,5 +288,22 @@ class ProtocolTest {
         assertEquals(1024, ProtocolConstants.MAX_TEXT_LENGTH)
         assertTrue(ProtocolConstants.ALLOWED_KEYS.containsAll(listOf("enter", "escape", "browser_back", "f12", "plus", "minus", "a", "z", "0", "9")))
         assertEquals(67, ProtocolConstants.ALLOWED_KEYS.size)
+    }
+
+    @Test
+    fun focusIntent_defaultsToOpenForOlderServers() {
+        val old = ProtocolJson.decodeFromString(ServerMessage.serializer(), """{"type":"focus","text_input":true}""")
+        assertEquals(FocusMessage(textInput = true, intent = FocusIntent.OPEN), old)
+        val explicit = ProtocolJson.decodeFromString(
+            ServerMessage.serializer(),
+            """{"type":"focus","text_input":true,"intent":"open"}""",
+        )
+        assertEquals(old, explicit)
+        // A future intent value must not break decoding (the ViewModel treats it like a hint).
+        val future = ProtocolJson.decodeFromString(
+            ServerMessage.serializer(),
+            """{"type":"focus","text_input":true,"intent":"maybe"}""",
+        ) as FocusMessage
+        assertEquals("maybe", future.intent)
     }
 }

@@ -19,6 +19,7 @@ Isolates Win32 `ctypes` calls so protocol, ballistics, and WebSocket tests never
 * `media_action(action: str) -> None`
 * `release_all() -> None` — Releases any currently held mouse buttons.
 * `get_dpi_scale() -> float` — Returns active display DPI scale (e.g., `1.0`, `1.5`, `2.0`).
+* `cursor_position() -> tuple[int, int] | None` — Cursor position in physical screen pixels (`GetCursorPos`; `None` if unknown). Used by the M5.1 smart keyboard to check whether a click landed inside the focused text field. The mock returns its `cursor` attribute (default `None`).
 
 ### `LoggingMockInputController`
 * Implements `InputBackend` purely in memory.

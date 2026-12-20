@@ -36,7 +36,7 @@ def build_input_backend(cfg: ServerConfig) -> InputBackend:
 
 def build_focus_probe_factory(cfg: ServerConfig) -> Callable[[], FocusProbe] | None:
     """Text-field focus detection (auto phone keyboard): Windows only, read-only."""
-    if not cfg.focus_detection_enabled or sys.platform != "win32":
+    if cfg.keyboard_popup_mode == "disabled" or sys.platform != "win32":
         return None
     from .win32_focus import Win32FocusProbe
 

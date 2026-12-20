@@ -1,5 +1,8 @@
 package com.pcremote.client
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -114,5 +117,30 @@ class QuickControlsDockTest {
         val scrollAtRelease = transport.getSentMessages().size
         composeRule.mainClock.advanceTimeBy(400L)
         assertEquals(scrollAtRelease, transport.getSentMessages().size)
+    }
+
+    @Test
+    fun keyboardHint_showsDotOnlyWhileKeyboardIsClosed() {
+        var hint by mutableStateOf(false)
+        var open by mutableStateOf(false)
+
+        composeRule.setContent {
+            PcRemoteTheme {
+                QuickControlsDock(
+                    hapticsEnabled = false,
+                    isKeyboardOpen = open,
+                    onSendMessage = { true },
+                    onToggleKeyboard = {},
+                    keyboardHint = hint,
+                )
+            }
+        }
+
+        // The dot sits inside the clickable button, whose semantics merge its children.
+        composeRule.onNodeWithTag("keyboard_hint_badge", useUnmergedTree = true).assertDoesNotExist()
+        hint = true
+        composeRule.onNodeWithTag("keyboard_hint_badge", useUnmergedTree = true).assertExists()
+        open = true
+        composeRule.onNodeWithTag("keyboard_hint_badge", useUnmergedTree = true).assertDoesNotExist()
     }
 }

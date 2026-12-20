@@ -276,12 +276,15 @@ All messages are UTF-8 JSON objects containing a top-level `"type"` string (`sna
    }
    ```
 
-8. **Session Sensitivity Configuration (`config`)**
+8. **Session Configuration (`config`)**
    * `sensitivity`: `float` in `[0.25, 4.0]` (default `1.0`), scales the output gain of the pointer ballistics curve without distorting input `mm/s` zone thresholds.
+   * `keyboard_popup_mode` *(M5.1, optional)*: `"disabled" | "manual" | "smart"`, the phone's Auto Keyboard setting (see §6.5 item 4). The session uses the stricter of this and the PC's `keyboard_popup_mode` config key; unset = the PC's value. Resets with the session. Servers before M5.1 ignore the field.
+   * Each field is optional, but at least one must be present (`null` counts as absent); a missing field keeps its current value. The Android app always sends both.
    ```json
    {
      "type": "config",
-     "sensitivity": 1.25
+     "sensitivity": 1.25,
+     "keyboard_popup_mode": "smart"
    }
    ```
 
@@ -336,12 +339,14 @@ All messages are UTF-8 JSON objects containing a top-level `"type"` string (`sna
 4. **Text-Field Focus Hint (`focus`)** *(added after v0.1.0; optional, backward compatible)*
    * Sent to the authenticated session when keyboard focus on the PC moves into (`text_input: true`) or out of (`false`) an editable text control (search box, address bar, `<input>`/`<textarea>`, Notepad, ...).
    * Detected on Windows with UI Automation (plus a system-caret fallback), sampled only shortly after the client sends `click`, `mouse_button` `up`, or `key`. `true` is re-sent after every `click` that lands in a text field (so the phone can reopen a keyboard the user closed); `false` only when it changes.
-   * Advisory only: the client may ignore it (clients that don't know the type drop the frame). Disabled with `"focus_detection_enabled": false` in `config.json` or `--no-focus-detect`.
-   * Android: `true` opens the keyboard sheet + IME (unless another sheet is open); `false` closes it only if it was opened by a `focus` hint.
+   * `intent` *(M5.1, only with `text_input: true`)*: `"open"` = the user meant to type (the click landed inside the focused element's UI Automation `BoundingRectangle`, the phone sent `Ctrl+T` / `Ctrl+L` / `Alt+D` / `F6`, or a click put focus into a native non-browser `Edit`); `"hint"` = focus moved there by itself (page script such as the ChatGPT sidebar button, `autofocus`, `Tab`/`Enter`). In `manual` mode every `true` is a `"hint"`. Servers before M5.1 omit it; clients read a missing `intent` as `"open"`.
+   * Advisory only: the client may ignore it (clients that don't know the type drop the frame). The effective `keyboard_popup_mode` (stricter of the PC's `config.json` key and the phone's `config` field) `"disabled"` sends nothing and runs no UI Automation query at all; the legacy `"focus_detection_enabled": false` and `--no-focus-detect` map to `"disabled"`.
+   * Android: in `smart` mode `intent: "open"` opens the keyboard sheet + IME (unless another sheet is open, or the user closed the sheet less than 1.5 s ago); every other `true` only shows a dot on the dock's Keyboard button. `false` clears the dot and closes the sheet only if it was opened by a `focus` message.
    ```json
    {
      "type": "focus",
-     "text_input": true
+     "text_input": true,
+     "intent": "open"
    }
    ```
 
@@ -460,5 +465,6 @@ PcRemote/
 * **Browser video control (post-v0.1.2, additive wire change):** New client -> server `media_session` (§6.4 item 10) and server -> client `media_state` (§6.5 item 5). Backend: `media.py` (`MediaController` worker thread + timeouts, target choice, `DemoMediaProvider` for `--dry-run`) + `win32_media.py` (WinRT `GlobalSystemMediaTransportControlsSessionManager` via the optional PyWinRT `[media]` extra, bundled in `PcRemote.exe`); config key `media_control_enabled` (default `true`), CLI `--no-media-control`. Android: **Media** button in the top bar opens `MediaSheet` (title, time, -15 s / play-pause / +15 s / previous / next, system volume, session chips). See `docs/backend/media.md`.
 * **Phase 3 (Android Client — Gemini):** **COMPLETED** — M3.1–M3.6 implemented under `android/`, verified via `./gradlew testDebugUnitTest` (45 passed, 0 failed), `./gradlew assembleDebug` (`app-debug.apk`), live backend integration check (`LiveBackendIntegrationTest` against `python -m pcremote --dry-run` with PIN auth over UDP `9877` and WebSocket `ws://127.0.0.1:9876/ws`), and installed on physical Android test device via `adb`.
 * **Phase 4 (Integration & TV Validation):** **READY TO START** (installed debug APK ready for real-hardware TV testing).
-* **Phase 5 (Post-v0.1.5 roadmap, decided 2026-12-19):** **PLANNED** — M5.1 smart auto-keyboard (`disabled`/`manual`/`smart`, default `smart`), M5.2 multi-monitor cursor jump/lock, M5.3 guarded display switching with 15 s auto-revert. No wire changes yet; see `IMPLEMENTATION_PLAN.md` Phase 5.
+* **Phase 5 (Post-v0.1.5 roadmap, decided 2026-12-19):** **IN PROGRESS** — M5.1 smart auto-keyboard **implemented** (below); M5.2 multi-monitor cursor jump/lock and M5.3 guarded display switching with 15 s auto-revert still planned. See `IMPLEMENTATION_PLAN.md` Phase 5.
+* **M5.1 smart auto-keyboard (additive wire change, `PROTOCOL_VERSION` stays 1):** `focus` gains optional `intent: "open" | "hint"` (§6.5 item 4); `config` gains optional `keyboard_popup_mode` and `sensitivity` becomes optional (at least one field required, §6.4 item 8). Backend: new pure `focus_rules.py` (`is_text_input`, `popup_intent`, `effective_popup_mode`), `FocusWatcher.trigger(click=, shortcut=, point=, smart=)`, `win32_focus.py` reads `BoundingRectangle` (SAFEARRAY of doubles) + `FrameworkId` (BSTR) only for clicks in `smart` mode, `InputBackend.cursor_position()`; config key `keyboard_popup_mode` (default `"smart"`) replaces `focus_detection_enabled` (`false` -> `"disabled"`, still read; `--no-focus-detect` unchanged); the desktop window's Auto keyboard switch writes `"smart"`/`"disabled"`. Android: Settings > Auto Keyboard (Off / Manual / Smart, persisted, sent in every `config`), dot badge on the dock's Keyboard button, 1.5 s re-open cooldown. Compatibility: old phones get `intent` they ignore (they open on every `true`, as before); new phones read a missing `intent` as `"open"`, and old servers ignore `keyboard_popup_mode`. See `docs/backend/focus.md`.
 * **Phase 6 (TV remote mode, decided 2026-12-19):** **PLANNED (late)** — Android-only TCL Google TV remote over Wi-Fi (Android TV Remote protocol v2: mTLS + PIN pairing + Protobuf, TV link only), M6.1 D-pad/volume, M6.2 text input. Needs a recorded `AGENTS.md` §5.1 exception before coding; the PC link is unchanged. See `IMPLEMENTATION_PLAN.md` Phase 6.

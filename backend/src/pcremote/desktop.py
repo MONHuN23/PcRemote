@@ -208,8 +208,13 @@ class SettingsActions:
         self._restart_server()  # discovery advertises auth_required at start
 
     def set_focus_detection(self, enabled: bool) -> None:
-        update_config_file(self.config_path, {"focus_detection_enabled": enabled})
-        self.cfg.focus_detection_enabled = enabled
+        """Auto keyboard switch: off = "disabled" (no UI Automation), on = "smart".
+
+        The phone chooses between off / manual / smart itself; the stricter one wins.
+        """
+        mode = "smart" if enabled else "disabled"
+        update_config_file(self.config_path, {"keyboard_popup_mode": mode})
+        self.cfg.keyboard_popup_mode = mode
         self._restart_server()  # the focus watcher is created at start
 
     def set_autostart(self, enabled: bool) -> None:

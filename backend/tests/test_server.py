@@ -444,48 +444,168 @@ async def test_run_serves_until_cancelled() -> None:
 
 # ---- text-field focus -> "focus" message ---------------------------------------
 
+FIELD_RECT = (100, 200, 500, 240)  # a web <input>: left, top, right, bottom
+
+
 class SwitchProbe:
-    """Fake FocusProbe: ``text`` says whether a text field is focused right now."""
+    """Fake FocusProbe: ``text`` says whether a text field is focused right now.
 
-    def __init__(self, text: bool = True) -> None:
+    The field is a Chromium ``<input>`` at ``FIELD_RECT`` (``framework`` changes that).
+    Counts queries so tests can assert that ``disabled`` mode makes none.
+    """
+
+    def __init__(self, text: bool = True, framework: str = "Chrome") -> None:
         self.text = text
+        self.framework = framework
+        self.queries = 0
+        self.detailed: list[bool] = []
 
-    def query(self) -> FocusInfo:
+    def query(self, detailed: bool = False) -> FocusInfo:
+        self.queries += 1
+        self.detailed.append(detailed)
+        extra: dict[str, Any] = {}
+        if detailed:
+            extra = {"rect": FIELD_RECT, "framework_id": self.framework}
         if self.text:
-            return FocusInfo(UIA_EDIT, value_pattern=True, value_read_only=False)
-        return FocusInfo(UIA_DOCUMENT, value_pattern=True, value_read_only=True)
+            return FocusInfo(UIA_EDIT, value_pattern=True, value_read_only=False, **extra)
+        return FocusInfo(UIA_DOCUMENT, value_pattern=True, value_read_only=True, **extra)
 
     def close(self) -> None:
         pass
 
 
 FAST = (0.0, 0.02)
+INSIDE, OUTSIDE = (300, 220), (20, 20)  # click into the field / on a far-away button
+OPEN = {"type": "focus", "text_input": True, "intent": "open"}
+HINT = {"type": "focus", "text_input": True, "intent": "hint"}
+GONE = {"type": "focus", "text_input": False}
 
 
 async def test_click_into_text_field_sends_focus(make_server: ServerFactory) -> None:
     probe = SwitchProbe(True)
     srv = await make_server(focus_probe_factory=lambda: probe, focus_check_delays=FAST)
+    mock(srv).cursor = INSIDE
     async with ws_connect(srv) as ws:
         await login(ws)
         await send_json(ws, type="click", button="left")
-        assert await recv_json(ws) == {"type": "focus", "text_input": True}
+        assert await recv_json(ws) == OPEN
         probe.text = False
         await send_json(ws, type="key", key="escape")
-        assert await recv_json(ws) == {"type": "focus", "text_input": False}
+        assert await recv_json(ws) == GONE
         await send_json(ws, type="mouse_button", button="left", action="down")
         probe.text = True
         await send_json(ws, type="mouse_button", button="left", action="up")
-        assert await recv_json(ws) == {"type": "focus", "text_input": True}
+        assert await recv_json(ws) == OPEN
         # moves, scrolls and typed text never trigger a focus check
         await send_json(ws, type="move", dx=1.0, dy=1.0, dt=8)
         await send_json(ws, type="scroll", dx=0.0, dy=1.0)
         await send_json(ws, type="text", text="hi")
         await asyncio.sleep(0.1)
         await sync(ws)  # the next frame is the pong, not a focus message
+    assert True in probe.detailed  # clicks in smart mode read the field's rectangle
+
+
+async def test_script_focus_after_button_click_is_only_a_hint(make_server: ServerFactory) -> None:
+    """ChatGPT in Brave: the sidebar button focuses the prompt box far away from the click."""
+    probe = SwitchProbe(False)
+    srv = await make_server(focus_probe_factory=lambda: probe, focus_check_delays=FAST)
+    mock(srv).cursor = OUTSIDE
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        await send_json(ws, type="click", button="left")
+        assert await recv_json(ws) == GONE
+        probe.text = True  # the page script moves focus into the prompt box
+        await send_json(ws, type="click", button="left")  # hamburger again (close)
+        assert await recv_json(ws) == HINT
+        mock(srv).cursor = INSIDE  # now the user really clicks into the box
+        await send_json(ws, type="click", button="left")
+        assert await recv_json(ws) == OPEN
+
+
+async def test_native_edit_click_opens_even_outside_rect(make_server: ServerFactory) -> None:
+    probe = SwitchProbe(True, framework="Win32")
+    srv = await make_server(focus_probe_factory=lambda: probe, focus_check_delays=FAST)
+    mock(srv).cursor = OUTSIDE
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        await send_json(ws, type="click", button="left")
+        assert await recv_json(ws) == OPEN
+
+
+async def test_address_bar_shortcuts_open_keyboard(make_server: ServerFactory) -> None:
+    probe = SwitchProbe(True)
+    srv = await make_server(focus_probe_factory=lambda: probe, focus_check_delays=FAST)
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        await send_json(ws, type="key", key="tab")  # plain key: focus moved, no intent to type
+        assert await recv_json(ws) == HINT
+        await send_json(ws, type="key", key="l", modifiers=["ctrl"])
+        assert await recv_json(ws) == OPEN
+        await send_json(ws, type="key", key="t", modifiers=["ctrl"])  # re-asserted
+        assert await recv_json(ws) == OPEN
+        await send_json(ws, type="key", key="w", modifiers=["ctrl"])  # not an address-bar shortcut
+        await asyncio.sleep(0.1)
+        await sync(ws)
+    assert not any(probe.detailed)  # key triggers never read rectangles
+
+
+async def test_phone_mode_manual_and_disabled(make_server: ServerFactory) -> None:
+    probe = SwitchProbe(True)
+    srv = await make_server(focus_probe_factory=lambda: probe, focus_check_delays=FAST)
+    mock(srv).cursor = INSIDE
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        assert srv.keyboard_popup_mode == "smart"  # phone hasn't said anything: PC default
+        await send_json(ws, type="config", sensitivity=1.0, keyboard_popup_mode="manual")
+        await send_json(ws, type="click", button="left")
+        assert await recv_json(ws) == HINT  # manual: badge only, even for a real click
+        assert srv.keyboard_popup_mode == "manual"
+        assert not any(probe.detailed)
+
+        await send_json(ws, type="config", keyboard_popup_mode="disabled")
+        await sync(ws)
+        before = probe.queries
+        for _ in range(3):
+            await send_json(ws, type="click", button="left")
+            await send_json(ws, type="key", key="l", modifiers=["ctrl"])
+        await asyncio.sleep(0.1)
+        await sync(ws)
+        assert probe.queries == before  # zero UI Automation calls while disabled
+        assert srv.sensitivity == 1.0
+
+        await send_json(ws, type="config", keyboard_popup_mode="smart")
+        await send_json(ws, type="click", button="left")
+        assert await recv_json(ws) == OPEN
+    # a new session starts from the PC's setting again
+    async with ws_connect(srv) as ws2:
+        await login(ws2)
+        assert srv.client_popup_mode is None and srv.keyboard_popup_mode == "smart"
+
+
+async def test_pc_mode_is_the_ceiling(make_server: ServerFactory) -> None:
+    probe = SwitchProbe(True)
+    srv = await make_server(focus_probe_factory=lambda: probe, focus_check_delays=FAST)
+    srv.config.keyboard_popup_mode = "manual"
+    mock(srv).cursor = INSIDE
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        await send_json(ws, type="config", keyboard_popup_mode="smart")
+        await send_json(ws, type="click", button="left")
+        assert await recv_json(ws) == HINT
+
+
+async def test_bad_popup_mode_is_rejected(make_server: ServerFactory) -> None:
+    srv = await make_server(auth=False, focus_probe_factory=SwitchProbe, focus_check_delays=FAST)
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        await send_json(ws, type="config", keyboard_popup_mode="always")
+        err = await recv_json(ws)
+        assert err["type"] == "error" and err["code"] == "INVALID_PAYLOAD"
+        assert srv.client_popup_mode is None
 
 
 async def test_focus_detection_disabled_by_config(make_server: ServerFactory) -> None:
-    cfg = ServerConfig(host="127.0.0.1", ws_port=0, auth_enabled=False, focus_detection_enabled=False)
+    cfg = ServerConfig(host="127.0.0.1", ws_port=0, auth_enabled=False, keyboard_popup_mode="disabled")
     srv = PcRemoteServer(cfg, LoggingMockInputController(), hostname="TEST-PC",
                          focus_probe_factory=SwitchProbe, focus_check_delays=FAST)
     assert srv.focus is None
@@ -493,9 +613,11 @@ async def test_focus_detection_disabled_by_config(make_server: ServerFactory) ->
     try:
         async with ws_connect(srv) as ws:
             await login(ws)
+            await send_json(ws, type="config", keyboard_popup_mode="smart")  # can't override the PC
             await send_json(ws, type="click", button="left")
             await asyncio.sleep(0.1)
             await sync(ws)
+            assert srv.keyboard_popup_mode == "disabled"
     finally:
         await srv.stop()
 
@@ -506,12 +628,12 @@ async def test_new_session_hears_current_focus(make_server: ServerFactory) -> No
     async with ws_connect(srv) as ws1:
         await login(ws1)
         await send_json(ws1, type="key", key="tab")
-        assert await recv_json(ws1) == {"type": "focus", "text_input": True}
+        assert await recv_json(ws1) == HINT
         async with ws_connect(srv) as ws2:
             await login(ws2)
             await wait_closed(ws1)  # 4002 takeover
             await send_json(ws2, type="key", key="tab")  # unchanged focus, but new phone
-            assert await recv_json(ws2) == {"type": "focus", "text_input": True}
+            assert await recv_json(ws2) == HINT
 
 
 async def test_focus_watcher_stopped_with_server(make_server: ServerFactory) -> None:

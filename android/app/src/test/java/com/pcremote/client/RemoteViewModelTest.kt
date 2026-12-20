@@ -9,7 +9,9 @@ import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.LoopbackMockTransport
 import com.pcremote.client.protocol.ConfigMessage
 import com.pcremote.client.protocol.ErrorMessage
+import com.pcremote.client.protocol.FocusIntent
 import com.pcremote.client.protocol.FocusMessage
+import com.pcremote.client.protocol.KeyboardPopupMode
 import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.ui.RemoteViewModel
 import kotlinx.coroutines.Dispatchers
@@ -100,7 +102,10 @@ class RemoteViewModelTest {
         assertEquals("192.168.1.100", state.currentHost)
         assertEquals(9876, state.currentPort)
         assertEquals(ConnectionState.Connected("TV-PC", "mock-session-1"), state.connectionState)
-        assertEquals(listOf(ConfigMessage(sensitivity = 1.6f)), transport.getSentMessages())
+        assertEquals(
+            listOf(ConfigMessage(sensitivity = 1.6f, keyboardPopupMode = KeyboardPopupMode.SMART)),
+            transport.getSentMessages(),
+        )
     }
 
     @Test
@@ -153,7 +158,7 @@ class RemoteViewModelTest {
         assertFalse(vm.uiState.value.isConnectionSheetOpen)
         assertNull(vm.uiState.value.errorMessage)
         assertEquals(ConnectionState.Connected("TV-PC", "mock-session-1"), vm.uiState.value.connectionState)
-        assertTrue(transport.getSentMessages().contains(ConfigMessage(1.0f)))
+        assertTrue(transport.getSentMessages().contains(ConfigMessage(1.0f, KeyboardPopupMode.SMART)))
     }
 
     @Test
@@ -245,7 +250,7 @@ class RemoteViewModelTest {
         runPending()
         assertEquals(2.5f, vm.uiState.value.sensitivity, 0.0001f)
         assertEquals(2.5f, settings.current.sensitivity, 0.0001f)
-        assertEquals(listOf(ConfigMessage(2.5f)), transport.getSentMessages())
+        assertEquals(listOf(ConfigMessage(2.5f, KeyboardPopupMode.SMART)), transport.getSentMessages())
 
         // Scroll speed, natural scroll, haptics, and non-auth server error
         vm.setScrollSpeed(3.0f)
@@ -259,8 +264,14 @@ class RemoteViewModelTest {
         assertEquals("Bad key", vm.uiState.value.errorMessage)
     }
 
-    private fun connectedViewModel(transport: LoopbackMockTransport): RemoteViewModel {
-        val vm = createViewModel(transport, InMemorySettingsStore(AppSettings(lastHost = "192.168.1.100")))
+    private var fakeNowMs = 100_000L
+
+    private fun connectedViewModel(
+        transport: LoopbackMockTransport,
+        settings: InMemorySettingsStore = InMemorySettingsStore(AppSettings(lastHost = "192.168.1.100")),
+    ): RemoteViewModel {
+        val vm = createViewModel(transport, settings)
+        vm.clockMs = { fakeNowMs }
         runPending()
         assertTrue(vm.uiState.value.connectionState is ConnectionState.Connected)
         return vm
@@ -299,8 +310,9 @@ class RemoteViewModelTest {
         assertTrue(vm.uiState.value.isKeyboardSheetOpen)
 
         // Auto-opened, then the user closes it by hand: a later "false" changes nothing,
-        // and the next focused field opens it again.
+        // and the next focused field opens it again (once the re-open cooldown is over).
         vm.setKeyboardSheetOpen(false)
+        fakeNowMs += RemoteViewModel.KEYBOARD_REOPEN_COOLDOWN_MS
         transport.simulateServerMessage(FocusMessage(textInput = true))
         runPending()
         assertTrue(vm.uiState.value.isKeyboardSheetOpen)
@@ -308,6 +320,7 @@ class RemoteViewModelTest {
         transport.simulateServerMessage(FocusMessage(textInput = false))
         runPending()
         assertFalse(vm.uiState.value.isKeyboardSheetOpen)
+        fakeNowMs += RemoteViewModel.KEYBOARD_REOPEN_COOLDOWN_MS
         transport.simulateServerMessage(FocusMessage(textInput = true))
         runPending()
         assertTrue(vm.uiState.value.isKeyboardSheetOpen)
@@ -323,5 +336,142 @@ class RemoteViewModelTest {
         runPending()
         assertFalse(vm.uiState.value.isKeyboardSheetOpen)
         assertEquals(0, vm.uiState.value.keyboardFocusRequest)
+    }
+
+    // ---- M5.1 smart auto-keyboard: Off / Manual / Smart -------------------------------
+
+    private val hint = FocusMessage(textInput = true, intent = FocusIntent.HINT)
+    private val open = FocusMessage(textInput = true, intent = FocusIntent.OPEN)
+    private val gone = FocusMessage(textInput = false)
+
+    @Test
+    fun smartMode_opensOnlyForOpenIntent_hintShowsBadge() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        assertEquals(KeyboardPopupMode.SMART, vm.uiState.value.keyboardPopupMode)
+
+        // ChatGPT sidebar button: the page focused the prompt box by script
+        transport.simulateServerMessage(hint)
+        runPending()
+        assertFalse(vm.uiState.value.isKeyboardSheetOpen)
+        assertTrue(vm.uiState.value.showKeyboardHint)
+
+        transport.simulateServerMessage(gone)
+        runPending()
+        assertFalse(vm.uiState.value.showKeyboardHint)
+
+        // A real click into the field
+        transport.simulateServerMessage(open)
+        runPending()
+        assertTrue(vm.uiState.value.isKeyboardSheetOpen)
+        assertFalse(vm.uiState.value.showKeyboardHint) // no dot while the sheet is open
+
+        // A hint while the auto-opened sheet is open changes nothing; "false" closes it
+        transport.simulateServerMessage(hint)
+        transport.simulateServerMessage(gone)
+        runPending()
+        assertFalse(vm.uiState.value.isKeyboardSheetOpen)
+
+        // Unknown future intent values are treated like a hint
+        transport.simulateServerMessage(FocusMessage(textInput = true, intent = "maybe"))
+        runPending()
+        assertFalse(vm.uiState.value.isKeyboardSheetOpen)
+        assertTrue(vm.uiState.value.showKeyboardHint)
+    }
+
+    @Test
+    fun manualMode_neverOpensButShowsBadge_andTellsThePc() {
+        val transport = LoopbackMockTransport()
+        val settings = InMemorySettingsStore(AppSettings(lastHost = "192.168.1.100"))
+        val vm = connectedViewModel(transport, settings)
+        transport.clearSentMessages()
+
+        vm.setKeyboardPopupMode(KeyboardPopupMode.MANUAL)
+        runPending()
+        assertEquals(KeyboardPopupMode.MANUAL, settings.current.keyboardPopupMode)
+        assertEquals(listOf(ConfigMessage(1.0f, KeyboardPopupMode.MANUAL)), transport.getSentMessages())
+
+        transport.simulateServerMessage(open)
+        runPending()
+        assertFalse(vm.uiState.value.isKeyboardSheetOpen)
+        assertTrue(vm.uiState.value.showKeyboardHint)
+
+        vm.toggleKeyboardSheet() // the user taps the glowing Keyboard button
+        assertTrue(vm.uiState.value.isKeyboardSheetOpen)
+        assertFalse(vm.uiState.value.showKeyboardHint)
+        transport.simulateServerMessage(gone)
+        runPending()
+        assertTrue(vm.uiState.value.isKeyboardSheetOpen) // opened by hand: stays open
+    }
+
+    @Test
+    fun disabledMode_ignoresFocusCompletely() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        transport.simulateServerMessage(hint)
+        runPending()
+        assertTrue(vm.uiState.value.showKeyboardHint)
+
+        transport.clearSentMessages()
+        vm.setKeyboardPopupMode(KeyboardPopupMode.DISABLED)
+        runPending()
+        assertEquals(listOf(ConfigMessage(1.0f, KeyboardPopupMode.DISABLED)), transport.getSentMessages())
+        assertFalse(vm.uiState.value.showKeyboardHint) // the dot goes away at once
+
+        transport.simulateServerMessage(open) // e.g. an older PcRemote that doesn't know modes
+        runPending()
+        assertFalse(vm.uiState.value.isKeyboardSheetOpen)
+        assertFalse(vm.uiState.value.showKeyboardHint)
+    }
+
+    @Test
+    fun savedMode_isSentWithTheFirstConfig() {
+        val transport = LoopbackMockTransport()
+        val settings = InMemorySettingsStore(
+            AppSettings(lastHost = "192.168.1.100", keyboardPopupMode = KeyboardPopupMode.MANUAL),
+        )
+        val vm = connectedViewModel(transport, settings)
+        assertEquals(KeyboardPopupMode.MANUAL, vm.uiState.value.keyboardPopupMode)
+        assertEquals(listOf(ConfigMessage(1.0f, KeyboardPopupMode.MANUAL)), transport.getSentMessages())
+    }
+
+    @Test
+    fun smartMode_cooldownAfterUserClosedKeyboard() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+
+        transport.simulateServerMessage(open)
+        runPending()
+        assertTrue(vm.uiState.value.isKeyboardSheetOpen)
+
+        vm.setKeyboardSheetOpen(false) // user closes it
+        fakeNowMs += RemoteViewModel.KEYBOARD_REOPEN_COOLDOWN_MS - 100
+        transport.simulateServerMessage(open)
+        runPending()
+        assertFalse(vm.uiState.value.isKeyboardSheetOpen) // too soon: dot only
+        assertTrue(vm.uiState.value.showKeyboardHint)
+
+        fakeNowMs += 200
+        transport.simulateServerMessage(open)
+        runPending()
+        assertTrue(vm.uiState.value.isKeyboardSheetOpen)
+
+        // The toggle button counts as closing too
+        vm.toggleKeyboardSheet()
+        transport.simulateServerMessage(open)
+        runPending()
+        assertFalse(vm.uiState.value.isKeyboardSheetOpen)
+    }
+
+    @Test
+    fun disconnect_clearsKeyboardHint() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        transport.simulateServerMessage(hint)
+        runPending()
+        assertTrue(vm.uiState.value.showKeyboardHint)
+        transport.simulateNetworkDrop()
+        runPending()
+        assertFalse(vm.uiState.value.showKeyboardHint)
     }
 }

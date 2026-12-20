@@ -20,6 +20,7 @@ from websockets.http11 import Request, Response
 from .ballistics import PointerBallistics
 from .config import ServerConfig
 from .focus import DEFAULT_CHECK_DELAYS, FocusProbe, FocusWatcher
+from .focus_rules import effective_popup_mode, is_popup_shortcut
 from .input_backend import InputBackend
 from .media import MediaController
 from .protocol import (
@@ -101,6 +102,7 @@ class PcRemoteServer:
         self.auth_fail_delay = auth_fail_delay
         self.max_auth_attempts = max_auth_attempts
         self.sensitivity = 1.0
+        self.client_popup_mode: str | None = None  # the phone's choice (config message)
         self.active: ServerConnection | None = None
         self._server: Server | None = None
         self._bg: set[asyncio.Task[None]] = set()
@@ -108,13 +110,18 @@ class PcRemoteServer:
         # No controller = media control not offered: requests answer "available": false.
         self.media = media or MediaController(None)
         self.focus: FocusWatcher | None = None
-        if focus_probe_factory is not None and config.focus_detection_enabled:
+        if focus_probe_factory is not None and config.keyboard_popup_mode != "disabled":
             self.focus = FocusWatcher(focus_probe_factory, self._focus_changed,
                                       delays=focus_check_delays or DEFAULT_CHECK_DELAYS)
 
     @property
     def auth_required(self) -> bool:
         return self.config.auth_enabled
+
+    @property
+    def keyboard_popup_mode(self) -> str:
+        """Effective mode for this session: the stricter of PC config and phone."""
+        return effective_popup_mode(self.config.keyboard_popup_mode, self.client_popup_mode)
 
     @property
     def port(self) -> int:
@@ -236,6 +243,7 @@ class PcRemoteServer:
             # Don't await: a dead old socket could stall the new client for close_timeout.
             self._spawn(old.close(CLOSE_REPLACED, "REPLACED_BY_NEW_SESSION"))
         self.sensitivity = 1.0
+        self.client_popup_mode = None
         if self.focus is not None:
             self.focus.reset()
         session_id = secrets.token_hex(4)
@@ -288,17 +296,27 @@ class PcRemoteServer:
             inp.send_text(msg.text)
         elif isinstance(msg, KeyMessage):
             inp.send_key(msg.key, list(msg.modifiers))
-            self._focus_trigger(click=False)
+            self._focus_trigger(shortcut=is_popup_shortcut(msg.key, msg.modifiers))
         elif isinstance(msg, MediaMessage):
             inp.media_action(msg.action)
         elif isinstance(msg, ConfigMessage):
-            self.sensitivity = msg.sensitivity
-            log.info("session sensitivity set to %.2f", msg.sensitivity)
+            self._apply_config(msg)
         elif isinstance(msg, PingMessage):
             return PongMessage(msg.ts)
         elif isinstance(msg, AuthMessage):
             log.debug("ignoring auth on an authenticated session")
         return None
+
+    def _apply_config(self, msg: ConfigMessage) -> None:
+        if msg.sensitivity is not None:
+            self.sensitivity = msg.sensitivity
+            log.info("session sensitivity set to %.2f", msg.sensitivity)
+        if msg.keyboard_popup_mode is not None:
+            self.client_popup_mode = msg.keyboard_popup_mode
+            log.info("phone keyboard popup mode: %s (effective %s)",
+                     msg.keyboard_popup_mode, self.keyboard_popup_mode)
+            if self.focus is not None and self.keyboard_popup_mode == "disabled":
+                self.focus.reset()  # drop pending samples: no UI Automation from here on
 
     def _end_session(self) -> None:
         """Release held input and clear pointer state. Never raises."""
@@ -308,30 +326,42 @@ class PcRemoteServer:
             log.exception("release_all failed")
         self.ballistics.reset()
         self.sensitivity = 1.0
+        self.client_popup_mode = None
         if self.focus is not None:
             self.focus.reset()
 
     # -- text-field focus -> phone keyboard -------------------------------------
 
-    def _focus_trigger(self, *, click: bool) -> None:
-        if self.focus is not None:
-            self.focus.trigger(click=click)
+    def _focus_trigger(self, *, click: bool = False, shortcut: bool = False) -> None:
+        if self.focus is None:
+            return
+        mode = self.keyboard_popup_mode
+        if mode == "disabled":
+            return  # zero UI Automation queries
+        smart = mode == "smart"
+        point = None
+        if click and smart:
+            try:
+                point = self.input.cursor_position()
+            except Exception:
+                log.debug("cursor_position failed", exc_info=True)
+        self.focus.trigger(click=click, shortcut=shortcut, point=point, smart=smart)
 
-    def _focus_changed(self, text_input: bool) -> None:
+    def _focus_changed(self, text_input: bool, intent: str | None = None) -> None:
         """FocusWatcher callback (watcher thread): hop onto the event loop."""
         loop = self._loop
         if loop is None or loop.is_closed():
             return
         try:
-            loop.call_soon_threadsafe(self._send_focus, text_input)
+            loop.call_soon_threadsafe(self._send_focus, text_input, intent)
         except RuntimeError:  # loop shutting down
             pass
 
-    def _send_focus(self, text_input: bool) -> None:
+    def _send_focus(self, text_input: bool, intent: str | None) -> None:
         conn = self.active
-        if conn is None:
+        if conn is None or self.keyboard_popup_mode == "disabled":
             return
-        self._spawn(self._send_quietly(conn, FocusMessage(text_input)))
+        self._spawn(self._send_quietly(conn, FocusMessage(text_input, intent)))
 
     # -- media sessions (browser video etc.) -------------------------------------
 

@@ -28,6 +28,11 @@ MEDIA_SESSION_ACTIONS = frozenset(
     {"query", "play_pause", "play", "pause", "next", "previous", "seek"}
 )
 MEDIA_RESULTS = frozenset({"ok", "failed", "no_session", "unsupported", "unavailable"})
+# Phone keyboard popup modes, least to most automatic (order matters: see focus_rules).
+KEYBOARD_POPUP_MODES = ("disabled", "manual", "smart")
+FOCUS_INTENT_OPEN = "open"  # the user clicked into the field (or Ctrl+L etc.): open the keyboard
+FOCUS_INTENT_HINT = "hint"  # focus moved there by itself (page script, autofocus): badge only
+FOCUS_INTENTS = frozenset({FOCUS_INTENT_OPEN, FOCUS_INTENT_HINT})
 KEYS = frozenset(
     {
         "enter", "escape", "backspace", "delete", "tab", "space",
@@ -101,7 +106,10 @@ class MediaMessage:
 
 @dataclass(frozen=True)
 class ConfigMessage:
-    sensitivity: float
+    """Session settings; a field left out (None) keeps its current value."""
+
+    sensitivity: float | None = None
+    keyboard_popup_mode: str | None = None
 
 
 @dataclass(frozen=True)
@@ -156,9 +164,15 @@ class ErrorMessage:
 
 @dataclass(frozen=True)
 class FocusMessage:
-    """Keyboard focus on the PC moved into (``True``) or out of a text field."""
+    """Keyboard focus on the PC moved into (``True``) or out of a text field.
+
+    ``intent`` (only with ``text_input: true``) says whether the phone should open
+    its keyboard (``"open"``) or just show a badge (``"hint"``). Old servers omit
+    it, which clients read as ``"open"``.
+    """
 
     text_input: bool
+    intent: str | None = None
 
 
 @dataclass(frozen=True)
@@ -305,10 +319,18 @@ def _p_media(d: dict[str, Any]) -> MediaMessage:
 
 
 def _p_config(d: dict[str, Any]) -> ConfigMessage:
-    s = _float(d, "sensitivity")
-    if not SENSITIVITY_MIN <= s <= SENSITIVITY_MAX:
-        raise _invalid(f"Field 'sensitivity' must be in [{SENSITIVITY_MIN}, {SENSITIVITY_MAX}]")
-    return ConfigMessage(sensitivity=s)
+    s: float | None = None
+    if d.get("sensitivity") is not None:
+        s = _float(d, "sensitivity")
+        if not SENSITIVITY_MIN <= s <= SENSITIVITY_MAX:
+            raise _invalid(f"Field 'sensitivity' must be in [{SENSITIVITY_MIN}, {SENSITIVITY_MAX}]")
+    mode: str | None = None
+    if d.get("keyboard_popup_mode") is not None:
+        mode = _choice(d, "keyboard_popup_mode", frozenset(KEYBOARD_POPUP_MODES),
+                       "keyboard_popup_mode")
+    if s is None and mode is None:
+        raise _invalid("config needs 'sensitivity' and/or 'keyboard_popup_mode'")
+    return ConfigMessage(sensitivity=s, keyboard_popup_mode=mode)
 
 
 def _p_ping(d: dict[str, Any]) -> PingMessage:
@@ -394,7 +416,10 @@ def serialize_server_message(msg: ServerMessage) -> str:
     if isinstance(msg, ErrorMessage):
         return _dumps({"type": "error", "code": msg.code, "message": msg.message})
     if isinstance(msg, FocusMessage):
-        return _dumps({"type": "focus", "text_input": msg.text_input})
+        focus: dict[str, Any] = {"type": "focus", "text_input": msg.text_input}
+        if msg.text_input and msg.intent is not None:
+            focus["intent"] = msg.intent
+        return _dumps(focus)
     if isinstance(msg, MediaStateMessage):
         return _dumps({"type": "media_state", "available": msg.available,
                        "sessions": [_media_session_dict(s) for s in msg.sessions],
@@ -421,7 +446,12 @@ def serialize_client_message(msg: ClientMessage) -> str:
     if isinstance(msg, MediaMessage):
         return _dumps({"type": "media", "action": msg.action})
     if isinstance(msg, ConfigMessage):
-        return _dumps({"type": "config", "sensitivity": msg.sensitivity})
+        cfg: dict[str, Any] = {"type": "config"}
+        if msg.sensitivity is not None:
+            cfg["sensitivity"] = msg.sensitivity
+        if msg.keyboard_popup_mode is not None:
+            cfg["keyboard_popup_mode"] = msg.keyboard_popup_mode
+        return _dumps(cfg)
     if isinstance(msg, PingMessage):
         return _dumps({"type": "ping", "ts": msg.ts})
     if isinstance(msg, MediaSessionMessage):
@@ -453,7 +483,7 @@ def parse_server_message(raw: str) -> ServerMessage:
         if t == "error":
             return ErrorMessage(code=d["code"], message=d["message"])
         if t == "focus":
-            return FocusMessage(text_input=d["text_input"])
+            return FocusMessage(text_input=d["text_input"], intent=d.get("intent"))
         if t == "media_state":
             return MediaStateMessage(
                 available=d["available"],

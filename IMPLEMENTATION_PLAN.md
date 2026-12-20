@@ -339,6 +339,7 @@ Once Phases 2 and 3 pass all automated tests, execute the following validation s
   * Clicking the ChatGPT sidebar hamburger (open and close) in Brave does **not** open it (badge at most).
   * `disabled` performs zero UIA calls (asserted with a counting fake probe); old Android clients keep working against the new server and vice versa.
 * **Required Tests:** fake probe + fake rect unit tests (click inside/outside rect, shortcut -> omnibox, script focus after button click, autofocus on page load, mode switching), server test for `config.keyboard_popup_mode`, Android ViewModel tests for the three modes and the cooldown.
+* **Status:** **Implemented (2026-12-20)**, awaiting the real-PC acceptance run (Brave + ChatGPT, Google/YouTube search, Notepad, `Ctrl+T`/`Ctrl+L`). Choices beyond the spec: the new pure module `focus_rules.py` holds the rules (`focus.py` re-exports the old names); a click within 12 physical px of the field still counts as "inside" (search boxes have padding/icons); "native" = UIA `FrameworkId` not `Chrome`/`Gecko`; rectangle + framework are read only for clicks in `smart` mode (key triggers and `manual` cost no extra UIA calls); the effective mode is the stricter of the PC setting and the phone's; the desktop window keeps an on/off switch (on = `smart`, off = `disabled`) and the 3-way choice lives on the phone; `KeyboardSheet.kt` needed no change.
 
 ---
 

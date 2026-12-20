@@ -1,11 +1,13 @@
 package com.pcremote.client.ui.controls
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -71,6 +74,8 @@ fun QuickControlsDock(
     onSendMessage: (ClientMessage) -> Boolean,
     onToggleKeyboard: () -> Unit,
     modifier: Modifier = Modifier,
+    /** A PC text field is focused but the keyboard didn't pop up (Manual / Smart mode): show a dot. */
+    keyboardHint: Boolean = false,
 ) {
     val haptic = LocalHapticFeedback.current
     val currentHapticsEnabled by rememberUpdatedState(hapticsEnabled)
@@ -156,6 +161,8 @@ fun QuickControlsDock(
                     icon = Icons.Default.Keyboard,
                     testTag = "btn_keyboard",
                     highlighted = isKeyboardOpen,
+                    badge = keyboardHint && !isKeyboardOpen,
+                    badgeTestTag = "keyboard_hint_badge",
                     onClick = {
                         if (currentHapticsEnabled) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -174,6 +181,8 @@ private fun RowScope.DockTapButton(
     icon: ImageVector,
     testTag: String,
     highlighted: Boolean = false,
+    badge: Boolean = false,
+    badgeTestTag: String = "${testTag}_badge",
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(14.dp)
@@ -203,13 +212,25 @@ private fun RowScope.DockTapButton(
         shape = shape,
         color = containerColor,
         contentColor = contentColor,
-        border = BorderStroke(1.dp, borderColor),
+        border = BorderStroke(1.dp, if (badge) MaterialTheme.colorScheme.tertiary else borderColor),
     ) {
-        DockButtonContent(
-            label = label,
-            icon = icon,
-            contentColor = contentColor,
-        )
+        Box(contentAlignment = Alignment.Center) {
+            DockButtonContent(
+                label = label,
+                icon = icon,
+                contentColor = contentColor,
+            )
+            if (badge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                        .size(8.dp)
+                        .background(MaterialTheme.colorScheme.tertiary, CircleShape)
+                        .testTag(badgeTestTag),
+                )
+            }
+        }
     }
 }
 

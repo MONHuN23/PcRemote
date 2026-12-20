@@ -5,6 +5,7 @@ import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.OkHttpWebSocketTransport
 import com.pcremote.client.protocol.ClickMessage
 import com.pcremote.client.protocol.ConfigMessage
+import com.pcremote.client.protocol.KeyboardPopupMode
 import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.KeyModifier
 import com.pcremote.client.protocol.MediaAction
@@ -74,7 +75,7 @@ class LiveBackendIntegrationTest {
             }
             assertTrue("Expected Connected state, got $connected", connected is ConnectionState.Connected)
 
-            assertTrue(transport.send(ConfigMessage(sensitivity = 1.25f)))
+            assertTrue(transport.send(ConfigMessage(sensitivity = 1.25f, keyboardPopupMode = KeyboardPopupMode.SMART)))
             assertTrue(transport.send(MoveMessage(dx = 2.0f, dy = -1.5f, dt = 8)))
             assertTrue(transport.send(ClickMessage(button = MouseButton.LEFT, count = 1)))
             assertTrue(transport.send(ScrollMessage(dx = 0f, dy = -0.5f)))

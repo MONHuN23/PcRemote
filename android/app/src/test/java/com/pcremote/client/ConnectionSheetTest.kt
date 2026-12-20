@@ -1,6 +1,8 @@
 package com.pcremote.client
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -9,6 +11,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import com.pcremote.client.data.DiscoveredHost
 import com.pcremote.client.data.transport.ConnectionState
+import com.pcremote.client.protocol.KeyboardPopupMode
 import com.pcremote.client.ui.UiState
 import com.pcremote.client.ui.connection.ConnectionSheetContent
 import com.pcremote.client.ui.connection.SettingsSheetContent
@@ -138,14 +141,41 @@ class ConnectionSheetTest {
 
         composeRule.onNodeWithTag("slider_sensitivity").assertIsDisplayed()
         composeRule.onNodeWithTag("slider_scroll_speed").assertIsDisplayed()
-        composeRule.onNodeWithTag("switch_natural_scroll").performClick()
-        composeRule.onNodeWithTag("switch_haptics").performClick()
-        composeRule.onNodeWithTag("btn_reconnect").performClick()
-        composeRule.onNodeWithTag("btn_switch_pc").performClick()
+        composeRule.onNodeWithTag("switch_natural_scroll").performScrollTo().performClick()
+        composeRule.onNodeWithTag("switch_haptics").performScrollTo().performClick()
+        composeRule.onNodeWithTag("btn_reconnect").performScrollTo().performClick()
+        composeRule.onNodeWithTag("btn_switch_pc").performScrollTo().performClick()
 
         assertEquals(false, naturalScrollSet)
         assertEquals(false, hapticsSet)
         assertTrue(reconnectClicks == 1)
         assertTrue(switchPcClicks == 1)
+    }
+
+    @Test
+    fun settingsSheet_autoKeyboardModeChips() {
+        var picked: KeyboardPopupMode? = null
+
+        composeRule.setContent {
+            PcRemoteTheme {
+                SettingsSheetContent(
+                    uiState = UiState(keyboardPopupMode = KeyboardPopupMode.SMART),
+                    onSensitivityChange = {},
+                    onScrollSpeedChange = {},
+                    onNaturalScrollChange = {},
+                    onHapticsEnabledChange = {},
+                    onReconnect = {},
+                    onSwitchPc = {},
+                    onKeyboardPopupModeChange = { picked = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("popup_mode_smart").performScrollTo().assertIsSelected()
+        composeRule.onNodeWithTag("popup_mode_description").assertTextContains("Ctrl+T", substring = true)
+        composeRule.onNodeWithTag("popup_mode_manual").performScrollTo().performClick()
+        assertEquals(KeyboardPopupMode.MANUAL, picked)
+        composeRule.onNodeWithTag("popup_mode_disabled").performScrollTo().performClick()
+        assertEquals(KeyboardPopupMode.DISABLED, picked)
     }
 }

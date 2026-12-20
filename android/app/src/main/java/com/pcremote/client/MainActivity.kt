@@ -123,6 +123,7 @@ class MainActivity : ComponentActivity() {
                             onScrollSpeedChange = viewModel::setScrollSpeed,
                             onNaturalScrollChange = viewModel::setNaturalScroll,
                             onHapticsEnabledChange = viewModel::setHapticsEnabled,
+                            onKeyboardPopupModeChange = viewModel::setKeyboardPopupMode,
                             onReconnect = viewModel::reconnect,
                             onSwitchPc = viewModel::openConnectionSheet,
                             onDismiss = viewModel::dismissSettingsSheet,

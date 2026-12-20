@@ -23,6 +23,8 @@ CLIENT_EXAMPLES = [
     ('{"type":"key","key":"t","modifiers":["ctrl"]}', KeyMessage("t", ("ctrl",))),
     ('{"type":"media","action":"volume_up"}', MediaMessage("volume_up")),
     ('{"type":"config","sensitivity":1.25}', ConfigMessage(1.25)),
+    ('{"type":"config","sensitivity":1.25,"keyboard_popup_mode":"smart"}', ConfigMessage(1.25, "smart")),
+    ('{"type":"config","keyboard_popup_mode":"disabled"}', ConfigMessage(None, "disabled")),
     ('{"type":"ping","ts":1734601234567}', PingMessage(1734601234567)),
 ]
 
@@ -33,7 +35,9 @@ SERVER_EXAMPLES = [
     ('{"type":"pong","ts":1734601234567}', PongMessage(1734601234567)),
     ('{"type":"error","code":"INVALID_PAYLOAD","message":"Unsupported key identifier: \'capslock\'"}',
      ErrorMessage("INVALID_PAYLOAD", "Unsupported key identifier: 'capslock'")),
-    ('{"type":"focus","text_input":true}', FocusMessage(True)),
+    ('{"type":"focus","text_input":true}', FocusMessage(True)),  # pre-M5.1 server
+    ('{"type":"focus","text_input":true,"intent":"open"}', FocusMessage(True, "open")),
+    ('{"type":"focus","text_input":true,"intent":"hint"}', FocusMessage(True, "hint")),
     ('{"type":"focus","text_input":false}', FocusMessage(False)),
 ]
 
@@ -159,9 +163,23 @@ def test_nan_inf_rejected(raw):
     {"type": "auth", "pin": 1234},
     {"type": "auth", "pin": "1" * 100},
     {"type": "config"},
+    {"type": "config", "sensitivity": None, "keyboard_popup_mode": None},
+    {"type": "config", "keyboard_popup_mode": "always"},
+    {"type": "config", "keyboard_popup_mode": 1},
 ])
 def test_invalid_payload(payload):
     assert code_of(json.dumps(payload)) == "INVALID_PAYLOAD"
+
+
+def test_config_null_mode_means_unchanged():
+    # kotlinx encodes an unset optional as null: treat it like a missing field
+    m = parse_client_message('{"type":"config","sensitivity":1.0,"keyboard_popup_mode":null}')
+    assert m == ConfigMessage(1.0, None)
+
+
+def test_focus_false_never_carries_intent():
+    assert json.loads(serialize_server_message(FocusMessage(False, "open"))) == {
+        "type": "focus", "text_input": False}
 
 
 def test_duplicate_modifiers_deduped():
@@ -212,7 +230,8 @@ def test_missing_pin_generated_and_saved(tmp_path):
     '{"pin": "12"}', '{"pin": 1234}', '{"ws_port": 0}', '{"ws_port": "9876"}', '{"ws_port": 70000}',
     '{"mouse_mode": "teleport"}', '{"auth_enabled": "yes"}', '[]', '{"ballistics": 3}',
     '{"ballistics": {"v_low": 200}}', '{"ballistics": {"power": "x"}}', 'garbage',
-    '{"focus_detection_enabled": 1}',
+    '{"focus_detection_enabled": 1}', '{"keyboard_popup_mode": "always"}',
+    '{"keyboard_popup_mode": false}',
 ])
 def test_invalid_config_raises(tmp_path, bad):
     p = tmp_path / "config.json"
@@ -274,5 +293,21 @@ def test_focus_detection_config(tmp_path):
     args = cfgmod.build_arg_parser().parse_args(["--config", str(p), "--no-focus-detect"])
     p.write_text('{"pin": "1234"}')
     c = cfgmod.apply_cli_overrides(cfgmod.load_config(args.config), args)
-    assert c.focus_detection_enabled is False
+    assert c.focus_detection_enabled is False and c.keyboard_popup_mode == "disabled"
     assert "focus_detection_enabled" not in p.read_text()  # CLI override not persisted
+    assert "keyboard_popup_mode" not in p.read_text()
+
+
+@pytest.mark.parametrize("data,mode", [
+    ({}, "smart"),                                                   # default
+    ({"focus_detection_enabled": True}, "smart"),                    # v0.1.x config
+    ({"focus_detection_enabled": False}, "disabled"),                # v0.1.x "off" maps to disabled
+    ({"keyboard_popup_mode": "manual"}, "manual"),
+    ({"focus_detection_enabled": False, "keyboard_popup_mode": "smart"}, "smart"),  # new key wins
+])
+def test_keyboard_popup_mode_config(data, mode):
+    c = cfgmod.config_from_dict(data)
+    assert c.keyboard_popup_mode == mode
+    assert c.focus_detection_enabled is (mode != "disabled")
+    d = cfgmod.config_to_dict(c)
+    assert d["keyboard_popup_mode"] == mode and "focus_detection_enabled" not in d
