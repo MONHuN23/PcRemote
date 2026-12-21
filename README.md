@@ -10,26 +10,29 @@ No cloud accounts, no subscriptions, no custom kernel drivers, and no bloat—ju
 
 ### Pointer & Touchpad
 * **Adaptive 3-Zone Pointer Ballistics:** Velocity-based acceleration calculated in physical `mm/s` with sub-pixel remainder accumulation. Effortlessly sweep across a 4K TV with a quick flick, or make micro-precision adjustments on tiny browser buttons without Windows OS double-acceleration.
-* **Drag Lock:** Double-tap to lock a drag across multiple strokes, lift your finger as needed, and tap again to drop. Classic instant-click mode is also supported.
-* **Customizable Gesture Presets:** Configure two-finger tap (Right click, Middle click, Play/Pause), three-finger tap (Keyboard, Play/Pause, Mute, Fullscreen), and three-finger horizontal swipe (Browser Back/Forward or Seek −15/+15s).
+* **Sensitivity, Scrolling & Haptics:** Fine-tune **Pointer Sensitivity** and **Scroll Speed**, toggle **Natural Scrolling**, and enable optional **Haptic Feedback** for taps, drags, and controls.
+* **Drag Lock & Quick Double-Click:** Supports tap-to-click, hold-to-drag, and double-tap **Drag Lock** across multiple strokes, plus a floating **Double click** button on the touchpad for steady clicks on a TV.
+* **Customizable Gesture Presets:** Configure two-finger tap (Right click, Middle click, Play/Pause), three-finger tap (Keyboard, Play/Pause, Mute, Fullscreen), and three-finger horizontal swipe (Browser Back/Forward or Seek −15/+15s), with one-tap reset.
 * **Pinch-to-Zoom & High-Res Scrolling:** Smooth two-finger vertical/horizontal scrolling and pinch/spread page zoom (`Ctrl+Plus` / `Ctrl+Minus`).
+* **Bottom Quick-Action Bar:** Dedicated one-tap buttons right below the touchpad for `Back`, `Forward`, `Scroll Up/Down`, system volume (`Vol -`, `Mute`, `Vol +`), and `Keyboard`.
 * **Safe Session Cleanup:** Disconnecting, switching apps, or losing Wi-Fi automatically releases any held mouse buttons so you never get stuck in a drag state.
 
 ### Keyboard & Clipboard
 * **Dual-Mode Native Android Keyboard:**
   * **Smart Mode:** Type, swipe, or voice-dictate full queries using your native keyboard (Gboard, Samsung Keyboard, etc.) and send them atomically.
   * **Live Mode:** Stream characters and backspaces immediately with a local preview surface.
-* **Smart Auto-Keyboard:** Automatically opens the phone keyboard (or shows a subtle hint badge) when you click a text field or open a new tab/address bar on Windows. Configurable as *Smart*, *Manual*, or *Off*.
+* **Smart Auto-Keyboard:** Automatically opens the phone keyboard when you tap a text field or press `Ctrl+T` / `Ctrl+L` on Windows, and shows only a subtle dot hint for non-text focus changes. Configurable as *Smart*, *Manual*, or *Off*.
 * **Pinned PC Edits & Custom Shortcuts:** One-tap `Copy`, `Paste`, `Cut`, `Undo`, and customizable navigation/shortcut pills (`Esc`, `Tab`, `Arrows`, `Ctrl+T/W/L`, etc.).
 * **Explicit Plain-Text Clipboard Transfer:** Opt-in, one-shot **Phone → PC** and **PC → Phone** text transfer (requires PC opt-in and PIN authentication). No background syncing or clipboard snooping.
 
 ### Media, Video & Multi-Monitor
-* **Touchpad Playback & State-Aware Fullscreen:** Compact `−15s`, `Play/Pause`, `+15s`, and fullscreen controls right on the touchpad when media is active.
-* **Windows Media Session Integration:** Control browser videos and media apps directly via Windows SMTC without needing window focus. Includes an optional setting to target the selected video window for fullscreen toggles and a **Video** menu for Windows Magnifier zoom.
-* **Multi-Monitor Jump, Lock & Nicknames:** View your display layout map, jump the cursor directly to your TV, lock phone cursor movement to a single display (while keeping your physical desk mouse free), and assign custom nicknames (e.g., *"TV"*).
+* **Auto-Appearing Touchpad Media Controls:** Automatically detects active playback and shows a compact `−15s`, `Play/Pause`, `+15s`, and fullscreen bar in the bottom-left of the touchpad—even when your cursor is on another screen.
+* **Now Playing & System Volume:** Control browser videos and media apps via Windows SMTC without needing window focus. View the source app, title, channel, and live progress bar, skip tracks, seek `±15s`, and adjust system volume (`Vol -`, `Mute`, `Vol +`).
+* **Video & Magnifier Menu:** Toggle or exit fullscreen (with an optional setting to bring the playing video window forward) and zoom around the cursor using Windows Magnifier (`Zoom in`, `Zoom out`, `Zoom off`).
+* **Multi-Monitor Jump, Lock & Nicknames:** View your live display layout map with cursor location, resolution, refresh rate (Hz), and DPI scaling (%). Jump the cursor directly to your TV, lock phone cursor movement to a single display (while keeping your physical desk mouse free), and assign custom nicknames (e.g., *"TCL TV"*).
 
 ### Networking & Security
-* **Zero-Config LAN Discovery:** Automatic UDP subnet broadcast discovery (port `9877`) with manual IP fallback—no mDNS/Bonjour headaches.
+* **Zero-Config LAN Discovery:** Automatic UDP subnet broadcast discovery (port `9877`) with `Rescan`, PIN-lock indicators, manual IP/port fallback, and quick `Reconnect` / `Switch PC` controls—no mDNS/Bonjour headaches.
 * **Low-Latency WebSocket Transport:** Single TCP port (`9876`) with `TCP_NODELAY` enabled for smooth 60–120 Hz tracking.
 * **Simple Home Auth:** Optional 4-digit PIN (entered once and cached per host) plus HTTP `Origin` header rejection to block Cross-Site WebSocket Hijacking from browser tabs.
 * **Desktop App & System Tray:** Runs as a standard (non-elevated) user process with an optional GUI window and system tray icon.
