@@ -309,10 +309,10 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
 
 10. **Media Session Control (`media_session`)** *(added after v0.1.2; optional, backward compatible)*
    * Controls an app's media session through Windows' System Media Transport Controls (the same list the Windows media flyout shows): the app itself plays/pauses/seeks, so a browser video stays in its tab, needs no fullscreen, no window focus and no keystrokes. A browser is **one** session that follows its most recently playing tab.
-   * `action`: `"query" | "play_pause" | "play" | "pause" | "next" | "previous" | "seek"`.
+   * `action`: `"query" | "play_pause" | "play" | "pause" | "next" | "previous" | "seek"`. When the server advertises `can_target_fullscreen: true`, `"toggle_fullscreen"` and `"exit_fullscreen"` are also available. They require an explicit session ID and never fall back to another player. With the phone setting enabled, Windows matches the selected media title and browser to a unique visible window, brings it forward on its current display, then sends F or Esc only while that same window is foreground. The pointer stays in place. A background tab, ambiguous title or denied activation can prevent the action.
    * `session`: optional string (`1..256` chars), an `id` from the last `media_state`; `null`/missing lets the server pick: the only playing session, with several playing Windows' current one, else the current/first one.
    * `offset`: `float` seconds, required for `seek` (relative jump, non-zero, `|offset| <= 3600`; `-15` = back 15 s), ignored otherwise.
-   * The server always answers with `media_state` (§6.5 item 5), after a command ~0.35 s later so the new state is visible. A `query` arriving while another is still running is dropped. Clients poll `query` (~1.5 s) only while their media UI is open.
+   * The server always answers with `media_state` (§6.5 item 5), after a command ~0.35 s later so the new state is visible. A `query` arriving while another is still running is dropped. Android polls `query` (~1.5 s) while connected in the foreground to keep touchpad playback controls and the Media card current.
    ```json
    {
      "type": "media_session",
@@ -407,7 +407,9 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * `available`: `false` when the PC can't offer media control (not Windows, `"media_control_enabled": false` / `--no-media-control`, or WinRT failed to load); `sessions` is then empty.
    * `sessions`: every media session: `id` (the app's AppUserModelID, e.g. `chrome.exe`; `#2`, `#3`... appended for duplicates), `app` (friendly name), `title`, `artist`, `status` (`playing | paused | stopped | changing | opened | closed | unknown`), `position`/`duration` (seconds, rounded to 0.1, extrapolated to "now" while playing; `null` when the app reports no timeline), `can_play_pause`, `can_seek`, `can_next`, `can_previous`, `current` (Windows' current session).
    * `target`: the session id commands without `session` go to (`null` when there is none).
-   * `result`: `null` for `query`; for commands `"ok" | "failed" | "no_session" | "unsupported" | "unavailable"`.
+   * `result`: `null` for `query`; for playback commands `"ok" | "failed" | "no_session" | "unsupported" | "unavailable"`. Targeted fullscreen replies use `"fullscreen_ok" | "fullscreen_no_session" | "fullscreen_window_not_found" | "fullscreen_focus_denied" | "fullscreen_failed" | "fullscreen_busy" | "fullscreen_unavailable"` and contain no session snapshot. Success means the key was sent.
+   * Optional `can_target_fullscreen: true` on snapshots advertises targeted fullscreen. An absent field means unavailable.
+   * Optional `video_fullscreen` describes the snapshot's `target`. It is `true` for a matched borderless browser window covering its monitor and `false` for a matched window in normal view. Omitted means Windows could not determine the state or the server does not report it. Reading the state does not request focus.
    * Older servers answer `media_session` with `error` `UNKNOWN_TYPE`; clients should treat that as "media control not supported" (the Android app shows an update hint instead of an error banner).
    ```json
    {
@@ -532,7 +534,17 @@ PcRemote/
 
 ## 10. Current Project Status
 
-**21 December 2026 — Improvement bundle A–E.** [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) supersedes the historical plan. Implemented mouse recovery, endpoint-bound PIN storage, session cleanup, Drag Lock, local Live preview, draft recovery, PC edits and accessibility changes. The approved v1 extension in §§6.3–6.5 permits only explicit plain-text transfers.
+**M7.6 — State-aware fullscreen shortcut.** The touchpad has one fullscreen button and labeled −15s/+15s seek controls. The backend reports the selected browser window's observed fullscreen state when it can match the video to a window. An unknown state uses the generic toggle. Android passed 127 tests with one opt-in loopback skipped. Windows passed 604 tests with six skips. Both packages built. Phone and TV acceptance remain with the user.
+
+**M7.5 — Quick fullscreen and targeted video window.** Toggle fullscreen and Exit fullscreen are available beside the touchpad playback controls. The optional **Focus video for fullscreen** setting sends a targeted media command when the backend advertises the capability. The server resolves the selected browser window on the media worker and verifies foreground focus before sending the key. Android passed 126 tests with one opt-in loopback skipped. Windows passed 603 tests with six skips. Both packages built. Phone and multi-monitor acceptance remain with the user.
+
+**M7.4 — Touchpad playback and page zoom.** The touchpad shows compact seek and play/pause controls for the selected playing or paused media session. Pinch and spread send atomic Ctrl+Minus and Ctrl+Plus key messages to the focused browser. Android automation passed 125 tests with one opt-in loopback skipped. The debug APK built. Windows automation passed 596 tests with six skips, counting the registry check that passed outside the sandbox. Phone and TV acceptance remain with the user.
+
+**UI polish — written gates passed.** Android shares one ordered, fixed shortcut preference between Smart and Live, keeps PC edit pinned, and renders Live feedback inside the native typing surface. Media and Displays have pinned headers and height-limited scrolling bodies. Numbered map tiles match display rows by position while all actions continue targeting the display ID. Card Back uses the existing close paths. See [UI decisions](docs/frontend/keyboard-and-ui.md#reach-and-accessibility).
+
+The complete Android suite passed twice (123 tests each, zero skips), with an isolated fake-input Windows backend in PIN and no-PIN modes. Debug assembly passed. The Windows suite passed 597 tests with five conditional skips. One-thumb, TalkBack and real IME checks remain assigned to the user.
+
+**21 December 2026 — Improvement bundle A–E.** [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) consolidates the completed improvements and remaining UI, fullscreen, zoom and preset gesture work. Implemented mouse recovery, endpoint-bound PIN storage, session cleanup, Drag Lock, local Live preview, draft recovery, PC edits and accessibility changes. The approved v1 extension in §§6.3–6.5 permits only explicit plain-text transfers.
 
 **Automation passed.** Windows 597 passed, 5 skipped including two platform guards, one foreground-dependent UIA case and two opt-in browser checks. HKCU passed outside the sandbox. Android 115 passed, 1 opt-in test skipped in the normal suite. Debug APK built. That integration test passed separately against both PIN and no-PIN dry runs using loopback, fake input and memory clipboard.
 
@@ -558,3 +570,6 @@ PcRemote/
 * **Phase 5 backend gate:** 560 passed, 6 conditionally skipped, and 1 existing HKCU Run-key test blocked by sandbox permissions. `backend/dist/PcRemote.exe` built with the GUI and WinRT media dependencies.
 * **Phase 5 Android gate:** 93 unit and Robolectric tests passed. The written opt-in dry-run integration passed separately against the Windows backend, including the mock TV's rename and reset. `assembleDebug` built `android/app/build/outputs/apk/debug/app-debug.apk`.
 * **Phase 6 (TV remote mode, decided 2026-12-19):** **PLANNED (late)** — Android-only TCL Google TV remote over Wi-Fi (Android TV Remote protocol v2: mTLS + PIN pairing + Protobuf, TV link only), M6.1 D-pad/volume, M6.2 text input. Needs a recorded `AGENTS.md` §5.1 exception before coding; the PC link is unchanged. See `IMPLEMENTATION_PLAN.md` Phase 6.
+
+* **M7.2** Media’s Video menu uses session-bound atomic key messages independently of media selection. Focused media and keyboard checks passed. TV and keyboard-layout acceptance is pending.
+* **M7.3** Android stores the three fixed gesture presets separately from Drag Lock. Reset preserves its migration state. Three-finger taps use the existing 220 ms multi-touch window and 4.5 mm slop. Horizontal swipes require all three fingers to travel at least 8 mm in the same direction with horizontal travel at least twice vertical travel. Seek uses media-session commands and reports unavailable players. Automated gates passed. Phone accessibility and TV checks remain open.

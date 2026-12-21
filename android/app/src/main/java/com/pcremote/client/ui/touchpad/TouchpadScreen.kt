@@ -15,6 +15,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,9 +68,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.protocol.ClientMessage
+import com.pcremote.client.protocol.KeyMessage
+import com.pcremote.client.protocol.MediaSessionAction
 import com.pcremote.client.ui.DisplayUiState
 import com.pcremote.client.ui.UiState
 import com.pcremote.client.ui.controls.QuickControlsDock
+import com.pcremote.client.ui.media.QuickPlaybackControls
 import com.pcremote.client.ui.theme.AccentBlue
 import com.pcremote.client.ui.theme.StatusConnectedColor
 import com.pcremote.client.ui.theme.StatusConnectingColor
@@ -86,6 +92,8 @@ fun TouchpadScreen(
     onToggleKeyboard: () -> Unit,
     onSendMessage: (ClientMessage) -> Boolean,
     modifier: Modifier = Modifier,
+    onMediaCommand: (MediaSessionAction, Float) -> Boolean = { _, _ -> false },
+    onVideoKey: (KeyMessage) -> Boolean = { onSendMessage(it) },
     onToggleMedia: () -> Unit = {},
     onToggleDisplays: () -> Unit = {},
     registerReset: (((Boolean) -> Unit)?) -> Unit = {},
@@ -102,12 +110,30 @@ fun TouchpadScreen(
         uiState.isMediaSheetOpen, uiState.isDisplaySheetOpen,
     )
     val gestureProcessor = remember(
-        displayMetrics.xdpi, displayMetrics.ydpi, uiState.dragLockEnabled, session, overlays,
+        displayMetrics.xdpi, displayMetrics.ydpi, uiState.dragLockEnabled, uiState.gestures, session, overlays,
     ) {
-        GestureProcessor(displayMetrics.xdpi, displayMetrics.ydpi, uiState.dragLockEnabled)
+        GestureProcessor(displayMetrics.xdpi, displayMetrics.ydpi, uiState.dragLockEnabled, uiState.gestures)
     }
 
     val currentHapticsEnabled by rememberUpdatedState(uiState.hapticsEnabled)
+    val keyboard by rememberUpdatedState(onToggleKeyboard)
+    val mediaCommand by rememberUpdatedState(onMediaCommand)
+    var seekPending by remember(session, overlays) { mutableStateOf(false) }
+    fun unavailable() {
+        android.widget.Toast.makeText(context, "Seek unavailable for this player", android.widget.Toast.LENGTH_SHORT).show()
+    }
+    fun sendSeek(seconds: Float): Boolean {
+        val sent = mediaCommand(MediaSessionAction.SEEK, seconds)
+        seekPending = sent
+        if (!sent) unavailable()
+        return sent
+    }
+    androidx.compose.runtime.LaunchedEffect(uiState.media.lastResultAtMs, uiState.media.supported) {
+        if (seekPending && (!uiState.media.supported || uiState.media.lastResult != null)) {
+            if (!uiState.media.supported || uiState.media.lastResult != "ok") unavailable()
+            seekPending = false
+        }
+    }
     val send by rememberUpdatedState(onSendMessage)
     val lockChanged by rememberUpdatedState(onDragLockChange)
     val releaseFailed by rememberUpdatedState(onReleaseFailure)
@@ -120,6 +146,8 @@ fun TouchpadScreen(
         var success = true
         for (event in events) {
             when (event) {
+                GestureEvent.Keyboard -> if (session != null) keyboard()
+                is GestureEvent.Seek -> sendSeek(event.seconds)
                 is GestureEvent.Message -> {
                     val message = event.message
                     if (!send(message)) {
@@ -205,7 +233,7 @@ fun TouchpadScreen(
             color = Color(0xFF0D111A),
             border = BorderStroke(if (locked) 3.dp else 1.dp, borderColor),
         ) {
-            Box(Modifier.fillMaxSize()) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
                 Box(
                     Modifier.fillMaxSize()
                         .semantics { if (locked) stateDescription = "Dragging · tap to drop" }
@@ -294,18 +322,50 @@ fun TouchpadScreen(
                         .align(Alignment.Center)
                         .testTag("touchpad_hint"),
                 )
-                if (uiState.dragLockEnabled && !isDraggingVisual) {
-                    FilledTonalButton(
-                        onClick = {
-                            if (reset()) dispatchEvents(
-                                listOf(
-                                    GestureEvent.Message(ClickMessage(MouseButton.LEFT, 2)),
-                                    GestureEvent.Haptic(HapticCue.TAP_LIGHT),
-                                ),
-                            )
-                        },
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).testTag("double_click"),
-                    ) { Text("Double click") }
+                if (!isDraggingVisual) {
+                    val playback = uiState.media.targetSession?.takeIf {
+                        session != null && overlays.none { open -> open } &&
+                            uiState.media.supported && uiState.media.available &&
+                            (it.isPlaying || it.status == "paused") && (it.canPlayPause || it.canSeek)
+                    }
+                    if (playback != null) {
+                        Box(Modifier.align(Alignment.BottomStart).padding(8.dp)) {
+                            key(playback.id) {
+                                QuickPlaybackControls(
+                                    target = playback,
+                                    fullscreen = uiState.media.videoFullscreen,
+                                    onCommand = { action, offset ->
+                                        if (reset(true)) {
+                                            val sent = if (action == MediaSessionAction.SEEK) sendSeek(offset)
+                                            else mediaCommand(action, offset)
+                                            if (sent) dispatchEvents(listOf(GestureEvent.Haptic(HapticCue.TAP_LIGHT)))
+                                        }
+                                    },
+                                    onVideoKey = { message ->
+                                        if (reset(true) && onVideoKey(message)) {
+                                            dispatchEvents(listOf(GestureEvent.Haptic(HapticCue.TAP_LIGHT)))
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    if (uiState.dragLockEnabled) {
+                        val stack = playback != null && (maxWidth < 332.dp || LocalDensity.current.fontScale > 1.2f)
+                        FilledTonalButton(
+                            onClick = {
+                                if (reset()) dispatchEvents(
+                                    listOf(
+                                        GestureEvent.Message(ClickMessage(MouseButton.LEFT, 2)),
+                                        GestureEvent.Haptic(HapticCue.TAP_LIGHT),
+                                    ),
+                                )
+                            },
+                            modifier = Modifier.align(Alignment.BottomEnd)
+                                .padding(end = 8.dp, bottom = if (stack) 60.dp else 8.dp)
+                                .testTag("double_click"),
+                        ) { Text("Double click") }
+                    }
                 }
             }
         }
@@ -372,116 +432,121 @@ private fun TopStatusBar(
         )
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Surface(
+    BoxWithConstraints(Modifier.fillMaxWidth().statusBarsPadding()) {
+        val compact = maxWidth < 390.dp || LocalDensity.current.fontScale > 1.2f
+        val showHost = !compact && (!displays.hasChoice || maxWidth >= 480.dp)
+        Row(
             modifier = Modifier
-                .weight(1f, fill = false)
-                .clip(RoundedCornerShape(50))
-                .clickable(role = Role.Button, onClick = onOpenConnectionSheet)
-                .testTag("connection_status_badge"),
-            shape = RoundedCornerShape(50),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Surface(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(RoundedCornerShape(50))
+                    .clickable(role = Role.Button, onClick = onOpenConnectionSheet)
+                    .testTag("connection_status_badge"),
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = statusLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!hostLabel.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.width(6.dp))
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "• $hostLabel",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = statusLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (showHost && !hostLabel.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "• $hostLabel",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
-        }
 
-        Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(8.dp))
 
-        // Displays: only when the PC has 2+ screens (desk monitors + TV). Shows the lock.
-        if (connectionState is ConnectionState.Connected && (displays.hasChoice || displays.locked != null)) {
-            DisplaysChip(displays = displays, isOpen = isDisplaysOpen, onClick = onToggleDisplays)
-            Spacer(modifier = Modifier.width(6.dp))
-        }
+            // Displays: only when the PC has 2+ screens (desk monitors + TV). Shows the lock.
+            if (connectionState is ConnectionState.Connected && (displays.hasChoice || displays.locked != null)) {
+                DisplaysChip(displays = displays, isOpen = isDisplaysOpen, onClick = onToggleDisplays)
+                Spacer(modifier = Modifier.width(6.dp))
+            }
 
-        // Media: play/pause and +/-15 s for the video playing on the PC (no fullscreen needed).
-        Surface(
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .clickable(role = Role.Button, onClick = onToggleMedia)
-                .testTag("btn_media"),
-            shape = RoundedCornerShape(50),
-            color = if (isMediaOpen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-            border = BorderStroke(
-                1.dp,
-                if (isMediaOpen) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                } else {
-                    MaterialTheme.colorScheme.outlineVariant
-                },
-            ),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            // Media: play/pause and +/-15 s for the video playing on the PC (no fullscreen needed).
+            Surface(
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(RoundedCornerShape(50))
+                    .clickable(role = Role.Button, onClick = onToggleMedia)
+                    .testTag("btn_media"),
+                shape = RoundedCornerShape(50),
+                color = if (isMediaOpen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    1.dp,
+                    if (isMediaOpen) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    },
+                ),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayCircle,
+                        contentDescription = if (compact) "Media" else null,
+                        modifier = Modifier.size(18.dp),
+                        tint = if (isMediaOpen) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                    )
+                    if (!compact) Spacer(modifier = Modifier.width(6.dp))
+                    if (!compact) Text(
+                        text = "Media",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (isMediaOpen) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onOpenSettingsSheet,
+                modifier = Modifier.testTag("btn_settings"),
             ) {
                 Icon(
-                    imageVector = Icons.Default.PlayCircle,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                    tint = if (isMediaOpen) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Media",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (isMediaOpen) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = "Settings",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        }
-
-        IconButton(
-            onClick = onOpenSettingsSheet,
-            modifier = Modifier.testTag("btn_settings"),
-        ) {
-            Icon(
-                imageVector = Icons.Default.Settings,
-                contentDescription = "Settings",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }
@@ -498,6 +563,7 @@ private fun DisplaysChip(displays: DisplayUiState, isOpen: Boolean, onClick: () 
     }
     Surface(
         modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(50))
             .clickable(role = Role.Button, onClick = onClick)
             .testTag("btn_displays"),

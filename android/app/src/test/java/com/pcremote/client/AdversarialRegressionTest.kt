@@ -1,5 +1,7 @@
 package com.pcremote.client
 
+import com.pcremote.client.data.KeyboardShortcut
+import com.pcremote.client.data.GesturePreferences
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import com.pcremote.client.data.AppSettings
@@ -215,12 +217,15 @@ class AdversarialRegressionTest {
         val store = object : SettingsStore {
             override val settings: Flow<AppSettings> = delayedSettings
             override suspend fun saveLastHost(host: String, port: Int, pin: String?) = Unit
+            override suspend fun saveShortcuts(value: List<KeyboardShortcut>) = Unit
+            override suspend fun saveGestures(value: GesturePreferences) = Unit
             override suspend fun saveDragLock(enabled: Boolean) = Unit
             override suspend fun saveSensitivity(value: Float) = Unit
             override suspend fun saveScrollSpeed(value: Float) = Unit
             override suspend fun saveNaturalScroll(enabled: Boolean) = Unit
             override suspend fun saveHapticsEnabled(enabled: Boolean) = Unit
             override suspend fun saveKeyboardPopupMode(mode: KeyboardPopupMode) = Unit
+            override suspend fun saveFocusVideoForFullscreen(enabled: Boolean) = Unit
         }
         val vmStore = ViewModelStore()
         val vm = ViewModelProvider(

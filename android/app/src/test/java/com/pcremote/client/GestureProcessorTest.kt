@@ -1,6 +1,12 @@
 package com.pcremote.client
 
+import com.pcremote.client.data.GesturePreferences
+import com.pcremote.client.data.ThreeTap
+import com.pcremote.client.data.ThreeSwipe
+import com.pcremote.client.data.TwoTap
 import com.pcremote.client.protocol.ClickMessage
+import com.pcremote.client.protocol.KeyMessage
+import com.pcremote.client.protocol.KeyModifier
 import com.pcremote.client.protocol.MouseAction
 import com.pcremote.client.protocol.MouseButton
 import com.pcremote.client.protocol.MouseButtonMessage
@@ -23,6 +29,41 @@ class GestureProcessorTest {
 
     private fun ptr(id: Long, x: Float, y: Float, pressed: Boolean = true): TouchPointer =
         TouchPointer(id = id, xPx = x, yPx = y, pressed = pressed)
+
+    @Test
+    fun staggeredChordCommitsOnceAndSuppressesLowerFingerActions() {
+        val prefs = GesturePreferences(TwoTap.MIDDLE, ThreeTap.KEYBOARD, ThreeSwipe.SEEK)
+        val processor = GestureProcessor(254f, 254f, gestures = prefs)
+        fun chord(dx: Float) = listOf(
+            sample(0, ptr(1, 0f, 0f)),
+            sample(15, ptr(1, 0f, 0f), ptr(2, 0f, 0f)),
+            sample(30, ptr(1, 0f, 0f), ptr(2, 0f, 0f), ptr(3, 0f, 0f)),
+            sample(45, ptr(1, dx, 0f), ptr(2, dx, 0f), ptr(3, dx, 0f)),
+            sample(60, ptr(2, dx, 0f)), sample(90),
+        )
+        assertEquals(listOf(GestureEvent.Keyboard), processor.processFrame(chord(12f)))
+        assertTrue(processor.processFrame(chord(60f)).isEmpty())
+        assertEquals(listOf(GestureEvent.Seek(-15f)), processor.processFrame(chord(-100f)))
+        assertEquals(listOf(GestureEvent.Seek(15f)), processor.processFrame(chord(100f)))
+        processor.processFrame(chord(0f).take(3))
+        processor.onCancel()
+        assertTrue(processor.processFrame(listOf(sample(60))).isEmpty())
+        assertTrue(GestureProcessor(254f, 254f).processFrame(chord(0f)).isEmpty())
+        val scrolled = chord(0f).toMutableList().apply {
+            add(2, sample(20, ptr(1, 0f, 80f), ptr(2, 0f, 80f)))
+        }
+        assertTrue(processor.processFrame(scrolled).all { it is GestureEvent.Message && it.message is ScrollMessage })
+    }
+
+    @Test
+    fun twoTapPresetsRespectFinalLiftAndOff() {
+        val trace = listOf(sample(0, ptr(1, 0f, 0f), ptr(2, 0f, 0f)),
+            sample(30, ptr(2, 1f, 0f)), sample(50))
+        fun run(choice: TwoTap) = GestureProcessor(254f, 254f,
+            gestures = GesturePreferences(twoTap = choice)).processFrame(trace)
+        assertEquals(listOf(ClickMessage(MouseButton.MIDDLE, 1)), messages(run(TwoTap.MIDDLE)))
+        assertTrue(run(TwoTap.OFF).isEmpty())
+    }
 
     private fun messages(events: List<GestureEvent>) =
         events.filterIsInstance<GestureEvent.Message>().map { it.message }
@@ -204,6 +245,45 @@ class GestureProcessorTest {
             listOf(sample(64L, ptr(1L, 200f, 200f, pressed = false))),
         )
         assertTrue(finalLift.isEmpty())
+    }
+
+    @Test
+    fun pinchSendsAtomicPageZoomStepsAndIgnoresTheRemainingFinger() {
+        val processor = GestureProcessor(254f, 254f, gestures = GesturePreferences(threeTap = ThreeTap.KEYBOARD))
+        fun fingers(time: Long, spanPx: Float, y: Float = 100f) =
+            sample(time, ptr(1, 150f - spanPx / 2f, y), ptr(2, 150f + spanPx / 2f, y))
+        val spread = processor.processFrame(
+            listOf(fingers(0, 100f), fingers(230, 140f), fingers(240, 160f), fingers(250, 210f)),
+        )
+        val ctrl = listOf(KeyModifier.CTRL)
+        assertEquals(listOf(KeyMessage("plus", ctrl), KeyMessage("plus", ctrl)), messages(spread))
+
+        assertEquals(
+            listOf(KeyMessage("minus", ctrl)),
+            messages(processor.processFrame(listOf(fingers(260, 140f, y = 160f)))),
+        )
+        assertTrue(processor.processFrame(listOf(
+            sample(270, ptr(1, 80f, 160f), ptr(2, 220f, 160f), ptr(3, 150f, 190f)),
+            sample(280, ptr(1, 80f, 190f)),
+            sample(290, ptr(1, 80f, 190f, pressed = false)),
+        )).isEmpty())
+
+        val freshPinch = processor.processFrame(
+            listOf(fingers(300, 180f), fingers(320, 120f), sample(330, ptr(2, 210f, 100f)), sample(340)),
+        )
+        assertEquals(listOf(KeyMessage("minus", ctrl)), messages(freshPinch))
+    }
+
+    @Test
+    fun scrollingKeepsItsModeWhenFingerSpacingChanges() {
+        val processor = GestureProcessor(254f, 254f)
+        val events = processor.processFrame(listOf(
+            sample(0, ptr(1, 100f, 100f), ptr(2, 200f, 100f)),
+            sample(20, ptr(1, 100f, 160f), ptr(2, 200f, 158f)),
+            sample(40, ptr(1, 55f, 180f), ptr(2, 245f, 180f)),
+            sample(60),
+        ))
+        assertTrue(messages(events).single() is ScrollMessage)
     }
 
     @Test

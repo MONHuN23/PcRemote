@@ -23,16 +23,34 @@ private const val UI_SENSITIVITY_MAX = 2.5f
 private fun sanitizeUiScale(value: Float): Float =
     (if (value.isFinite()) value else 1.0f).coerceIn(UI_SENSITIVITY_MIN, UI_SENSITIVITY_MAX)
 
+enum class TwoTap(val label: String) {
+    RIGHT("Right click"), MIDDLE("Middle click"), PLAY("Play/Pause"), OFF("Off")
+}
+enum class ThreeTap(val label: String) {
+    OFF("Off"), KEYBOARD("Keyboard"), PLAY("Play/Pause"), MUTE("Mute"), FULLSCREEN("Fullscreen")
+}
+enum class ThreeSwipe(val label: String) {
+    OFF("Off"), BROWSER("Browser Back / Forward"), SEEK("Seek −15 / +15 seconds")
+}
+data class GesturePreferences(
+    val twoTap: TwoTap = TwoTap.RIGHT,
+    val threeTap: ThreeTap = ThreeTap.OFF,
+    val swipe: ThreeSwipe = ThreeSwipe.OFF,
+)
+
 data class AppSettings(
     val lastHost: String? = null,
     val lastPort: Int = ProtocolConstants.DEFAULT_WS_PORT,
     val savedPin: String? = null,
+    val shortcuts: List<KeyboardShortcut> = KeyboardShortcut.defaults,
+    val gestures: GesturePreferences = GesturePreferences(),
     val dragLockEnabled: Boolean = lastHost.isNullOrBlank(),
     val sensitivity: Float = 1.0f,
     val scrollSpeed: Float = 1.0f,
     val naturalScroll: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val keyboardPopupMode: KeyboardPopupMode = KeyboardPopupMode.SMART,
+    val focusVideoForFullscreen: Boolean = false,
 )
 
 private fun parseKeyboardPopupMode(name: String?): KeyboardPopupMode =
@@ -41,12 +59,15 @@ private fun parseKeyboardPopupMode(name: String?): KeyboardPopupMode =
 interface SettingsStore {
     val settings: Flow<AppSettings>
     suspend fun saveLastHost(host: String, port: Int, pin: String? = null)
+    suspend fun saveShortcuts(value: List<KeyboardShortcut>)
+    suspend fun saveGestures(value: GesturePreferences)
     suspend fun saveDragLock(enabled: Boolean)
     suspend fun saveSensitivity(value: Float)
     suspend fun saveScrollSpeed(value: Float)
     suspend fun saveNaturalScroll(enabled: Boolean)
     suspend fun saveHapticsEnabled(enabled: Boolean)
     suspend fun saveKeyboardPopupMode(mode: KeyboardPopupMode)
+    suspend fun saveFocusVideoForFullscreen(enabled: Boolean)
 }
 
 private val Context.pcRemoteDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -58,6 +79,10 @@ class DataStoreSettingsStore(
 ) : SettingsStore {
 
     private object Keys {
+        val SHORTCUTS = stringPreferencesKey("keyboard_shortcuts")
+        val TWO_TAP = stringPreferencesKey("two_tap")
+        val THREE_TAP = stringPreferencesKey("three_tap")
+        val THREE_SWIPE = stringPreferencesKey("three_swipe")
         val DRAG_LOCK = booleanPreferencesKey("drag_lock")
         val LAST_HOST = stringPreferencesKey("last_host")
         val LAST_PORT = intPreferencesKey("last_port")
@@ -67,11 +92,18 @@ class DataStoreSettingsStore(
         val NATURAL_SCROLL = booleanPreferencesKey("natural_scroll")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val KEYBOARD_POPUP_MODE = stringPreferencesKey("keyboard_popup_mode")
+        val FOCUS_VIDEO_FOR_FULLSCREEN = booleanPreferencesKey("focus_video_for_fullscreen")
     }
 
     override val settings: Flow<AppSettings> = context.pcRemoteDataStore.data.map { prefs ->
         AppSettings(
             lastHost = prefs[Keys.LAST_HOST],
+            shortcuts = KeyboardShortcut.decode(prefs[Keys.SHORTCUTS]),
+            gestures = GesturePreferences(
+                TwoTap.entries.find { it.name == prefs[Keys.TWO_TAP] } ?: TwoTap.RIGHT,
+                ThreeTap.entries.find { it.name == prefs[Keys.THREE_TAP] } ?: ThreeTap.OFF,
+                ThreeSwipe.entries.find { it.name == prefs[Keys.THREE_SWIPE] } ?: ThreeSwipe.OFF,
+            ),
             dragLockEnabled = prefs[Keys.DRAG_LOCK] ?: prefs[Keys.LAST_HOST].isNullOrBlank(),
             lastPort = prefs[Keys.LAST_PORT] ?: ProtocolConstants.DEFAULT_WS_PORT,
             savedPin = prefs[Keys.SAVED_PIN],
@@ -80,6 +112,7 @@ class DataStoreSettingsStore(
             naturalScroll = prefs[Keys.NATURAL_SCROLL] ?: true,
             hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
             keyboardPopupMode = parseKeyboardPopupMode(prefs[Keys.KEYBOARD_POPUP_MODE]),
+            focusVideoForFullscreen = prefs[Keys.FOCUS_VIDEO_FOR_FULLSCREEN] ?: false,
         )
     }
 
@@ -90,6 +123,20 @@ class DataStoreSettingsStore(
             prefs[Keys.LAST_HOST] = trimmedHost
             prefs[Keys.LAST_PORT] = port
             if (pin != null) prefs[Keys.SAVED_PIN] = pin else prefs.remove(Keys.SAVED_PIN)
+        }
+    }
+
+    override suspend fun saveShortcuts(value: List<KeyboardShortcut>) {
+        context.pcRemoteDataStore.edit { prefs ->
+            prefs[Keys.SHORTCUTS] = value.distinct().take(KeyboardShortcut.LIMIT).joinToString(",") { it.name }
+        }
+    }
+
+    override suspend fun saveGestures(value: GesturePreferences) {
+        context.pcRemoteDataStore.edit {
+            it[Keys.TWO_TAP] = value.twoTap.name
+            it[Keys.THREE_TAP] = value.threeTap.name
+            it[Keys.THREE_SWIPE] = value.swipe.name
         }
     }
 
@@ -130,6 +177,10 @@ class DataStoreSettingsStore(
             prefs[Keys.KEYBOARD_POPUP_MODE] = mode.name
         }
     }
+
+    override suspend fun saveFocusVideoForFullscreen(enabled: Boolean) {
+        context.pcRemoteDataStore.edit { it[Keys.FOCUS_VIDEO_FOR_FULLSCREEN] = enabled }
+    }
 }
 
 class InMemorySettingsStore(
@@ -138,6 +189,14 @@ class InMemorySettingsStore(
 
     private val state = MutableStateFlow(initial)
     override val settings: Flow<AppSettings> = state.asStateFlow()
+
+    override suspend fun saveShortcuts(value: List<KeyboardShortcut>) {
+        state.update { it.copy(shortcuts = value.distinct().take(KeyboardShortcut.LIMIT)) }
+    }
+
+    override suspend fun saveGestures(value: GesturePreferences) {
+        state.update { it.copy(gestures = value) }
+    }
 
     val current: AppSettings
         get() = state.value
@@ -177,5 +236,9 @@ class InMemorySettingsStore(
 
     override suspend fun saveKeyboardPopupMode(mode: KeyboardPopupMode) {
         state.update { it.copy(keyboardPopupMode = mode) }
+    }
+
+    override suspend fun saveFocusVideoForFullscreen(enabled: Boolean) {
+        state.update { it.copy(focusVideoForFullscreen = enabled) }
     }
 }

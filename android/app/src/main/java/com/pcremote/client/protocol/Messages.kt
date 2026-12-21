@@ -86,6 +86,12 @@ enum class MediaSessionAction {
     @SerialName("query")
     QUERY,
 
+    @SerialName("toggle_fullscreen")
+    TOGGLE_FULLSCREEN,
+
+    @SerialName("exit_fullscreen")
+    EXIT_FULLSCREEN,
+
     @SerialName("play_pause")
     PLAY_PAUSE,
 
@@ -247,9 +253,9 @@ data class PingMessage(
 ) : ClientMessage
 
 /**
- * Control (or just [MediaSessionAction.QUERY]) a media session on the PC without focusing
- * its window. [session] is an id from the last [MediaStateMessage] (null = server picks the
- * playing one); [offset] is the relative jump in seconds for [MediaSessionAction.SEEK].
+ * Control (or just [MediaSessionAction.QUERY]) a media session on the PC. [session] is an
+ * id from the last [MediaStateMessage] and is required for targeted fullscreen.
+ * [offset] is the relative jump in seconds for [MediaSessionAction.SEEK].
  * The server answers with a [MediaStateMessage].
  */
 @Serializable
@@ -409,6 +415,10 @@ data class MediaStateMessage(
     val sessions: List<MediaSessionInfo> = emptyList(),
     val target: String? = null,
     val result: String? = null,
+    @SerialName("can_target_fullscreen")
+    val canTargetFullscreen: Boolean = false,
+    @SerialName("video_fullscreen")
+    val videoFullscreen: Boolean? = null,
 ) : ServerMessage
 
 /** One active display on the PC; position and size are physical pixels on the Windows desktop. */

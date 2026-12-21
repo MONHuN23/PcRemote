@@ -38,6 +38,12 @@ flyout shows). Every app that plays media registers one: Chrome, Edge, Firefox, 
 The Android app always sends the id of the session it shows, so a command never lands on another app.
 Sessions are ordered playing first, then current.
 
+### Targeted fullscreen
+
+The phone can opt in to targeting **Toggle fullscreen** and **Exit fullscreen** at the selected media session. `win32_video.py` matches the session title to a visible, non-minimized window belonging to the reported browser. The video tab needs to be selected in that window. The resolver runs on the media worker. The server verifies that the phone still owns the session and that Windows foregrounded the matched window before sending F or Esc. A missing match, duplicate match or refused activation returns a status for the phone to show. The window stays on its current display and the pointer stays in place.
+
+Media snapshots can report `video_fullscreen` for their target. The backend checks the matched window's frame and its bounds against that window's own display. A read performs no activation. If the window cannot be matched or measured, the snapshot omits fullscreen state. [Chromium fullscreen window behavior](https://chromium.googlesource.com/chromium/src/+/lkgr/ui/views/win/fullscreen_handler.cc)
+
 ## 3. Threads, Timeouts, Failure Handling (`MediaController`)
 
 * All provider calls run on **one worker thread** (`pcremote-media`); WinRT objects are created there

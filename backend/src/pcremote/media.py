@@ -17,13 +17,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Protocol
 
-from .protocol import MediaSession, MediaSessionMessage, MediaStateMessage
+from .protocol import FULLSCREEN_ACTIONS, MediaSession, MediaSessionMessage, MediaStateMessage
 
 log = logging.getLogger("pcremote.media")
 
@@ -42,7 +42,7 @@ _NEEDS: dict[str, str] = {
 _KNOWN_APPS: dict[str, str] = {
     "chrome": "Chrome", "msedge": "Edge", "firefox": "Firefox",
     "308046b0af4a39cb": "Firefox", "6f193ccc56814779": "Firefox",  # Firefox installs
-    "opera": "Opera", "brave": "Brave", "vivaldi": "Vivaldi", "spotify": "Spotify",
+    "opera": "Opera", "brave": "Brave", "bravehtml": "Brave", "vivaldi": "Vivaldi", "spotify": "Spotify",
     "vlc": "VLC", "zunevideo": "Movies & TV", "zunemusic": "Media Player",
 }
 
@@ -56,6 +56,20 @@ class MediaProvider(Protocol):
         """Send ``action`` to a session from the last ``sessions()``; True if accepted."""
 
     def close(self) -> None: ...
+
+
+class VideoWindow(Protocol):
+    """A matched video window. These calls use only its top-level Win32 handle."""
+
+    def activate(self) -> bool: ...
+
+    def is_foreground(self) -> bool: ...
+
+    def fullscreen_state(self) -> bool | None: ...
+
+
+def fullscreen_reply(result: str) -> MediaStateMessage:
+    return MediaStateMessage(available=True, result=f"fullscreen_{result}")
 
 
 # ---- pure helpers -------------------------------------------------------------
@@ -205,15 +219,18 @@ class MediaController:
         settle_delay: float = SETTLE_DELAY_S,
         retry_after: float = RETRY_UNAVAILABLE_S,
         clock: Callable[[], float] = time.monotonic,
+        find_video_window: Callable[[MediaSession], VideoWindow | None] | None = None,
     ) -> None:
         self._factory = provider_factory
         self._timeout = timeout
         self._settle = settle_delay
         self._retry_after = retry_after
         self._clock = clock
+        self._find_video_window = find_video_window
         self._provider: MediaProvider | None = None
         self._failed_at: float | None = None
         self._query_busy = False
+        self._fullscreen_busy = False
         self._pending = 0
         self._executor: ThreadPoolExecutor | None = None
         if provider_factory is not None:
@@ -228,28 +245,44 @@ class MediaController:
         if self._executor is not None:
             self._executor.submit(self._ensure_provider)
 
-    async def handle(self, msg: MediaSessionMessage) -> MediaStateMessage | None:
+    async def handle(
+        self,
+        msg: MediaSessionMessage,
+        *,
+        apply_fullscreen: Callable[[VideoWindow], Awaitable[str]] | None = None,
+    ) -> MediaStateMessage | None:
         """Run one request; None when it was dropped (a query already running, or a flood)."""
+        fullscreen = msg.action in FULLSCREEN_ACTIONS
+        if fullscreen and (self._executor is None or self._find_video_window is None or apply_fullscreen is None):
+            return fullscreen_reply("unavailable")
         if self._executor is None:
             return MediaStateMessage(available=False, result=None if msg.action == "query" else "unavailable")
-        if self._pending >= MAX_PENDING or (msg.action == "query" and self._query_busy):
-            return None
+        if self._pending >= MAX_PENDING or (msg.action == "query" and self._query_busy) or (fullscreen and self._fullscreen_busy):
+            return fullscreen_reply("busy") if fullscreen else None
         if msg.action == "query":
             self._query_busy = True
+        if fullscreen:
+            self._fullscreen_busy = True
         self._pending += 1
         loop = asyncio.get_running_loop()
         try:
             fut = loop.run_in_executor(self._executor, self._work, msg)
-            return await asyncio.wait_for(fut, self._timeout)
+            reply = await asyncio.wait_for(fut, self._timeout)
+            if isinstance(reply, MediaStateMessage):
+                return reply
+            assert apply_fullscreen is not None
+            return fullscreen_reply(await apply_fullscreen(reply))
         except TimeoutError:
             log.warning("media %s timed out (an app is not responding)", msg.action)
-            return MediaStateMessage(available=True, result="failed")
+            return fullscreen_reply("failed") if fullscreen else MediaStateMessage(available=True, result="failed")
         except RuntimeError:  # executor shut down while the server stops
-            return MediaStateMessage(available=False, result="unavailable")
+            return fullscreen_reply("unavailable") if fullscreen else MediaStateMessage(available=False, result="unavailable")
         finally:
             self._pending -= 1
             if msg.action == "query":
                 self._query_busy = False
+            if fullscreen:
+                self._fullscreen_busy = False
 
     def close(self) -> None:
         ex, self._executor = self._executor, None
@@ -286,11 +319,33 @@ class MediaController:
                   result: str | None) -> MediaStateMessage:
         sessions = order_sessions(provider.sessions())
         target = pick_target(sessions, requested)
+        fullscreen = None
+        if self._find_video_window is not None and target is not None and target.status in ("playing", "paused"):
+            try:
+                window = self._find_video_window(target)
+                if window is not None:
+                    fullscreen = window.fullscreen_state()
+            except Exception:
+                log.debug("could not read video fullscreen state", exc_info=True)
         return MediaStateMessage(available=True, sessions=tuple(sessions),
-                                 target=target.id if target else None, result=result)
+                                 target=target.id if target else None, result=result,
+                                 can_target_fullscreen=self._find_video_window is not None,
+                                 video_fullscreen=fullscreen)
 
-    def _work(self, msg: MediaSessionMessage) -> MediaStateMessage:
+    def _work(self, msg: MediaSessionMessage) -> MediaStateMessage | VideoWindow:
         provider = self._ensure_provider()
+        if msg.action in FULLSCREEN_ACTIONS:
+            if provider is None or self._find_video_window is None:
+                return fullscreen_reply("unavailable")
+            try:
+                target = next((s for s in provider.sessions() if s.id == msg.session), None)
+                if target is None or target.status not in ("playing", "paused"):
+                    return fullscreen_reply("no_session")
+                window = self._find_video_window(target)
+                return window if window is not None else fullscreen_reply("window_not_found")
+            except Exception:
+                log.debug("could not resolve fullscreen window", exc_info=True)
+                return fullscreen_reply("failed")
         if provider is None:
             return MediaStateMessage(available=False,
                                      result=None if msg.action == "query" else "unavailable")

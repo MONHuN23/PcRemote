@@ -1,5 +1,7 @@
 package com.pcremote.client.ui
 
+import com.pcremote.client.data.KeyboardShortcut
+import com.pcremote.client.data.GesturePreferences
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -32,18 +34,22 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** What the media sheet shows: the PC's media sessions (browser videos, music apps). */
+/** The PC's media sessions for the touchpad controls and media sheet. */
 data class MediaUiState(
     /** False once the PC answered that it doesn't know media control (older PcRemote). */
     val supported: Boolean = true,
     /** False when the PC can't offer it (not Windows, disabled, or nothing loaded yet). */
     val available: Boolean = false,
-    /** True until the first answer arrives after opening the sheet. */
+    val canTargetFullscreen: Boolean = false,
+    val videoFullscreen: Boolean? = null,
+    /** True until the first media reply arrives. */
     val loading: Boolean = true,
     val sessions: List<MediaSessionInfo> = emptyList(),
     val target: String? = null,
@@ -86,11 +92,14 @@ data class UiState(
     val sensitivity: Float = 1.0f,
     val scrollSpeed: Float = 1.0f,
     val naturalScroll: Boolean = true,
+    val shortcuts: List<KeyboardShortcut> = KeyboardShortcut.defaults,
+    val gestures: GesturePreferences = GesturePreferences(),
     val dragLockEnabled: Boolean = true,
     val clipboardAvailable: Boolean = false,
     val transferBusy: Boolean = false,
     val transferFeedback: String? = null,
     val hapticsEnabled: Boolean = true,
+    val focusVideoForFullscreen: Boolean = false,
     val isConnectionSheetOpen: Boolean = false,
     val isSettingsSheetOpen: Boolean = false,
     val isKeyboardSheetOpen: Boolean = false,
@@ -133,6 +142,8 @@ class RemoteViewModel(
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
+    private val _videoFeedback = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val videoFeedback = _videoFeedback.asSharedFlow()
 
     private var latestSettings: AppSettings = AppSettings()
     private var candidatePin: String? = null
@@ -147,6 +158,14 @@ class RemoteViewModel(
     fun dragLockChanged(active: Boolean) {
         if (locked && !active) droppedAt = clockMs()
         locked = active
+    }
+
+    fun setShortcuts(value: List<KeyboardShortcut>) {
+        viewModelScope.launch { settingsStore.saveShortcuts(value) }
+    }
+
+    fun setGestures(value: GesturePreferences) {
+        viewModelScope.launch { settingsStore.saveGestures(value) }
     }
 
     fun setDragLock(enabled: Boolean) {
@@ -201,6 +220,9 @@ class RemoteViewModel(
                         keyboardPopupMode = settings.keyboardPopupMode,
                         pcTextFieldFocused = state.pcTextFieldFocused &&
                             settings.keyboardPopupMode != KeyboardPopupMode.DISABLED,
+                        shortcuts = settings.shortcuts,
+                        gestures = settings.gestures,
+                        focusVideoForFullscreen = settings.focusVideoForFullscreen,
                         dragLockEnabled = settings.dragLockEnabled,
                     )
                 }
@@ -237,6 +259,7 @@ class RemoteViewModel(
                         it.copy(
                             pcTextFieldFocused = false,
                             clipboardAvailable = connected?.clipboardText == true,
+                            media = MediaUiState(pinnedSession = it.media.pinnedSession),
                             displays = it.displays.copy(locked = null, displays = reportedDisplays),
                         )
                     }
@@ -289,8 +312,6 @@ class RemoteViewModel(
                         launch { settingsStore.saveLastHost(host, target.currentPort, verified) }
                     }
                     sendTransportMessage(currentConfig())
-                    // A (possibly different) PC: ask again whether it knows media control.
-                    _uiState.update { it.copy(media = MediaUiState(pinnedSession = it.media.pinnedSession)) }
                     // Ask for the PC's displays once: the top bar shows a Displays button for 2+.
                     reportedDisplays = emptyList()
                     renameUnsupported = false
@@ -540,7 +561,6 @@ class RemoteViewModel(
                 isDisplaySheetOpen = it.isDisplaySheetOpen && !open,
             )
         }
-        updateMediaPolling()
     }
 
     fun setKeyboardSheetOpen(open: Boolean) {
@@ -555,7 +575,6 @@ class RemoteViewModel(
                 isDisplaySheetOpen = it.isDisplaySheetOpen && !open,
             )
         }
-        updateMediaPolling()
     }
 
     // -- media sheet (browser videos etc. on the PC) -------------------------------------
@@ -576,15 +595,19 @@ class RemoteViewModel(
                 media = if (open) it.media.copy(loading = it.media.receivedAtMs == 0L, lastResult = null) else it.media,
             )
         }
-        updateMediaPolling()
     }
 
     /** Send a media command to the picked session (or the PC's choice). */
-    fun sendMediaCommand(action: MediaSessionAction, offsetSeconds: Float = 0f): Boolean {
+    fun sendMediaCommand(
+        action: MediaSessionAction,
+        offsetSeconds: Float = 0f,
+        expectedSession: String? = (_uiState.value.connectionState as? ConnectionState.Connected)?.sessionId,
+    ): Boolean {
         val media = _uiState.value.media
         if (!media.supported) return false
         val session = media.pinnedSession ?: media.target
-        if (!sendTransportMessage(MediaSessionMessage(action = action, session = session, offset = offsetSeconds))) return false
+        val message = MediaSessionMessage(action = action, session = session, offset = offsetSeconds)
+        if (!sendTransportMessage(message, expectedSession)) return false
         if (action == MediaSessionAction.PLAY_PAUSE) {
             // Instant feedback; the PC's answer (a moment later) has the final word.
             _uiState.update { state ->
@@ -604,6 +627,29 @@ class RemoteViewModel(
         return true
     }
 
+    fun sendVideoKey(message: KeyMessage, expectedSession: String?): Boolean {
+        val state = _uiState.value
+        val action = when (message) {
+            KeyMessage("f") -> MediaSessionAction.TOGGLE_FULLSCREEN
+            KeyMessage("escape") -> MediaSessionAction.EXIT_FULLSCREEN
+            else -> null
+        }
+        if (!state.focusVideoForFullscreen || action == null) return sendTransportMessage(message, expectedSession)
+        if (expectedSession == null || (state.connectionState as? ConnectionState.Connected)?.sessionId != expectedSession) {
+            return false
+        }
+        val id = state.media.targetSession?.id
+        if (!state.media.available || !state.media.canTargetFullscreen || id == null) {
+            _videoFeedback.tryEmit(
+                if (!state.media.canTargetFullscreen && !state.media.loading)
+                    "Targeted fullscreen is unavailable on this PC."
+                else "Start a video on the PC first.",
+            )
+            return false
+        }
+        return sendTransportMessage(MediaSessionMessage(action, session = id), expectedSession)
+    }
+
     /** Pin a session (tap on its chip); null or the pinned one again = automatic choice. */
     fun selectMediaSession(id: String?): Boolean {
         val state = _uiState.value
@@ -611,25 +657,46 @@ class RemoteViewModel(
         if (state.isMediaSheetOpen &&
             !sendTransportMessage(MediaSessionMessage(MediaSessionAction.QUERY, session = pinned))
         ) return false
-        _uiState.update {
-            it.copy(media = it.media.copy(pinnedSession = pinned, target = pinned ?: it.media.target))
+        _uiState.update { current ->
+            val target = pinned ?: current.media.target
+            current.copy(media = current.media.copy(
+                pinnedSession = pinned,
+                target = target,
+                videoFullscreen = current.media.videoFullscreen.takeIf { target == current.media.target },
+            ))
         }
         return true
     }
 
     private fun onMediaState(msg: MediaStateMessage) {
+        if (msg.result?.startsWith("fullscreen_") == true) {
+            val hint = when (msg.result) {
+                "fullscreen_ok" -> return
+                "fullscreen_no_session" -> "The selected video is no longer available."
+                "fullscreen_window_not_found" -> "Open the video tab in its browser window and try again."
+                "fullscreen_focus_denied" -> "Windows couldn’t focus the video window. Select it on the PC and try again."
+                "fullscreen_busy" -> "A fullscreen command is already in progress."
+                "fullscreen_unavailable" -> "Targeted fullscreen is unavailable on this PC."
+                else -> "Couldn’t send the fullscreen shortcut."
+            }
+            _videoFeedback.tryEmit(hint)
+            return
+        }
         val now = clockMs()
         _uiState.update { state ->
             val pinned = state.media.pinnedSession?.takeIf { id -> msg.sessions.any { it.id == id } }
+            val target = pinned ?: msg.target
             // A command's result stays visible for a few seconds, not just until the next poll.
             val keepOld = now - state.media.lastResultAtMs < MEDIA_RESULT_SHOWN_MS
             state.copy(
                 media = state.media.copy(
                     supported = true,
                     available = msg.available,
+                    canTargetFullscreen = msg.canTargetFullscreen,
                     loading = false,
                     sessions = msg.sessions,
-                    target = pinned ?: msg.target,
+                    target = target,
+                    videoFullscreen = msg.videoFullscreen.takeIf { target != null && target == msg.target },
                     pinnedSession = pinned,
                     lastResult = msg.result ?: state.media.lastResult.takeIf { keepOld },
                     lastResultAtMs = if (msg.result != null) now else state.media.lastResultAtMs,
@@ -661,7 +728,6 @@ class RemoteViewModel(
                 },
             )
         }
-        updateMediaPolling()
         if (open && _uiState.value.displays.supported) {
             sendTransportMessage(GetDisplaysMessage) // fresh list: a TV may have been switched on
         }
@@ -740,12 +806,11 @@ class RemoteViewModel(
     private fun isMediaUnsupportedError(msg: ErrorMessage): Boolean =
         msg.code == "UNKNOWN_TYPE" && msg.message.contains("media_session")
 
-    /** Poll the PC's media sessions while the media sheet is open and connected. */
+    /** Keep playback controls current while the app is connected in the foreground. */
     private fun updateMediaPolling() {
         val state = _uiState.value
-        val shouldPoll = state.isMediaSheetOpen && state.media.supported &&
-            state.connectionState is ConnectionState.Connected
-        if (!shouldPoll) {
+        val session = (state.connectionState as? ConnectionState.Connected)?.sessionId
+        if (session == null || !state.media.supported) {
             mediaPollJob?.cancel()
             mediaPollJob = null
             return
@@ -755,6 +820,7 @@ class RemoteViewModel(
             while (true) {
                 sendTransportMessage(
                     MediaSessionMessage(MediaSessionAction.QUERY, session = _uiState.value.media.pinnedSession),
+                    session,
                 )
                 delay(MEDIA_POLL_INTERVAL_MS)
             }
@@ -815,6 +881,11 @@ class RemoteViewModel(
         viewModelScope.launch {
             settingsStore.saveHapticsEnabled(enabled)
         }
+    }
+
+    fun setFocusVideoForFullscreen(enabled: Boolean) {
+        _uiState.update { it.copy(focusVideoForFullscreen = enabled) }
+        viewModelScope.launch { settingsStore.saveFocusVideoForFullscreen(enabled) }
     }
 
     fun sendTransportMessage(

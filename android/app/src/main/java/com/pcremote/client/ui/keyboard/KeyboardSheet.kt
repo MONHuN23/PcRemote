@@ -1,5 +1,6 @@
 package com.pcremote.client.ui.keyboard
 
+import com.pcremote.client.data.KeyboardShortcut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -57,8 +58,22 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.editableText
+import androidx.compose.ui.semantics.inputText
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.text.input.ImeAction
@@ -134,29 +149,6 @@ internal fun textToClientMessages(raw: String): List<ClientMessage> {
     return result
 }
 
-private data class ShortcutKeySpec(
-    val label: String,
-    val testTag: String,
-    val message: KeyMessage,
-    val holdRepeat: Boolean = false,
-)
-
-private val SHORTCUT_KEYS = listOf(
-    ShortcutKeySpec("Esc", "key_escape", KeyMessage("escape")),
-    ShortcutKeySpec("Tab", "key_tab", KeyMessage("tab")),
-    ShortcutKeySpec("Backspace", "key_backspace", KeyMessage("backspace"), holdRepeat = true),
-    ShortcutKeySpec("Enter", "key_enter", KeyMessage("enter")),
-    ShortcutKeySpec("←", "key_left", KeyMessage("left"), holdRepeat = true),
-    ShortcutKeySpec("↑", "key_up", KeyMessage("up"), holdRepeat = true),
-    ShortcutKeySpec("↓", "key_down", KeyMessage("down"), holdRepeat = true),
-    ShortcutKeySpec("→", "key_right", KeyMessage("right"), holdRepeat = true),
-    ShortcutKeySpec("Space", "key_space", KeyMessage("space")),
-    ShortcutKeySpec("F", "key_f", KeyMessage("f")),
-    ShortcutKeySpec("Ctrl+L", "key_ctrl_l", KeyMessage("l", listOf(KeyModifier.CTRL))),
-    ShortcutKeySpec("Ctrl+T", "key_ctrl_t", KeyMessage("t", listOf(KeyModifier.CTRL))),
-    ShortcutKeySpec("Ctrl+W", "key_ctrl_w", KeyMessage("w", listOf(KeyModifier.CTRL))),
-)
-
 @Composable
 fun KeyboardSheet(
     hapticsEnabled: Boolean,
@@ -171,6 +163,7 @@ fun KeyboardSheet(
     onDraftChange: (Boolean) -> Unit = {},
     sessionId: String? = null,
     previewEpoch: Int = 0,
+    shortcuts: List<KeyboardShortcut> = KeyboardShortcut.defaults,
 ) {
     val haptic = LocalHapticFeedback.current
     val currentHapticsEnabled by rememberUpdatedState(hapticsEnabled)
@@ -282,10 +275,10 @@ fun KeyboardSheet(
                         modifier = Modifier.weight(1f, fill = false).heightIn(min = 48.dp).testTag("keyboard_mode_toggle"),
                     )
 
-                    if (isLiveMode && !hidden) {
-                        KeyPill("Hide", "hide_preview") {
+                    if (isLiveMode) {
+                        KeyPill(if (hidden) "Show" else "Hide", "hide_preview") {
                             preview = ""
-                            hidden = true
+                            hidden = !hidden
                         }
                     } else if (!isLiveMode) {
                         // On-off switch (not an action): when on, Send also presses Enter.
@@ -325,26 +318,25 @@ fun KeyboardSheet(
                         },
                     )
                     Spacer(Modifier.width(6.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .testTag("keyboard_shortcut_strip"),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        for (spec in SHORTCUT_KEYS) {
-                            if (spec.holdRepeat) {
-                                RepeatableKeyPill(
-                                    label = spec.label,
-                                    testTag = spec.testTag,
-                                    onTrigger = { isRepeat -> emitWithHaptic(spec.message, withHaptic = !isRepeat) },
-                                )
-                            } else {
-                                KeyPill(
-                                    label = spec.label,
-                                    testTag = spec.testTag,
-                                    onClick = { emitWithHaptic(spec.message) },
-                                )
+                    BoxWithConstraints(Modifier.weight(1f).testTag("keyboard_shortcut_strip")) {
+                        val measurer = rememberTextMeasurer()
+                        val style = MaterialTheme.typography.labelMedium
+                        val density = LocalDensity.current
+                        var remaining = maxWidth
+                        val visible = shortcuts.takeWhile { shortcut ->
+                            val textWidth = with(density) { measurer.measure(shortcut.label, style).size.width.toDp() }
+                            val width = maxOf(48.dp, textWidth + 24.dp)
+                            val fits = width <= remaining
+                            remaining -= width + 4.dp
+                            fits
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (spec in visible) {
+                                key(spec) {
+                                    ShortcutPill(spec) { isRepeat ->
+                                        emitWithHaptic(spec.message, withHaptic = !isRepeat)
+                                    }
+                                }
                             }
                         }
                     }
@@ -418,9 +410,11 @@ fun KeyboardSheet(
                     modifier = Modifier.testTag("keyboard_mode_hint"),
                 )
             } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
+                val tail = previewTail(preview + live.provisional)
+                val label = if (hidden) "Live typing · preview hidden" else "Typed here"
+                BasicTextField(
                         value = live.field,
+                        cursorBrush = SolidColor(Color.Transparent),
                         visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
                         onValueChange = { updated ->
                             val edit = live.edit(updated)
@@ -435,10 +429,18 @@ fun KeyboardSheet(
                             }
                         },
                         modifier = Modifier
-                            .weight(if (hidden) 1f else 0.35f)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .semantics {
+                                contentDescription = label
+                                inputText = AnnotatedString("")
+                                editableText = AnnotatedString(if (hidden) "" else tail)
+                                if (hidden) password()
+                            }
                             .focusRequester(focusRequester)
                             .testTag("keyboard_live_input"),
-                        placeholder = { Text("Live") },
+
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Text,
@@ -448,22 +450,22 @@ fun KeyboardSheet(
                         keyboardActions = KeyboardActions(
                             onDone = { emitWithHaptic(KeyMessage(key = "enter")) },
                         ),
+                        decorationBox = { inner ->
+                            Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(10.dp)) {
+                                // Keep the native editor attached for composing spans and deletion.
+                                Box(Modifier.size(1.dp).alpha(0f)) { inner() }
+                                Column(Modifier.clearAndSetSemantics {}) {
+                                    Text(label, style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (!hidden) {
+                                        val scroll = rememberScrollState()
+                                        LaunchedEffect(tail, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
+                                        Text(tail, Modifier.horizontalScroll(scroll), maxLines = 1)
+                                    }
+                                }
+                            }
+                        },
                     )
-                    if (!hidden) {
-                        val scroll = rememberScrollState()
-                        val tail = previewTail(preview + live.provisional)
-                        LaunchedEffect(tail, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
-                        Spacer(Modifier.width(8.dp))
-                        Column(Modifier.weight(0.65f)) {
-                            Text("Typed here", style = MaterialTheme.typography.labelSmall)
-                            Text(
-                                tail,
-                                modifier = Modifier.horizontalScroll(scroll).testTag("keyboard_preview"),
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
             }
         }
     }
@@ -497,6 +499,7 @@ internal fun KeyPill(
     ) {
         Text(
             text = label,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             style = MaterialTheme.typography.labelMedium,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
         )
@@ -504,9 +507,8 @@ internal fun KeyPill(
 }
 
 @Composable
-private fun RepeatableKeyPill(
-    label: String,
-    testTag: String,
+private fun ShortcutPill(
+    shortcut: KeyboardShortcut,
     onTrigger: (isRepeat: Boolean) -> Boolean,
 ) {
     val shape = RoundedCornerShape(10.dp)
@@ -517,16 +519,10 @@ private fun RepeatableKeyPill(
         modifier = Modifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(shape)
-            .testTag(testTag)
+            .testTag("key_${shortcut.name.lowercase()}")
             .clearAndSetSemantics {
                 role = Role.Button
-                contentDescription = when (label) {
-                    "←" -> "Left arrow"
-                    "→" -> "Right arrow"
-                    "↑" -> "Up arrow"
-                    "↓" -> "Down arrow"
-                    else -> label
-                }
+                contentDescription = shortcut.spokenLabel
                 onClick { currentOnTrigger(false) }
             }
             .pointerInput(Unit) {
@@ -536,7 +532,7 @@ private fun RepeatableKeyPill(
                         down.consume()
                         isPressed = true
                         var held = false
-                        val repeatJob = launch {
+                        val repeatJob = if (shortcut.repeatable) launch {
                             delay(KEY_REPEAT_INITIAL_DELAY_MS)
                             held = true
                             if (!currentOnTrigger(false)) return@launch
@@ -544,7 +540,7 @@ private fun RepeatableKeyPill(
                                 delay(KEY_REPEAT_INTERVAL_MS)
                                 if (!currentOnTrigger(true)) break
                             }
-                        }
+                        } else null
                         try {
                             // Hold until the finger lifts (or the gesture is cancelled).
                             // Deliberately not waitForUpOrCancellation(): that gives up as
@@ -567,7 +563,7 @@ private fun RepeatableKeyPill(
                                 }
                             }
                         } finally {
-                            repeatJob.cancel()
+                            repeatJob?.cancel()
                             isPressed = false
                         }
                     }
@@ -590,7 +586,8 @@ private fun RepeatableKeyPill(
         ),
     ) {
         Text(
-            text = label,
+            text = shortcut.label,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             style = MaterialTheme.typography.labelMedium,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
         )

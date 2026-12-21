@@ -24,6 +24,8 @@ import com.pcremote.client.protocol.ClipboardGetMessage
 import com.pcremote.client.protocol.ClipboardSetMessage
 import com.pcremote.client.protocol.ClipboardResultMessage
 import com.pcremote.client.protocol.KeyMessage
+import com.pcremote.client.protocol.MediaSessionAction
+import com.pcremote.client.protocol.MediaSessionMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -122,7 +124,10 @@ class RemoteViewModelTest {
         assertNull(store.current.savedPin)
         assertEquals("c", store.current.lastHost)
         assertFalse(vm.sendTransportMessage(KeyMessage("a"), "B"))
-        assertEquals(listOf(ConfigMessage(1f, KeyboardPopupMode.SMART), GetDisplaysMessage), link.getSentMessages())
+        assertEquals(
+            listOf(ConfigMessage(1f, KeyboardPopupMode.SMART), GetDisplaysMessage, MediaSessionMessage(MediaSessionAction.QUERY)),
+            link.getSentMessages(),
+        )
         vm.releaseFailed("B")
         assertTrue(link.connectionState.value is ConnectionState.Connected)
         vm.releaseFailed("C")
@@ -291,6 +296,7 @@ class RemoteViewModelTest {
             listOf(
                 ConfigMessage(sensitivity = 1.6f, keyboardPopupMode = KeyboardPopupMode.SMART),
                 GetDisplaysMessage,
+                MediaSessionMessage(MediaSessionAction.QUERY),
             ),
             transport.getSentMessages(),
         )
@@ -621,7 +627,7 @@ class RemoteViewModelTest {
         val vm = connectedViewModel(transport, settings)
         assertEquals(KeyboardPopupMode.MANUAL, vm.uiState.value.keyboardPopupMode)
         assertEquals(
-            listOf(ConfigMessage(1.0f, KeyboardPopupMode.MANUAL), GetDisplaysMessage),
+            listOf(ConfigMessage(1.0f, KeyboardPopupMode.MANUAL), GetDisplaysMessage, MediaSessionMessage(MediaSessionAction.QUERY)),
             transport.getSentMessages(),
         )
     }

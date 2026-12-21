@@ -1,5 +1,13 @@
 package com.pcremote.client.ui.touchpad
 
+import com.pcremote.client.data.TwoTap
+import com.pcremote.client.data.ThreeTap
+import com.pcremote.client.data.ThreeSwipe
+import com.pcremote.client.protocol.MediaMessage
+import com.pcremote.client.protocol.MediaAction
+import com.pcremote.client.protocol.KeyMessage
+import com.pcremote.client.protocol.KeyModifier
+import com.pcremote.client.data.GesturePreferences
 import com.pcremote.client.protocol.ClickMessage
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.MouseAction
@@ -32,6 +40,8 @@ enum class HapticCue {
 
 sealed interface GestureEvent {
     data class Message(val message: ClientMessage) : GestureEvent
+    data object Keyboard : GestureEvent
+    data class Seek(val seconds: Float) : GestureEvent
     data class Haptic(val cue: HapticCue) : GestureEvent
 }
 
@@ -39,6 +49,7 @@ class GestureProcessor(
     xdpi: Float,
     ydpi: Float,
     private val dragLockEnabled: Boolean = false,
+    private val gestures: GesturePreferences = GesturePreferences(),
 ) {
     private enum class State {
         IDLE,
@@ -47,6 +58,8 @@ class GestureProcessor(
         DRAGGING,
         TWO_FINGER_DOWN,
         TWO_FINGER_SCROLL,
+        TWO_FINGER_ZOOM,
+        THREE_FINGER_DOWN,
         TWO_FINGER_WAIT_ALL_UP,
     }
 
@@ -82,6 +95,11 @@ class GestureProcessor(
     private var lastTapYpx: Float = 0f
 
     // 2-finger tracking
+    private var threeStarts = emptyList<TouchPointer>()
+    private var threeStartedMs = 0L
+    private var threeTapPossible = false
+    private var remainingThree = 3
+
     private var fingerAId: Long = -1L
     private var fingerBId: Long = -1L
     private var fingerAStartXpx: Float = 0f
@@ -94,6 +112,7 @@ class GestureProcessor(
     private var fingerBPrevYpx: Float = 0f
     private var twoFingerStartTimeMs: Long = 0L
     private var twoFingerMaxTravelMm: Float = 0f
+    private var zoomStepSpanMm = 0f
     private var canEmitTwoFingerTapOnAllUp: Boolean = false
 
     val isDraggingActive: Boolean
@@ -192,7 +211,75 @@ class GestureProcessor(
                 continue
             }
 
+            if (pressedCount >= 3 && state != State.THREE_FINGER_DOWN && state != State.DRAGGING) {
+                // Include motion on the frame where the extra contact arrives.
+                val eligible = when (state) {
+                    State.IDLE -> true
+                    State.ONE_FINGER_DOWN -> pressedPointers.find { it.id == primaryId }?.let {
+                        updateOneFingerTravel(it)
+                        primaryMaxTravelMm < SINGLE_TAP_MAX_MM
+                    } == true
+                    State.TWO_FINGER_DOWN -> {
+                        val a = pressedPointers.find { it.id == fingerAId }
+                        val b = pressedPointers.find { it.id == fingerBId }
+                        if (a != null) updateTwoFingerTravel(a, fingerAStartXpx, fingerAStartYpx)
+                        if (b != null) updateTwoFingerTravel(b, fingerBStartXpx, fingerBStartYpx)
+                        a != null && b != null && canEmitTwoFingerTapOnAllUp && twoFingerMaxTravelMm < TWO_FINGER_TAP_MAX_MM
+                    }
+                    else -> false
+                }
+                threeStartedMs = when (state) {
+                    State.ONE_FINGER_DOWN -> primaryDownTimeMs
+                    State.TWO_FINGER_DOWN -> twoFingerStartTimeMs
+                    else -> now
+                }
+                canEmitTwoFingerTapOnAllUp = false
+                hasLastTap = false
+                if (pressedCount == 3 && eligible && now - threeStartedMs < TWO_FINGER_TAP_MAX_MS) {
+                    threeStarts = pressedPointers
+                    threeTapPossible = true
+                    remainingThree = 3
+                    state = State.THREE_FINGER_DOWN
+                } else {
+                    state = State.TWO_FINGER_WAIT_ALL_UP
+                }
+                continue
+            }
             when (state) {
+                State.THREE_FINGER_DOWN -> {
+                    if (pressedCount > remainingThree || sample.pointers.any { p -> threeStarts.none { it.id == p.id } }) {
+                        state = State.TWO_FINGER_WAIT_ALL_UP
+                        continue
+                    }
+                    var left = remainingThree == 3 && sample.pointers.size == 3
+                    var right = left
+                    for (pointer in sample.pointers) {
+                        val start = threeStarts.first { it.id == pointer.id }
+                        val dx = pxToMmX(pointer.xPx - start.xPx)
+                        val dy = pxToMmY(pointer.yPx - start.yPx)
+                        if (hypot(dx, dy) >= TWO_FINGER_TAP_MAX_MM) threeTapPossible = false
+                        left = left && dx <= -8f && -dx >= abs(dy) * 2
+                        right = right && dx >= 8f && dx >= abs(dy) * 2
+                    }
+                    remainingThree = pressedCount
+                    if (left || right) {
+                        when (gestures.swipe) {
+                            ThreeSwipe.BROWSER -> events.add(GestureEvent.Message(KeyMessage(if (left) "browser_back" else "browser_forward")))
+                            ThreeSwipe.SEEK -> events.add(GestureEvent.Seek(if (left) -15f else 15f))
+                            ThreeSwipe.OFF -> Unit
+                        }
+                        state = State.TWO_FINGER_WAIT_ALL_UP
+                    } else if (pressedCount == 0 && threeTapPossible && now - threeStartedMs < TWO_FINGER_TAP_MAX_MS) {
+                        when (gestures.threeTap) {
+                            ThreeTap.KEYBOARD -> events.add(GestureEvent.Keyboard)
+                            ThreeTap.PLAY -> events.add(GestureEvent.Message(MediaMessage(MediaAction.PLAY_PAUSE)))
+                            ThreeTap.MUTE -> events.add(GestureEvent.Message(MediaMessage(MediaAction.VOLUME_MUTE)))
+                            ThreeTap.FULLSCREEN -> events.add(GestureEvent.Message(KeyMessage("f")))
+                            ThreeTap.OFF -> Unit
+                        }
+                    }
+                    if (pressedCount == 0) resetActiveTrackingToIdle()
+                }
                 State.IDLE -> {
                     when {
                         pressedCount == 1 -> {
@@ -213,7 +300,9 @@ class GestureProcessor(
                             val primaryPtr = pressedPointers.firstOrNull { it.id == primaryId } ?: pressedPointers[0]
                             // Staggered 2-finger touchdown before 1-finger move/drag started.
                             isDoubleTapCandidate = false
-                            startTwoFingerDown(primaryPtr, second, sample.uptimeMs)
+                            updateOneFingerTravel(primaryPtr)
+                            startTwoFingerDown(primaryPtr, second, primaryDownTimeMs,
+                                allowTap = primaryPtr.id == primaryId && primaryMaxTravelMm < SINGLE_TAP_MAX_MM)
                         }
                         pressedCount == 0 -> {
                             val pointer = sample.pointers.firstOrNull { it.id == primaryId }
@@ -362,13 +451,18 @@ class GestureProcessor(
                                 elapsed < TWO_FINGER_TAP_MAX_MS &&
                                 twoFingerMaxTravelMm < TWO_FINGER_TAP_MAX_MM
                             ) {
-                                events.add(GestureEvent.Message(ClickMessage(MouseButton.RIGHT, 1)))
-                                events.add(GestureEvent.Haptic(HapticCue.TAP_MEDIUM))
+                                emitTwoTap(events)
                             }
                             resetActiveTrackingToIdle()
                         }
                         pressedCount == 1 -> {
                             // Asymmetric lift: wait for all fingers up before returning to IDLE or evaluating right-tap.
+                            sample.pointers.find { !it.pressed }?.let { lifted ->
+                                when (lifted.id) {
+                                    fingerAId -> updateTwoFingerTravel(lifted, fingerAStartXpx, fingerAStartYpx)
+                                    fingerBId -> updateTwoFingerTravel(lifted, fingerBStartXpx, fingerBStartYpx)
+                                }
+                            }
                             val remaining = pressedPointers[0]
                             when (remaining.id) {
                                 fingerAId -> updateTwoFingerTravel(remaining, fingerAStartXpx, fingerAStartYpx)
@@ -378,6 +472,7 @@ class GestureProcessor(
                                     fingerAStartYpx = fingerBStartYpx
                                 }
                                 else -> {
+                                    canEmitTwoFingerTapOnAllUp = false
                                     fingerAStartXpx = remaining.xPx
                                     fingerAStartYpx = remaining.yPx
                                 }
@@ -388,10 +483,28 @@ class GestureProcessor(
                             state = State.TWO_FINGER_WAIT_ALL_UP
                         }
                         else -> {
-                            val ptrA = pressedPointers.firstOrNull { it.id == fingerAId } ?: pressedPointers[0]
+                            if (pressedPointers.none { it.id == fingerAId } || pressedPointers.none { it.id == fingerBId }) {
+                                canEmitTwoFingerTapOnAllUp = false
+                                state = State.TWO_FINGER_WAIT_ALL_UP
+                                continue
+                            }
+                            val ptrA = pressedPointers.first { it.id == fingerAId }
                             val ptrB = pressedPointers.firstOrNull { it.id == fingerBId } ?: pressedPointers[1]
                             updateTwoFingerTravel(ptrA, fingerAStartXpx, fingerAStartYpx)
                             updateTwoFingerTravel(ptrB, fingerBStartXpx, fingerBStartYpx)
+
+                            val span = twoFingerSpanMm(ptrA, ptrB)
+                            val spanChange = abs(span - zoomStepSpanMm)
+                            val centerTravel = hypot(
+                                pxToMmX((ptrA.xPx - fingerAStartXpx + ptrB.xPx - fingerBStartXpx) * 0.5f),
+                                pxToMmY((ptrA.yPx - fingerAStartYpx + ptrB.yPx - fingerBStartYpx) * 0.5f),
+                            )
+                            if (spanChange >= ZOOM_STEP_MM && spanChange >= 2f * centerTravel) {
+                                state = State.TWO_FINGER_ZOOM
+                                canEmitTwoFingerTapOnAllUp = false
+                                emitZoomSteps(span, events)
+                                continue
+                            }
 
                             val avgDxMm = (pxToMmX(ptrA.xPx - fingerAPrevXpx) + pxToMmX(ptrB.xPx - fingerBPrevXpx)) * 0.5f
                             val avgDyMm = (pxToMmY(ptrA.yPx - fingerAPrevYpx) + pxToMmY(ptrB.yPx - fingerBPrevYpx)) * 0.5f
@@ -402,8 +515,9 @@ class GestureProcessor(
                             fingerBPrevYpx = ptrB.yPx
 
                             val elapsed = sample.uptimeMs - twoFingerStartTimeMs
-                            if (twoFingerMaxTravelMm >= TWO_FINGER_TAP_MAX_MM ||
-                                (elapsed >= TWO_FINGER_TAP_MAX_MS && twoFingerMaxTravelMm >= 1.5f)
+                            if (2f * centerTravel >= spanChange &&
+                                (twoFingerMaxTravelMm >= TWO_FINGER_TAP_MAX_MM ||
+                                    (elapsed >= TWO_FINGER_TAP_MAX_MS && twoFingerMaxTravelMm >= 1.5f))
                             ) {
                                 state = State.TWO_FINGER_SCROLL
                                 canEmitTwoFingerTapOnAllUp = false
@@ -446,7 +560,18 @@ class GestureProcessor(
                     }
                 }
 
+                State.TWO_FINGER_ZOOM -> {
+                    val a = pressedPointers.find { it.id == fingerAId }
+                    val b = pressedPointers.find { it.id == fingerBId }
+                    when {
+                        pressedCount == 0 -> resetActiveTrackingToIdle()
+                        a == null || b == null -> state = State.TWO_FINGER_WAIT_ALL_UP
+                        else -> emitZoomSteps(twoFingerSpanMm(a, b), events)
+                    }
+                }
+
                 State.TWO_FINGER_WAIT_ALL_UP -> {
+                    if (pressedCount > 1 || pressedPointers.any { it.id != fingerAId }) canEmitTwoFingerTapOnAllUp = false
                     if (pressedCount == 0) {
                         if (canEmitTwoFingerTapOnAllUp) {
                             val remaining = sample.pointers.firstOrNull { it.id == fingerAId }
@@ -455,8 +580,7 @@ class GestureProcessor(
                             }
                             val elapsed = sample.uptimeMs - twoFingerStartTimeMs
                             if (elapsed < TWO_FINGER_TAP_MAX_MS && twoFingerMaxTravelMm < TWO_FINGER_TAP_MAX_MM) {
-                                events.add(GestureEvent.Message(ClickMessage(MouseButton.RIGHT, 1)))
-                                events.add(GestureEvent.Haptic(HapticCue.TAP_MEDIUM))
+                                emitTwoTap(events)
                             }
                         }
                         resetActiveTrackingToIdle()
@@ -477,6 +601,17 @@ class GestureProcessor(
         flushMove()
         flushScroll()
         return events
+    }
+
+    private fun emitTwoTap(events: MutableList<GestureEvent>) {
+        val message = when (gestures.twoTap) {
+            TwoTap.RIGHT -> ClickMessage(MouseButton.RIGHT, 1)
+            TwoTap.MIDDLE -> ClickMessage(MouseButton.MIDDLE, 1)
+            TwoTap.PLAY -> MediaMessage(MediaAction.PLAY_PAUSE)
+            TwoTap.OFF -> return
+        }
+        events.add(GestureEvent.Message(message))
+        events.add(GestureEvent.Haptic(HapticCue.TAP_MEDIUM))
     }
 
     private fun emitClick(events: MutableList<GestureEvent>) {
@@ -565,6 +700,7 @@ class GestureProcessor(
         fingerBPrevYpx = pointerB.yPx
         twoFingerStartTimeMs = uptimeMs
         twoFingerMaxTravelMm = 0f
+        zoomStepSpanMm = twoFingerSpanMm(pointerA, pointerB)
         canEmitTwoFingerTapOnAllUp = allowTap
         hasLastTap = false
     }
@@ -583,6 +719,19 @@ class GestureProcessor(
             pxToMmY(pointer.yPx - startYpx),
         )
         twoFingerMaxTravelMm = max(twoFingerMaxTravelMm, travel)
+    }
+
+    private fun twoFingerSpanMm(a: TouchPointer, b: TouchPointer): Float =
+        hypot(pxToMmX(a.xPx - b.xPx), pxToMmY(a.yPx - b.yPx))
+
+    private fun emitZoomSteps(spanMm: Float, events: MutableList<GestureEvent>) {
+        val delta = spanMm - zoomStepSpanMm
+        if (!delta.isFinite()) return
+        val steps = (delta / ZOOM_STEP_MM).toInt()
+        if (steps == 0) return
+        val message = KeyMessage(if (steps > 0) "plus" else "minus", listOf(KeyModifier.CTRL))
+        repeat(abs(steps)) { events.add(GestureEvent.Message(message)) }
+        zoomStepSpanMm += steps * ZOOM_STEP_MM
     }
 
     private fun computeScrollDelta(
@@ -648,6 +797,7 @@ class GestureProcessor(
         const val SCROLL_NOTCHES_PER_MM = 0.10f
 
         private const val SCROLL_AXIS_LOCK_RATIO = 2.5f
+        private const val ZOOM_STEP_MM = 5f
         private const val SCROLL_MINOR_AXIS_DEADZONE_MM = 0.15f
         private const val SCROLL_AXIS_DEADZONE_FLOOR_MM = 0.30f
     }

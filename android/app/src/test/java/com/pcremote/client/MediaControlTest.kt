@@ -9,6 +9,7 @@ import com.pcremote.client.data.transport.LoopbackMockTransport
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.ErrorMessage
 import com.pcremote.client.protocol.FocusMessage
+import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.MediaSessionAction
 import com.pcremote.client.protocol.MediaSessionInfo
 import com.pcremote.client.protocol.MediaSessionMessage
@@ -58,7 +59,6 @@ class MediaControlTest {
         val vm = ViewModelProvider(store, factory)[RemoteViewModel::class.java]
         runPending()
         assertTrue(vm.uiState.value.connectionState is ConnectionState.Connected)
-        transport.clearSentMessages()
         return vm
     }
 
@@ -90,12 +90,17 @@ class MediaControlTest {
             Json.parseToJsonElement(json),
         )
         val actions = MediaSessionAction.entries.map {
+            val id = "chrome.exe".takeIf { _ -> it == MediaSessionAction.TOGGLE_FULLSCREEN || it == MediaSessionAction.EXIT_FULLSCREEN }
             Json.parseToJsonElement(
-                ProtocolJson.encodeToString(ClientMessage.serializer(), MediaSessionMessage(it)),
+                ProtocolJson.encodeToString(ClientMessage.serializer(), MediaSessionMessage(it, session = id)),
             ).toString()
         }
         assertEquals(
-            listOf("query", "play_pause", "play", "pause", "next", "previous", "seek")
+            listOf(
+                """{"type":"media_session","action":"query","session":null,"offset":0.0}""",
+                """{"type":"media_session","action":"toggle_fullscreen","session":"chrome.exe","offset":0.0}""",
+                """{"type":"media_session","action":"exit_fullscreen","session":"chrome.exe","offset":0.0}""",
+            ) + listOf("play_pause", "play", "pause", "next", "previous", "seek")
                 .map { """{"type":"media_session","action":"$it","session":null,"offset":0.0}""" },
             actions,
         )
@@ -124,6 +129,35 @@ class MediaControlTest {
     }
 
     @Test
+    fun fullscreenStateFollowsTheReportedTargetAndClearsWhenUnknown() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        val sessions = listOf(chrome, spotify)
+        val frame = """
+            {"type":"media_state","available":true,"target":"chrome.exe","video_fullscreen":true,
+             "sessions":[{"id":"chrome.exe","app":"Chrome"},{"id":"Spotify.exe","app":"Spotify"}]}
+        """.trimIndent()
+        val fullscreen = ProtocolJson.decodeFromString(ServerMessage.serializer(), frame) as MediaStateMessage
+        transport.simulateServerMessage(fullscreen.copy(sessions = sessions))
+        runPending()
+        assertEquals(true, vm.uiState.value.media.videoFullscreen)
+
+        assertTrue(vm.selectMediaSession(spotify.id))
+        assertNull(vm.uiState.value.media.videoFullscreen)
+        transport.simulateServerMessage(fullscreen.copy(sessions = sessions))
+        runPending()
+        assertEquals(spotify, vm.uiState.value.media.targetSession)
+        assertNull(vm.uiState.value.media.videoFullscreen)
+
+        transport.simulateServerMessage(fullscreen.copy(sessions = sessions, target = spotify.id, videoFullscreen = false))
+        runPending()
+        assertEquals(false, vm.uiState.value.media.videoFullscreen)
+        transport.simulateServerMessage(fullscreen.copy(sessions = sessions, target = spotify.id, videoFullscreen = null))
+        runPending()
+        assertNull(vm.uiState.value.media.videoFullscreen)
+    }
+
+    @Test
     fun positionAndTimeHelpers() {
         assertEquals(15.0, mediaPositionNow(chrome, receivedAtMs = 1_000, nowMs = 6_000)!!, 0.001)
         assertEquals(100.0, mediaPositionNow(chrome, receivedAtMs = 1_000, nowMs = 500_000)!!, 0.001)
@@ -138,22 +172,34 @@ class MediaControlTest {
     // ---- view model --------------------------------------------------------------------
 
     @Test
-    fun openingMediaSheet_pollsWhileOpenAndStopsWhenClosed() {
+    fun playbackIsDiscoveredAndPolledWithTheMediaSheetClosed() {
         val transport = LoopbackMockTransport()
         val vm = connectedViewModel(transport)
-
-        vm.setMediaSheetOpen(true)
-        runPending()
-        assertTrue(vm.uiState.value.isMediaSheetOpen)
+        assertFalse(vm.uiState.value.isMediaSheetOpen)
         assertTrue(vm.uiState.value.media.loading)
         assertEquals(listOf(MediaSessionMessage(MediaSessionAction.QUERY)), mediaSent(transport))
 
+        transport.simulateServerMessage(MediaStateMessage(available = true, sessions = listOf(chrome), target = chrome.id))
+        runPending()
+        assertEquals(chrome, vm.uiState.value.media.targetSession)
+
+        vm.setMediaSheetOpen(true)
         advance(RemoteViewModel.MEDIA_POLL_INTERVAL_MS)
         assertEquals(2, mediaSent(transport).size)
 
         vm.setMediaSheetOpen(false)
-        advance(RemoteViewModel.MEDIA_POLL_INTERVAL_MS * 3)
-        assertEquals(2, mediaSent(transport).size)
+        advance(RemoteViewModel.MEDIA_POLL_INTERVAL_MS)
+        assertEquals(3, mediaSent(transport).size)
+        vm.sendMediaCommand(MediaSessionAction.PLAY_PAUSE)
+        assertEquals(MediaSessionMessage(MediaSessionAction.PLAY_PAUSE, session = chrome.id), mediaSent(transport).last())
+        assertEquals("paused", vm.uiState.value.media.targetSession?.status)
+
+        vm.onAppBackground()
+        runPending()
+        transport.clearSentMessages()
+        advance(RemoteViewModel.MEDIA_POLL_INTERVAL_MS)
+        assertTrue(mediaSent(transport).isEmpty())
+        assertNull(vm.uiState.value.media.targetSession)
     }
 
     @Test
@@ -185,6 +231,44 @@ class MediaControlTest {
         )
         // play/pause flips the shown state at once, before the PC answers
         assertEquals("paused", vm.uiState.value.media.targetSession?.status)
+    }
+
+    @Test
+    fun fullscreenOptInTargetsTheSelectedSessionAndNeverFallsBackToAKey() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        val session = transport.mockSessionId
+        val snapshot = MediaStateMessage(available = true, sessions = listOf(chrome), target = chrome.id)
+        transport.clearSentMessages()
+
+        assertTrue(vm.sendVideoKey(KeyMessage("f"), session))
+        assertEquals(listOf(KeyMessage("f")), transport.getSentMessages())
+        vm.setFocusVideoForFullscreen(true)
+        transport.simulateServerMessage(snapshot)
+        runPending()
+        transport.clearSentMessages()
+        assertFalse(vm.sendVideoKey(KeyMessage("f"), session))
+        assertTrue(transport.getSentMessages().isEmpty())
+
+        transport.simulateServerMessage(snapshot.copy(canTargetFullscreen = true))
+        runPending()
+        assertTrue(vm.sendVideoKey(KeyMessage("f"), session))
+        assertTrue(vm.sendVideoKey(KeyMessage("escape"), session))
+        assertFalse(vm.sendVideoKey(KeyMessage("escape"), "stale-session"))
+        assertEquals(listOf(
+            MediaSessionMessage(MediaSessionAction.TOGGLE_FULLSCREEN, chrome.id),
+            MediaSessionMessage(MediaSessionAction.EXIT_FULLSCREEN, chrome.id),
+        ), transport.getSentMessages())
+        transport.simulateServerMessage(MediaStateMessage(available = true, result = "fullscreen_focus_denied"))
+        runPending()
+        assertEquals(chrome, vm.uiState.value.media.targetSession)
+        assertTrue(vm.uiState.value.media.canTargetFullscreen)
+
+        vm.setFocusVideoForFullscreen(false)
+        runPending()
+        transport.clearSentMessages()
+        assertTrue(vm.sendVideoKey(KeyMessage("escape"), session))
+        assertEquals(listOf(KeyMessage("escape")), transport.getSentMessages())
     }
 
     @Test
@@ -294,16 +378,17 @@ class MediaControlTest {
     fun pollingPausesWhileDisconnectedAndResumesOnReconnect() {
         val transport = LoopbackMockTransport()
         val vm = connectedViewModel(transport)
-        vm.setMediaSheetOpen(true)
-        runPending()
         transport.simulateNetworkDrop()
         runPending()
         transport.clearSentMessages()
         advance(RemoteViewModel.MEDIA_POLL_INTERVAL_MS * 2)
         assertTrue(mediaSent(transport).isEmpty())
 
+        val oldSession = transport.mockSessionId
+        transport.mockSessionId = "reconnected"
         transport.connect("192.168.1.100", 9876, null)
         runPending()
+        assertFalse(vm.sendMediaCommand(MediaSessionAction.PLAY_PAUSE, expectedSession = oldSession))
         assertEquals(listOf(MediaSessionMessage(MediaSessionAction.QUERY)), mediaSent(transport))
     }
 }

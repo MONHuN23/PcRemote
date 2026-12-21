@@ -11,7 +11,7 @@ You are implementing **Phase 2: Windows Backend (`backend/`)** for **PcRemote**,
 1. [docs/index.md](docs/index.md) — Map of all docs (where to find every module, rule, and contract).
 2. [AGENTS.md](AGENTS.md) — Shared engineering constraints, forbidden packages, and agent boundaries.
 3. [CONTEXT.md](CONTEXT.md) — Single source of truth for the v1 WebSocket/UDP wire contract (§6).
-4. [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) — Sequential milestones (`M2.1` → `M2.7`; `M2.8` is optional/off-by-default).
+4. [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) — Consolidated roadmap and release checks.
 5. [docs/backend/overview.md](docs/backend/overview.md) and the specific `docs/backend/*.md` file for the milestone you are implementing.
 
 ---

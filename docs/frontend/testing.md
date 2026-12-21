@@ -24,4 +24,4 @@ From `android/` run the unit tests and debug build.
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-After both backend (`pytest backend/tests`) and Android tests pass, execute the real-hardware couch/TV checklist in section E of [IMPROVEMENT_PLAN.md](../../IMPROVEMENT_PLAN.md) after both isolated dry-run checks.
+After both backend (`pytest backend/tests`) and Android tests pass, execute the real-hardware couch/TV checklist in section E of [IMPLEMENTATION_PLAN.md](../../IMPLEMENTATION_PLAN.md) after both isolated dry-run checks.
