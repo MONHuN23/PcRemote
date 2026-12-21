@@ -5,6 +5,13 @@ import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
@@ -95,9 +102,9 @@ class DisplaySheetTest {
     fun rowsShowNamesAndButtonsSendRequests() {
         show(state)
         composeRule.onNodeWithTag("display_status").assertTextContains("Cursor locked to TCL TV")
-        rowText(2, "TCL TV").assertIsDisplayed()
-        rowText(2, "3840×2160 · 60 Hz · 200 % · cursor here").assertIsDisplayed()
-        rowText(1, "2560×1440 · 144 Hz · 125 % · main display").assertIsDisplayed()
+        rowText(2, "3 · TCL TV").assertIsDisplayed()
+        rowText(2, "3840×2160 · 60 Hz · 200 %").assertIsDisplayed()
+        rowText(1, "2560×1440 · 144 Hz · 125 %").assertIsDisplayed()
         composeRule.onNodeWithTag("display_map").assertIsDisplayed()
         composeRule.onNodeWithTag("display_lock_2").assertIsOn()
         composeRule.onNodeWithTag("display_lock_0").assertIsOff()
@@ -131,9 +138,9 @@ class DisplaySheetTest {
 
         composeRule.onNodeWithTag("display_status").assertTextContains("Cursor locked to TV")
         composeRule.onNodeWithTag("displays_chip_label", useUnmergedTree = true).assertTextContains("TV")
-        composeRule.onNodeWithTag("display_map_2").assertTextContains("TV")
-        rowText(2, "TV").assertIsDisplayed()
-        rowText(2, "(TCL TV) · 3840×2160 · 60 Hz · 200 % · cursor here").assertIsDisplayed()
+        composeRule.onNodeWithTag("display_map_2").assertTextContains("3")
+        rowText(2, "3 · TV").assertIsDisplayed()
+        rowText(2, "TCL TV · 3840×2160 · 60 Hz · 200 %").assertIsDisplayed()
 
         composeRule.onNodeWithTag("display_rename_2").performClick()
         val field = composeRule.onNodeWithTag("display_nickname")
@@ -160,6 +167,48 @@ class DisplaySheetTest {
         field.assertDoesNotExist()
         assertEquals(listOf(tv.id to "😀".repeat(32)), renames)
         assertEquals(emptyList<String>(), jumps)
+    }
+
+    @Test
+    fun shortViewportKeepsCloseAndLastDisplayActionsReachable() {
+        val count = mutableStateOf(1)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, 1.5f)) {
+                Box(Modifier.size(if (count.value % 2 == 0) 320.dp else 360.dp, 320.dp)) {
+                    val monitors = List(count.value) { i ->
+                        tv.copy(id = "screen$i", nickname = "A long identical monitor nickname",
+                            x = (i % 2) * tv.width, y = (i / 2) * tv.height, cursor = i == 0, canRename = true)
+                    }
+                    DisplaySheet(state.copy(displays = monitors), false, { jumps.add(it) },
+                        { id, lock -> locks.add(id to lock) }, { _, _ -> }, {})
+                }
+            }
+        }
+        for (size in listOf(1, 2, 3, 4, 6)) {
+            count.value = size
+            val last = size - 1
+            composeRule.onNodeWithTag("display_jump_$last").performScrollTo().assertIsDisplayed().performClick()
+            composeRule.onNodeWithTag("display_lock_$last").performScrollTo().assertIsDisplayed().performClick()
+            composeRule.onNodeWithTag("display_rename_$last").performScrollTo().assertIsDisplayed().performClick()
+            composeRule.onNodeWithText("Use monitor name").performClick()
+            composeRule.onNodeWithTag("display_close").assertIsDisplayed()
+            assertEquals("screen$last", jumps.last())
+            assertEquals("screen$last" to true, locks.last())
+        }
+    }
+
+    @Test
+    fun backDropsDragThenDismissesOnlyTheCard() {
+        val dragging = mutableStateOf(true)
+        val events = mutableListOf<String>()
+        composeRule.setContent {
+            CardBackHandler(UiState(isDisplaySheetOpen = true), {}, {}, { events.add("close") }, imeVisible = false)
+            androidx.activity.compose.BackHandler(dragging.value) { dragging.value = false; events.add("drop") }
+        }
+        composeRule.runOnIdle { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+        assertEquals(listOf("drop"), events)
+        composeRule.runOnIdle { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+        assertEquals(listOf("drop", "close"), events)
     }
 
     /** Renders the card on the main screen to a PNG (CI uploads it with the test reports). */

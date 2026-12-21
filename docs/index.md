@@ -12,7 +12,7 @@
 | [CLAUDE.md](../CLAUDE.md) | Concise Claude Code rules, scope, forbidden packages, and commands | Claude (Backend) |
 | [AGENTS.md](../AGENTS.md) | Shared multi-agent rules, tech choices, coding conventions, anti-complexity constraints | Both |
 | [CONTEXT.md](../CONTEXT.md) | Technical rationale, competitor findings, architecture diagram, and **authoritative wire contract (§6)** | Both |
-| [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md) | Sequential milestone checklist (`M2.1–M2.8`, `M3.1–M3.6`, Phase 4 TV validation) | Both |
+| [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md) | Current roadmap, completed improvements and release checks | Both |
 
 ---
 

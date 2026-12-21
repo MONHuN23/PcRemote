@@ -66,6 +66,7 @@ class MediaScreenshotTest {
                         media = media,
                         hapticsEnabled = false,
                         onCommand = { _, _ -> true },
+                        onVideoKey = { true },
                         onVolume = { true },
                         onSelectSession = { true },
                         onClose = {},

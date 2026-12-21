@@ -1,5 +1,15 @@
 package com.pcremote.client.ui.connection
 
+import com.pcremote.client.data.KeyboardShortcut
+import com.pcremote.client.data.GesturePreferences
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import com.pcremote.client.data.ThreeSwipe
+import com.pcremote.client.data.ThreeTap
+import com.pcremote.client.data.TwoTap
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -44,7 +54,10 @@ fun SettingsSheet(
     onSwitchPc: () -> Unit,
     onDismiss: () -> Unit,
     onOpenDisplays: () -> Unit = {},
+    onShortcutsChange: (List<KeyboardShortcut>) -> Unit = {},
+    onGesturesChange: (GesturePreferences) -> Unit = {},
     onDragLockChange: (Boolean) -> Unit = {},
+    onFocusVideoForFullscreenChange: (Boolean) -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -69,7 +82,10 @@ fun SettingsSheet(
                 onDismiss()
                 onSwitchPc()
             },
+            onShortcutsChange = onShortcutsChange,
+            onGesturesChange = onGesturesChange,
             onDragLockChange = onDragLockChange,
+            onFocusVideoForFullscreenChange = onFocusVideoForFullscreenChange,
             onOpenDisplays = {
                 onDismiss()
                 onOpenDisplays()
@@ -90,7 +106,10 @@ fun SettingsSheetContent(
     modifier: Modifier = Modifier,
     onKeyboardPopupModeChange: (KeyboardPopupMode) -> Unit = {},
     onOpenDisplays: () -> Unit = {},
+    onShortcutsChange: (List<KeyboardShortcut>) -> Unit = {},
+    onGesturesChange: (GesturePreferences) -> Unit = {},
     onDragLockChange: (Boolean) -> Unit = {},
+    onFocusVideoForFullscreenChange: (Boolean) -> Unit = {},
 ) {
     Column(
         modifier = modifier
@@ -180,16 +199,58 @@ fun SettingsSheetContent(
             )
         }
 
+        Text("Gestures", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Tap to click, hold to drag, slide two fingers to scroll. Pinch or spread to zoom the page.",
+            style = MaterialTheme.typography.bodySmall,
+        )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Double tap to lock drag", style = MaterialTheme.typography.bodyLarge)
                 Text(
-                    "Lift to reposition. Tap to drop. Single clicks wait briefly.",
+                    if (!uiState.dragLockEnabled) "Classic clicks. Hold the second tap and move to drag." else "Lift to reposition. Tap to drop. Single clicks wait briefly.",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
             Switch(uiState.dragLockEnabled, onDragLockChange, Modifier.testTag("switch_drag_lock"))
         }
+
+        val gestures = uiState.gestures
+        GesturePicker("Two-finger tap", gestures.twoTap, TwoTap.entries, { it.label }) {
+            onGesturesChange(gestures.copy(twoTap = it))
+        }
+        GesturePicker("Three-finger tap", gestures.threeTap, ThreeTap.entries, { it.label }) {
+            onGesturesChange(gestures.copy(threeTap = it))
+        }
+        GesturePicker("Three-finger swipe", gestures.swipe, ThreeSwipe.entries, { it.label }) {
+            onGesturesChange(gestures.copy(swipe = it))
+        }
+        Text("Tap fingers together and lift. Swipe left for the first action, right for the second.",
+            style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { onGesturesChange(GesturePreferences()) }) { Text("Reset gestures") }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Focus video for fullscreen", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "Bring the playing video’s window forward on its current screen.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = uiState.focusVideoForFullscreen,
+                onCheckedChange = onFocusVideoForFullscreenChange,
+                modifier = Modifier.testTag("focus_video_for_fullscreen"),
+            )
+        }
+
+        ShortcutSettings(uiState.shortcuts, onShortcutsChange)
 
         // Haptic Feedback
         Row(
@@ -344,5 +405,21 @@ private fun KeyboardPopupModeSelector(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.testTag("popup_mode_description"),
         )
+    }
+}
+
+@Composable
+private fun <T> GesturePicker(title: String, current: T, options: List<T>, label: (T) -> String, choose: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }) { Text("$title · ${label(current)}") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { option ->
+                DropdownMenuItem(text = { Text(label(option)) }, onClick = {
+                    open = false
+                    choose(option)
+                })
+            }
+        }
     }
 }

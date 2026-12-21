@@ -1,5 +1,6 @@
 package com.pcremote.client
 
+import com.pcremote.client.data.KeyboardShortcut
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.foundation.layout.Box
@@ -122,6 +123,7 @@ class KeyboardSheetTest {
                     hapticsEnabled = false,
                     onSendMessage = transport::send,
                     onClose = { closeCalls += 1 },
+                    shortcuts = listOf(KeyboardShortcut.BACKSPACE, KeyboardShortcut.LEFT),
                 )
             }
         }
@@ -134,6 +136,8 @@ class KeyboardSheetTest {
         // Verify all shortcut pills
         transport.clearSentMessages()
         val expectedPills = listOf(
+            "key_copy" to KeyMessage("c", listOf(KeyModifier.CTRL)),
+            "key_select_all" to KeyMessage("a", listOf(KeyModifier.CTRL)),
             "key_escape" to KeyMessage("escape"),
             "key_tab" to KeyMessage("tab"),
             "key_backspace" to KeyMessage("backspace"),
@@ -149,7 +153,12 @@ class KeyboardSheetTest {
             "key_ctrl_w" to KeyMessage("w", listOf(KeyModifier.CTRL)),
         )
         for ((tag, _) in expectedPills) {
-            composeRule.onNodeWithTag(tag).performScrollTo().performClick()
+            if (tag in listOf("key_left", "key_backspace")) {
+                composeRule.onNodeWithTag(tag).performClick()
+            } else {
+                composeRule.onNodeWithTag("pc_edit").performClick()
+                composeRule.onNodeWithTag(tag.replace("key_", "menu_")).performScrollTo().performClick()
+            }
         }
         assertEquals(expectedPills.map { it.second }, transport.getSentMessages())
 
@@ -237,7 +246,7 @@ class KeyboardSheetTest {
 
         composeRule.setContent {
             PcRemoteTheme {
-                KeyboardSheet(hapticsEnabled = false, onSendMessage = transport::send, onClose = {})
+                KeyboardSheet(false, transport::send, {}, shortcuts = listOf(KeyboardShortcut.BACKSPACE))
             }
         }
 
@@ -255,6 +264,27 @@ class KeyboardSheetTest {
         assertEquals(afterDrag, transport.getSentMessages().size)
         composeRule.onNodeWithTag("key_backspace").performTouchInput { up() }
         composeRule.mainClock.autoAdvance = true
+    }
+
+    @Test
+    fun pinnedEditKeysLeaveDraftAloneAndSelectAllClearsLiveEstimate() {
+        val sent = mutableListOf<ClientMessage>()
+        composeRule.setContent {
+            KeyboardSheet(false, { sent.add(it) }, {},
+                shortcuts = listOf(KeyboardShortcut.COPY, KeyboardShortcut.SELECT_ALL))
+        }
+        val smart = composeRule.onNodeWithTag("keyboard_smart_input")
+        smart.performTextReplacement("keep this")
+        composeRule.onNodeWithTag("key_copy").performClick()
+        composeRule.onNodeWithTag("keyboard_mode_toggle").performClick()
+        val live = composeRule.onNodeWithTag("keyboard_live_input")
+        live.performTextInput("é😀")
+        live.performClick()
+        composeRule.onNodeWithTag("key_select_all").performClick()
+        assertEquals("", live.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        composeRule.onNodeWithTag("keyboard_mode_toggle").performClick()
+        smart.assertTextEquals("keep this")
+        assertEquals(listOf(KeyboardShortcut.COPY.message, TextMessage("é😀"), KeyboardShortcut.SELECT_ALL.message), sent)
     }
 
     @Test
@@ -293,7 +323,7 @@ class KeyboardSheetTest {
             composeRule.onNodeWithTag("pc_edit").performClick()
             composeRule.onNodeWithText("Phone → PC").assertIsNotEnabled()
             composeRule.onNodeWithText("PC → phone").assertIsNotEnabled()
-            composeRule.onNodeWithText(action).performClick()
+            composeRule.onNodeWithTag("menu_${action.lowercase()}").performClick()
         }
         field.assertTextEquals("draft")
         assertEquals(listOf("c", "v", "x", "z").map { KeyMessage(it, listOf(KeyModifier.CTRL)) }, sent)
@@ -309,15 +339,17 @@ class KeyboardSheetTest {
         val field = composeRule.onNodeWithTag("keyboard_live_input")
         field.performTextInput("a")
         field.performTextInput("a")
-        val preview = composeRule.onNodeWithTag("keyboard_preview")
-        preview.assertTextEquals("aa")
-        composeRule.onNodeWithTag("key_backspace").performScrollTo().assertHasClickAction().performClick()
-        preview.assertTextEquals("a")
+        fun preview() = field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+        assertEquals("aa", preview())
+        composeRule.onNodeWithTag("pc_edit").performClick()
+        composeRule.onNodeWithTag("menu_backspace").performScrollTo().performClick()
+        assertEquals("a", preview())
         session.value = "B"
-        preview.assertTextEquals("")
+        assertEquals("", preview())
         composeRule.onNodeWithTag("hide_preview").performClick()
-        field.performTextInput("z")
-        preview.assertDoesNotExist()
+        field.performClick().performTextInput("z")
+        assertEquals("", preview())
+
     }
 
     @Test
@@ -332,7 +364,7 @@ class KeyboardSheetTest {
         }
         for (size in listOf(320, 360)) {
             width.value = size
-            for (tag in listOf("pc_edit", "btn_close_keyboard", "keyboard_send_button")) {
+            for (tag in listOf("pc_edit", "key_left", "key_right", "btn_close_keyboard", "keyboard_send_button")) {
                 composeRule.onNodeWithTag(tag).assertIsDisplayed().assertHasClickAction()
                     .assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
             }
@@ -383,7 +415,7 @@ class KeyboardSheetTest {
         val sent = mutableListOf<String>()
         composeRule.setContent {
             val owner = session.value
-            KeyboardSheet(false, { sent.add(owner) }, {}, sessionId = owner)
+            KeyboardSheet(false, { sent.add(owner) }, {}, sessionId = owner, shortcuts = listOf(KeyboardShortcut.BACKSPACE))
         }
         val key = composeRule.onNodeWithTag("key_backspace").performScrollTo()
         composeRule.mainClock.autoAdvance = false
@@ -405,7 +437,7 @@ class KeyboardSheetTest {
             KeyboardSheet(false, {
                 attempts.add(it)
                 false
-            }, {})
+            }, {}, shortcuts = listOf(KeyboardShortcut.BACKSPACE))
         }
         val back = composeRule.onNodeWithTag("key_backspace").performScrollTo()
         composeRule.mainClock.autoAdvance = false

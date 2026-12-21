@@ -11,7 +11,7 @@ Reuses Android's native IME (Gboard / Samsung Keyboard) — **no custom soft key
 ### Two Input Modes
 Compose keeps a local draft for swipe, prediction and dictation. **Send** queues text and optionally Enter (on by default). A rejected chunk leaves the unsent suffix in the field. If only Enter failed, tap Send with an empty draft and Enter enabled. Automatic focus loss preserves a draft. Switching PCs discards it.
 
-**Live** sends ordinary typing immediately and waits for composing text to commit. **Typed here** estimates the last 128 code points locally. It cannot track the PC document or caret. Hide clears and disables the preview for this sheet.
+**Live** sends ordinary typing immediately and waits for composing text to commit. **Typed here** estimates the last 128 code points locally. It cannot track the PC document or caret. Hide clears the preview. Show resumes it for subsequent typing.
 
 **PC edit** sends Copy, Paste, Cut or Undo to the focused PC app. **Phone → PC** and **PC → phone** replace the destination clipboard once. Wait for the source app to finish copying. Transfer requires Allow text transfer on Windows and reconnecting with a PIN. Use trusted Wi-Fi and avoid sensitive text. The link is unencrypted.
 
@@ -23,10 +23,13 @@ Settings > **Auto Keyboard** has three chips, saved in `SettingsStore` (`keyboar
 
 After the user closes the sheet (close button, Keyboard button, or opening the media sheet) it does not reopen by itself for `KEYBOARD_REOPEN_COOLDOWN_MS` = 1.5 s. `text_input: false` clears the dot and closes the sheet only if it was opened by a `focus` message and has no protected draft; a sheet opened with the Keyboard button is never closed by the PC. Opening is skipped while the connection, settings or media sheet is open (the dot still shows).
 
-### Special Keys & TV Browser Shortcut Strip
-One-tap pills above the text bar:
-* Navigation/editing: `Esc`, `Tab`, `Backspace`, `Enter`, `←`, `↑`, `↓`, `→`. `Backspace` and the arrows **auto-repeat while held** (first press at 350 ms, then every 50 ms). A quick tap fires on lift. A horizontal swipe cancels the key. TalkBack activation sends one press.
-* TV/Browser shortcuts: `Space` (play/pause), `F` (fullscreen), `Ctrl+L` (URL/search bar), `Ctrl+T` (new tab), `Ctrl+W` (close tab).
+### Keyboard shortcuts
+
+**PC edit** stays at the start of the row in Smart and Live. The default order is **←, →, Copy, Select all, Esc**. The row measures labels at the current font scale and shows as many whole 48 dp targets as fit. PC edit also contains every shortcut, including Enter and the browser keys, with one-shot clipboard transfers in their own section.
+
+**Settings → Keyboard shortcuts** lets you add, remove or move up to five keys, restore defaults and save. Both modes use one ordered DataStore preference. An absent preference loads the defaults, while a saved empty list leaves just PC edit. The menu, settings and row use the same fixed shortcut definitions and existing atomic key messages.
+
+A pinned arrow or Backspace repeats after 350 ms and then every 50 ms. A quick tap fires on lift, a swipe cancels, and semantic activation sends one press. Copy preserves the Live estimate. Select all clears it. Both preserve the Smart draft.
 
 ---
 
@@ -43,7 +46,17 @@ One-tap pills above the text bar:
 * **`Theme.kt`:** Low-glare OLED / dark-slate Material 3 palette tuned for dark living-room TV viewing.
 
 ### Media Card (`ui/media/MediaSheet.kt`)
-The **Media** pill in the top bar toggles `MediaSheet` (bottom-aligned like the keyboard sheet; opening one closes the other, and `focus` hints are ignored while it is open). While it is open and connected, `RemoteViewModel` polls `media_session` `query` every 1.5 s and stores the reply in `UiState.media` (`MediaUiState`). The card shows the target session's app, status, title, artist and a progress bar (the position advances locally between polls via `mediaPositionNow`), and buttons **Previous / -15s / Play-Pause / +15s / Next** (each disabled when the session lacks the capability) plus system **Vol - / Mute / Vol +** (`media` messages). With several sessions, chips let the user pin one (`selectMediaSession`); **Auto** follows the PC's pick. Commands always name the shown session, so they never hit a different app. An older PC that answers `UNKNOWN_TYPE` shows "Update PcRemote on the PC" instead of an error banner.
+While connected in the foreground, the app polls the PC every 1.5 s for media state. A playing or paused session with playback controls shows **−15s**, **Play/Pause** and **+15s** at the bottom left of the touchpad. The controls hide when another panel opens or the phone disconnects.
+
+One fullscreen button sits beside playback. It switches between **Enter fullscreen** and **Exit fullscreen** as the PC reports the state of the video window. It shows **Toggle fullscreen** when the state is unknown. The Media card keeps both fullscreen actions in the Video menu and previous and next in the playback row.
+
+Turn on **Settings → Focus video for fullscreen** to bring the selected video window forward before sending F or Esc. With the setting off, the shortcut goes to the focused app. Targeting requires an updated Windows backend and a uniquely matching browser window with the video tab selected. The cursor stays where it is.
+
+The **Media** pill opens the full card with the app, title, playback progress, previous and next, volume and the Video menu. Buttons follow the active player's capabilities. With several sessions, select one in the card or choose **Auto** to follow the PC's pick. Both sets of controls send commands to the selected session. On an older PC without media support, the app stops polling and the card shows an update hint.
+
+### Touchpad zoom
+
+Spread or pinch two fingers on the touchpad to zoom the focused browser page using Ctrl+Plus or Ctrl+Minus. Slide both fingers together to scroll. The gesture keeps its selected mode until the fingers lift.
 
 ![Media card on the main screen](img/media-card.png)
 
@@ -53,3 +66,13 @@ On connect `RemoteViewModel` sends `get_displays` once and keeps the reply in `U
 For displays that support nicknames (M5.4), tap the row's pencil or long-press its rectangle on the map. Enter up to 32 characters and tap **Save** or the keyboard's **Done** action. **Use monitor name** clears the nickname. Nicknames appear on the card, map and locked-display chip. The row also shows the monitor's original name. The PC stores nicknames for all phones that connect. Older PCs leave the pencil hidden.
 
 *Rendered by `MediaScreenshotTest` (Robolectric native graphics; written to `app/build/reports/tests/screenshots/`).*
+
+## Reach and accessibility
+
+The full-width **Typed here** surface is the native Live editor. Its decoration draws the local preview and scrolls to the newest composing text. The editor keeps receiving IME events while its underlying buffer and caret stay out of sight. Tapping the surface reopens the IME. When hidden, the editor announces “Live typing · preview hidden” and exposes an empty text value.
+
+Media and Displays use content-sized bottom cards capped at 74% of the available height. Close stays above the scrollable body. The cap reserves space for the exposed pad even with six monitors. In short windows the layout map starts collapsed. When the card opens, the cursor’s row requests visibility once, so subsequent PC updates leave the user’s scroll position alone.
+
+Three or more monitors, duplicate names or long labels use corresponding numbers on the proportional map and rows. Names, cursor/lock/primary state and technical details occupy separate lines. Each row has dedicated actions that target the monitor ID. The top bar gives connection and lock status priority over the hostname and compacts Media to a labeled icon when space is tight.
+
+System Back releases an active drag first. Dialogs and the native IME handle their own dismissal. With those closed, Back uses the card’s existing Close action, including the keyboard’s manual reopen cooldown.

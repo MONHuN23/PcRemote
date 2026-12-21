@@ -36,6 +36,8 @@ from pcremote.protocol import (
     serialize_server_message,
 )
 from pcremote.server import PcRemoteServer
+from pcremote.win32_video import MatchedVideoWindow, WS_CAPTION, WS_THICKFRAME, find_video_window
+from pcremote.win32_display import RECT
 
 CHROME = MediaSession(id="chrome.exe", app="Chrome", title="Cat video", status="playing",
                       position=10.0, duration=100.0, can_play_pause=True, can_seek=True)
@@ -66,6 +68,8 @@ def test_parse_media_session_messages() -> None:
     '{"type":"media_session","action":"seek","offset":"15"}',
     '{"type":"media_session","action":"query","session":5}',
     '{"type":"media_session","action":"query","session":""}',
+    '{"type":"media_session","action":"toggle_fullscreen"}',
+    '{"type":"media_session","action":"exit_fullscreen","session":null}',
 ])
 def test_parse_media_session_rejects(raw: str) -> None:
     with pytest.raises(ProtocolError) as exc:
@@ -77,6 +81,8 @@ def test_parse_media_session_rejects(raw: str) -> None:
     MediaSessionMessage("query"),
     MediaSessionMessage("next", "Spotify.exe"),
     MediaSessionMessage("seek", None, 15.0),
+    MediaSessionMessage("toggle_fullscreen", "chrome.exe"),
+    MediaSessionMessage("exit_fullscreen", "chrome.exe"),
 ])
 def test_media_session_round_trip(msg: MediaSessionMessage) -> None:
     assert parse_client_message(serialize_client_message(msg)) == msg
@@ -100,6 +106,9 @@ def test_media_state_serialization() -> None:
     empty = json.loads(serialize_server_message(MediaStateMessage(available=False)))
     assert empty == {"type": "media_state", "available": False, "sessions": [],
                      "target": None, "result": None}
+    for fullscreen in (True, False):
+        observed = replace(state, sessions=(CHROME,), video_fullscreen=fullscreen)
+        assert parse_server_message(serialize_server_message(observed)) == observed
 
 
 def test_media_control_config_key() -> None:
@@ -384,6 +393,164 @@ async def test_server_without_media_answers_unavailable() -> None:
         assert state == {"type": "media_state", "available": False, "sessions": [],
                          "target": None, "result": "unavailable"}
     finally:
+        await srv.stop()
+
+
+def test_video_window_uses_browser_and_title_instead_of_foreground_or_z_order() -> None:
+    windows = {
+        1: ("Cat video - YouTube - Google Chrome", "notepad.exe"),
+        2: ("Other video - Google Chrome", "chrome.exe"),
+        3: ("Cat video - YouTube - Google Chrome", "chrome.exe"),
+    }
+
+    def enum_windows(callback: Any, param: int) -> bool:
+        return all(callback(hwnd, param) for hwnd in windows)
+
+    api = types.SimpleNamespace(
+        callback_type=lambda callback: callback,
+        pid=lambda hwnd: hwnd,
+        title=lambda hwnd: windows[hwnd][0],
+        executable=lambda pid: windows[pid][1],
+        user32=types.SimpleNamespace(
+            EnumWindows=enum_windows,
+            IsWindowVisible=lambda _hwnd: True,
+            IsIconic=lambda _hwnd: False,
+            GetWindow=lambda _hwnd, _kind: None,
+            GetForegroundWindow=lambda: 2,
+        ),
+    )
+    match = find_video_window(CHROME, api=api)
+    assert match is not None and match.hwnd == 3 and not match.is_foreground()
+    windows[4] = windows[3]
+    assert find_video_window(CHROME, api=api) is None
+    windows.pop(4)
+    api.user32.GetForegroundWindow = lambda: 3
+    assert match.is_foreground()
+    windows[3] = ("Different tab - Google Chrome", "chrome.exe")
+    assert not match.is_foreground()
+    assert find_video_window(CHROME, api=api) is None
+
+
+def test_fullscreen_window_covers_its_own_monitor_without_a_normal_frame() -> None:
+    # The TV is left of the primary display in physical desktop coordinates.
+    screen = RECT(-3840, 0, 0, 2160)
+    window = RECT(-3840, 0, 0, 2160)
+    style = 0x10000000  # WS_VISIBLE
+
+    def get_window_rect(hwnd: int, rect: Any) -> bool:
+        assert hwnd == 7
+        rect._obj.left, rect._obj.top = window.left, window.top
+        rect._obj.right, rect._obj.bottom = window.right, window.bottom
+        return True
+
+    def get_monitor_info(monitor: int, info: Any) -> bool:
+        assert monitor == 2
+        info._obj.rcMonitor = screen
+        return True
+
+    user32 = types.SimpleNamespace(
+        IsWindowVisible=lambda _hwnd: True,
+        IsIconic=lambda _hwnd: False,
+        GetWindowLongW=lambda _hwnd, _index: style,
+        MonitorFromWindow=lambda _hwnd, _flags: 2,
+        GetWindowRect=get_window_rect,
+        GetMonitorInfoW=get_monitor_info,
+    )
+    api = types.SimpleNamespace(user32=user32, pid=lambda _hwnd: 123, title=lambda _hwnd: CHROME.title)
+    matched = MatchedVideoWindow(api, hwnd=7, pid=123, title=CHROME.title)
+    assert matched.fullscreen_state() is True
+    style |= WS_CAPTION | WS_THICKFRAME
+    assert matched.fullscreen_state() is False
+    style &= ~(WS_CAPTION | WS_THICKFRAME)
+    window.bottom -= 48
+    assert matched.fullscreen_state() is False
+    user32.GetMonitorInfoW = lambda *_args: False
+    assert matched.fullscreen_state() is None
+
+
+async def test_server_fullscreen_requires_matching_session_and_confirmed_focus() -> None:
+    window = types.SimpleNamespace(focused=False, allow=True)
+
+    def activate() -> bool:
+        window.focused = window.allow
+        return window.allow
+
+    window.activate = activate
+    window.is_foreground = lambda: window.focused
+    window.fullscreen_state = lambda: False
+    resolved = []
+
+    def find(session: MediaSession) -> Any:
+        resolved.append(session.id)
+        return window if session.id == CHROME.id else None
+
+    srv = await _server(MediaController(lambda: FakeProvider([CHROME, SPOTIFY]), find_video_window=find))
+    try:
+        snapshot, success, exit_reply, missing, unmatched = await _session_frames(
+            srv,
+            {"type": "media_session", "action": "query"},
+            {"type": "media_session", "action": "toggle_fullscreen", "session": CHROME.id},
+            {"type": "media_session", "action": "exit_fullscreen", "session": CHROME.id},
+            {"type": "media_session", "action": "toggle_fullscreen", "session": "stale.exe"},
+            {"type": "media_session", "action": "exit_fullscreen", "session": SPOTIFY.id},
+        )
+        assert snapshot["can_target_fullscreen"] is True
+        assert snapshot["video_fullscreen"] is False
+        assert [reply["result"] for reply in (success, exit_reply, missing, unmatched)] == [
+            "fullscreen_ok", "fullscreen_ok", "fullscreen_no_session", "fullscreen_window_not_found",
+        ]
+        assert resolved == [CHROME.id, CHROME.id, CHROME.id, SPOTIFY.id]
+        window.focused = window.allow = False
+        denied, = await _session_frames(
+            srv, {"type": "media_session", "action": "toggle_fullscreen", "session": CHROME.id},
+        )
+        assert denied["result"] == "fullscreen_focus_denied"
+        window.fullscreen_state = lambda: True
+        updated, = await _session_frames(srv, {"type": "media_session", "action": "query"})
+        assert updated["video_fullscreen"] is True
+        assert not window.focused
+        assert isinstance(srv.input, LoggingMockInputController)
+        assert [e for e in srv.input.events if e[0] in ("key", "warp", "click")] == [
+            ("key", "f", ()), ("key", "escape", ()),
+        ]
+    finally:
+        await srv.stop()
+
+
+async def test_fullscreen_pending_lookup_does_not_activate_after_session_takeover() -> None:
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    activated = []
+
+    def find(_session: MediaSession) -> Any:
+        loop.call_soon_threadsafe(started.set)
+        release.wait(2)
+        return types.SimpleNamespace(
+            is_foreground=lambda: False,
+            activate=lambda: activated.append(True) or True,
+            fullscreen_state=lambda: False,
+        )
+
+    srv = await _server(MediaController(lambda: FakeProvider([CHROME]), find_video_window=find))
+    url = f"ws://127.0.0.1:{srv.port}/ws"
+    try:
+        async with connect(url, proxy=None) as old:
+            await old.recv()
+            await old.recv()
+            await old.send(json.dumps({"type": "media_session", "action": "toggle_fullscreen", "session": CHROME.id}))
+            await asyncio.wait_for(started.wait(), 1)
+            async with connect(url, proxy=None) as new:
+                await new.recv()
+                await new.recv()
+                release.set()
+                await new.send(json.dumps({"type": "media_session", "action": "query"}))
+                assert json.loads(await asyncio.wait_for(new.recv(), 1))["target"] == CHROME.id
+        assert not activated
+        assert isinstance(srv.input, LoggingMockInputController)
+        assert not any(e[0] == "key" for e in srv.input.events)
+    finally:
+        release.set()
         await srv.stop()
 
 

@@ -1,16 +1,28 @@
 package com.pcremote.client
 
+import com.pcremote.client.protocol.KeyMessage
+import com.pcremote.client.protocol.KeyModifier
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import com.pcremote.client.data.transport.ConnectionState
+import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.MediaAction
 import com.pcremote.client.protocol.MediaSessionAction
 import com.pcremote.client.protocol.MediaSessionInfo
 import com.pcremote.client.ui.MediaUiState
+import com.pcremote.client.ui.UiState
 import com.pcremote.client.ui.media.MediaSheet
 import com.pcremote.client.ui.theme.PcRemoteTheme
+import com.pcremote.client.ui.touchpad.TouchpadScreen
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -31,6 +43,21 @@ class MediaSheetTest {
         canPlayPause = true, canSeek = true, canNext = false, canPrevious = true,
     )
 
+    private val keys = mutableListOf<KeyMessage>()
+
+    @Test
+    fun videoMenuSendsOneKeyPerSelectionWithoutSession() {
+        show(MediaUiState())
+        for (label in listOf("Toggle fullscreen", "Exit fullscreen", "Zoom in", "Zoom out", "Zoom off")) {
+            composeRule.onNodeWithText("Video").performClick()
+            composeRule.onNodeWithText(label).performClick()
+        }
+        val win = listOf(KeyModifier.WIN)
+        assertEquals(listOf(KeyMessage("f"), KeyMessage("escape"), KeyMessage("plus", win),
+            KeyMessage("minus", win), KeyMessage("escape", win)), keys)
+        assertEquals(0, commands.size + selected.size + volume.size)
+    }
+
     private val commands = mutableListOf<Pair<MediaSessionAction, Float>>()
     private val volume = mutableListOf<MediaAction>()
     private val selected = mutableListOf<String?>()
@@ -43,6 +70,7 @@ class MediaSheetTest {
                     media = media,
                     hapticsEnabled = false,
                     onCommand = { action, offset -> commands += action to offset; true },
+                    onVideoKey = { keys += it; true },
                     onVolume = { volume += it; true },
                     onSelectSession = { selected += it; true },
                     onClose = { closed += 1 },
@@ -79,6 +107,76 @@ class MediaSheetTest {
         )
         assertEquals(listOf(MediaAction.VOLUME_MUTE), volume)
         assertEquals(1, closed)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp")
+    fun mainScreenPlaybackShowsForPlayingAndPausedSessionsAndDoesNotClickTheTouchpad() {
+        val state = mutableStateOf(UiState(
+            connectionState = ConnectionState.Connected("PC", "session"),
+            hapticsEnabled = false,
+        ))
+        val padMessages = mutableListOf<ClientMessage>()
+        composeRule.setContent {
+            PcRemoteTheme {
+                TouchpadScreen(
+                    uiState = state.value,
+                    onOpenConnectionSheet = {},
+                    onOpenSettingsSheet = {},
+                    onToggleKeyboard = {},
+                    onSendMessage = { padMessages += it; true },
+                    onMediaCommand = { action, offset -> commands += action to offset; true },
+                    onVideoKey = { keys += it; true },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("quick_playback").assertDoesNotExist()
+        composeRule.runOnIdle {
+            state.value = state.value.copy(
+                media = MediaUiState(available = true, loading = false, sessions = listOf(video), target = video.id),
+            )
+        }
+        composeRule.onNodeWithTag("double_click").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Back 15 seconds").performTouchInput { click() }
+        composeRule.onNodeWithContentDescription("Pause").performTouchInput { click() }
+        composeRule.onNodeWithContentDescription("Forward 15 seconds").performTouchInput { click() }
+        composeRule.onNodeWithContentDescription("Exit fullscreen").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Toggle fullscreen").assertIsDisplayed()
+        composeRule.runOnIdle {
+            state.value = state.value.copy(media = state.value.media.copy(videoFullscreen = false))
+        }
+        composeRule.onNodeWithContentDescription("Enter fullscreen").performTouchInput { click() }
+        composeRule.onNodeWithContentDescription("Exit fullscreen").assertDoesNotExist()
+        composeRule.runOnIdle {
+            state.value = state.value.copy(media = state.value.media.copy(videoFullscreen = true))
+        }
+        composeRule.onNodeWithContentDescription("Enter fullscreen").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Exit fullscreen").performTouchInput { click() }
+        assertEquals(
+            listOf(
+                MediaSessionAction.SEEK to -15f,
+                MediaSessionAction.PLAY_PAUSE to 0f,
+                MediaSessionAction.SEEK to 15f,
+            ),
+            commands,
+        )
+        assertEquals(emptyList<ClientMessage>(), padMessages)
+        assertEquals(listOf(KeyMessage("f"), KeyMessage("escape")), keys)
+
+        composeRule.runOnIdle {
+            state.value = state.value.copy(
+                media = state.value.media.copy(sessions = listOf(video.copy(status = "paused", canSeek = false))),
+            )
+        }
+        composeRule.onNodeWithContentDescription("Play").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Forward 15 seconds").assertIsNotEnabled()
+        composeRule.runOnIdle { state.value = state.value.copy(isMediaSheetOpen = true) }
+        composeRule.onNodeWithTag("quick_playback").assertDoesNotExist()
+        composeRule.runOnIdle {
+            state.value = state.value.copy(isMediaSheetOpen = false, connectionState = ConnectionState.Disconnected)
+        }
+        composeRule.onNodeWithTag("quick_playback").assertDoesNotExist()
     }
 
     @Test

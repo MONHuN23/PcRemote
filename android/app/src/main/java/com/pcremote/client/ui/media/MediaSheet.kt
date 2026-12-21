@@ -1,5 +1,15 @@
 package com.pcremote.client.ui.media
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import com.pcremote.client.protocol.KeyMessage
+import com.pcremote.client.protocol.KeyModifier
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -65,6 +75,14 @@ import java.util.Locale
 
 const val MEDIA_SEEK_STEP_SECONDS = 15f
 
+private val videoKeys = listOf(
+    "Toggle fullscreen" to KeyMessage("f"),
+    "Exit fullscreen" to KeyMessage("escape"),
+    "Zoom in" to KeyMessage("plus", listOf(KeyModifier.WIN)),
+    "Zoom out" to KeyMessage("minus", listOf(KeyModifier.WIN)),
+    "Zoom off" to KeyMessage("escape", listOf(KeyModifier.WIN)),
+)
+
 /** "1:05" / "1:02:03" for a position in seconds. */
 fun formatMediaTime(seconds: Double): String {
     val total = seconds.coerceAtLeast(0.0).toLong()
@@ -92,11 +110,13 @@ fun MediaSheet(
     media: MediaUiState,
     hapticsEnabled: Boolean,
     onCommand: (MediaSessionAction, Float) -> Boolean,
+    onVideoKey: (KeyMessage) -> Boolean,
     onVolume: (MediaAction) -> Boolean,
     onSelectSession: (String?) -> Boolean,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     liveClock: Boolean = true,
+    focusVideoForFullscreen: Boolean = false,
 ) {
     val haptic = LocalHapticFeedback.current
     val currentHaptics by rememberUpdatedState(hapticsEnabled)
@@ -114,129 +134,154 @@ fun MediaSheet(
         }
     }
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 8.dp, vertical = 6.dp)
-            .testTag("media_sheet"),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        tonalElevation = 6.dp,
-        shadowElevation = 8.dp,
-    ) {
-        Column(
-            modifier = Modifier
+    BoxWithConstraints(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+        Surface(
+            modifier = Modifier.heightIn(max = maxHeight * 0.74f)
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .navigationBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .testTag("media_sheet"),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            tonalElevation = 6.dp,
+            shadowElevation = 8.dp,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = target?.let { "${it.app} · ${statusLabel(it)}" } ?: "Media on the PC",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("media_status"),
-                )
-                IconButton(onClick = onClose, modifier = Modifier.testTag("btn_close_media")) {
-                    Icon(Icons.Default.Close, contentDescription = "Close media controls")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = target?.let { "${it.app} · ${statusLabel(it)}" } ?: "Media on the PC",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("media_status"),
+                    )
+                    Box {
+                        var expanded by remember { mutableStateOf(false) }
+                        TextButton(onClick = { expanded = true }) { Text("Video") }
+                        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                            Text(
+                                if (focusVideoForFullscreen) {
+                                    "Fullscreen brings the selected video window forward. Keep its browser tab open. Windows Magnifier enlarges the screen around the pointer."
+                                } else {
+                                    "Click the video once if fullscreen does nothing. Windows Magnifier enlarges the screen around the pointer."
+                                },
+                                modifier = Modifier.widthIn(max = 280.dp).padding(12.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            for ((label, message) in videoKeys) {
+                                DropdownMenuItem(text = { Text(label) }, onClick = {
+                                    expanded = false
+                                    if (onVideoKey(message)) tick()
+                                })
+                            }
+                        }
+                    }
+                    IconButton(onClick = onClose, modifier = Modifier.testTag("btn_close_media")) {
+                        Icon(Icons.Default.Close, contentDescription = "Close media controls")
+                    }
                 }
-            }
 
-            val message = when {
-                !media.supported -> "Update PcRemote on the PC to control videos from here."
-                media.loading -> "Looking for videos and music on the PC..."
-                !media.available -> "Media control is not available on this PC."
-                target == null -> "Nothing is playing. Start a video in the browser on the PC."
-                else -> null
-            }
-            if (message != null) {
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.testTag("media_message"),
-                )
-            }
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val message = when {
+                        !media.supported -> "Update PcRemote on the PC to control videos from here."
+                        media.loading -> "Looking for videos and music on the PC..."
+                        !media.available -> "Media control is not available on this PC."
+                        target == null -> "Nothing is playing. Start a video in the browser on the PC."
+                        else -> null
+                    }
+                    if (message != null) {
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.testTag("media_message"),
+                        )
+                    }
 
-            if (target != null) {
-                NowPlaying(target, mediaPositionNow(target, media.receivedAtMs, nowMs))
-            }
+                    if (target != null) {
+                        NowPlaying(target, mediaPositionNow(target, media.receivedAtMs, nowMs))
+                    }
 
-            if (media.sessions.size > 1) {
-                SessionChips(media, onSelect = { if (onSelectSession(it)) tick() })
-            }
+                    if (media.sessions.size > 1) {
+                        SessionChips(media, onSelect = { if (onSelectSession(it)) tick() })
+                    }
 
-            val enabled = target != null && media.supported
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MediaButton(
-                    icon = Icons.Default.SkipPrevious, label = "Previous", testTag = "btn_media_previous",
-                    enabled = enabled && target?.canPrevious == true,
-                ) { if (onCommand(MediaSessionAction.PREVIOUS, 0f)) tick() }
-                MediaButton(
-                    icon = Icons.Default.FastRewind, label = "-15s", testTag = "btn_media_back15",
-                    enabled = enabled && target?.canSeek == true, showLabel = true,
-                ) { if (onCommand(MediaSessionAction.SEEK, -MEDIA_SEEK_STEP_SECONDS)) tick() }
-                MediaButton(
-                    icon = if (target?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    label = if (target?.isPlaying == true) "Pause" else "Play",
-                    testTag = "btn_media_play_pause",
-                    enabled = enabled && target?.canPlayPause == true,
-                    primary = true,
-                ) { if (onCommand(MediaSessionAction.PLAY_PAUSE, 0f)) tick() }
-                MediaButton(
-                    icon = Icons.Default.FastForward, label = "+15s", testTag = "btn_media_fwd15",
-                    enabled = enabled && target?.canSeek == true, showLabel = true,
-                ) { if (onCommand(MediaSessionAction.SEEK, MEDIA_SEEK_STEP_SECONDS)) tick() }
-                MediaButton(
-                    icon = Icons.Default.SkipNext, label = "Next", testTag = "btn_media_next",
-                    enabled = enabled && target?.canNext == true,
-                ) { if (onCommand(MediaSessionAction.NEXT, 0f)) tick() }
-            }
+                    val enabled = target != null && media.supported
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MediaButton(
+                            icon = Icons.Default.SkipPrevious, label = "Previous", testTag = "btn_media_previous",
+                            enabled = enabled && target?.canPrevious == true,
+                        ) { if (onCommand(MediaSessionAction.PREVIOUS, 0f)) tick() }
+                        MediaButton(
+                            icon = Icons.Default.FastRewind, label = "-15s", testTag = "btn_media_back15",
+                            enabled = enabled && target?.canSeek == true, showLabel = true,
+                        ) { if (onCommand(MediaSessionAction.SEEK, -MEDIA_SEEK_STEP_SECONDS)) tick() }
+                        MediaButton(
+                            icon = if (target?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            label = if (target?.isPlaying == true) "Pause" else "Play",
+                            testTag = "btn_media_play_pause",
+                            enabled = enabled && target?.canPlayPause == true,
+                            primary = true,
+                        ) { if (onCommand(MediaSessionAction.PLAY_PAUSE, 0f)) tick() }
+                        MediaButton(
+                            icon = Icons.Default.FastForward, label = "+15s", testTag = "btn_media_fwd15",
+                            enabled = enabled && target?.canSeek == true, showLabel = true,
+                        ) { if (onCommand(MediaSessionAction.SEEK, MEDIA_SEEK_STEP_SECONDS)) tick() }
+                        MediaButton(
+                            icon = Icons.Default.SkipNext, label = "Next", testTag = "btn_media_next",
+                            enabled = enabled && target?.canNext == true,
+                        ) { if (onCommand(MediaSessionAction.NEXT, 0f)) tick() }
+                    }
 
-            val hint = mediaResultHint(media.lastResult)
-                ?: if (target != null && !target.canSeek && target.canPlayPause) {
-                    "This player doesn't report a timeline, so -15s/+15s are off."
-                } else {
-                    null
+                    val hint = mediaResultHint(media.lastResult)
+                        ?: if (target != null && !target.canSeek && target.canPlayPause) {
+                            "This player doesn't report a timeline, so -15s/+15s are off."
+                        } else {
+                            null
+                        }
+                    if (hint != null) {
+                        Text(
+                            text = hint,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("media_hint"),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        MediaButton(
+                            icon = Icons.AutoMirrored.Filled.VolumeDown, label = "Vol -", testTag = "btn_media_vol_down",
+                            showLabel = true, compact = true,
+                        ) { if (onVolume(MediaAction.VOLUME_DOWN)) tick() }
+                        MediaButton(
+                            icon = Icons.AutoMirrored.Filled.VolumeOff, label = "Mute", testTag = "btn_media_mute",
+                            showLabel = true, compact = true,
+                        ) { if (onVolume(MediaAction.VOLUME_MUTE)) tick() }
+                        MediaButton(
+                            icon = Icons.AutoMirrored.Filled.VolumeUp, label = "Vol +", testTag = "btn_media_vol_up",
+                            showLabel = true, compact = true,
+                        ) { if (onVolume(MediaAction.VOLUME_UP)) tick() }
+                    }
                 }
-            if (hint != null) {
-                Text(
-                    text = hint,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("media_hint"),
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                MediaButton(
-                    icon = Icons.AutoMirrored.Filled.VolumeDown, label = "Vol -", testTag = "btn_media_vol_down",
-                    showLabel = true, compact = true,
-                ) { if (onVolume(MediaAction.VOLUME_DOWN)) tick() }
-                MediaButton(
-                    icon = Icons.AutoMirrored.Filled.VolumeOff, label = "Mute", testTag = "btn_media_mute",
-                    showLabel = true, compact = true,
-                ) { if (onVolume(MediaAction.VOLUME_MUTE)) tick() }
-                MediaButton(
-                    icon = Icons.AutoMirrored.Filled.VolumeUp, label = "Vol +", testTag = "btn_media_vol_up",
-                    showLabel = true, compact = true,
-                ) { if (onVolume(MediaAction.VOLUME_UP)) tick() }
             }
         }
     }
@@ -353,8 +398,8 @@ private fun RowScope.MediaButton(
     val content = if (primary) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
     Surface(
         modifier = Modifier
-            .weight(if (primary) 1.3f else 1f)
-            .defaultMinSize(minHeight = if (compact) 44.dp else 56.dp)
+            .weight(1f)
+            .defaultMinSize(minHeight = if (compact) 48.dp else 56.dp)
             .clip(shape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .alpha(if (enabled) 1f else 0.38f)
@@ -364,19 +409,18 @@ private fun RowScope.MediaButton(
         contentColor = content,
         border = if (primary) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = if (compact) 10.dp else 14.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier.padding(vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
+                contentDescription = if (showLabel) null else label,
                 modifier = Modifier.size(if (primary) 28.dp else 22.dp),
                 tint = content,
             )
             if (showLabel) {
-                Spacer(modifier = Modifier.width(3.dp))
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelSmall,

@@ -27,10 +27,15 @@ MODIFIERS = frozenset({"ctrl", "shift", "alt", "win"})
 MEDIA_ACTIONS = frozenset(
     {"volume_up", "volume_down", "volume_mute", "play_pause", "next_track", "prev_track"}
 )
-MEDIA_SESSION_ACTIONS = frozenset(
+FULLSCREEN_ACTIONS = frozenset({"toggle_fullscreen", "exit_fullscreen"})
+MEDIA_SESSION_ACTIONS = FULLSCREEN_ACTIONS | frozenset(
     {"query", "play_pause", "play", "pause", "next", "previous", "seek"}
 )
-MEDIA_RESULTS = frozenset({"ok", "failed", "no_session", "unsupported", "unavailable"})
+MEDIA_RESULTS = frozenset({
+    "ok", "failed", "no_session", "unsupported", "unavailable",
+    "fullscreen_ok", "fullscreen_no_session", "fullscreen_window_not_found", "fullscreen_focus_denied",
+    "fullscreen_failed", "fullscreen_busy", "fullscreen_unavailable",
+})
 DISPLAY_RESULTS = frozenset({"ok", "not_found", "failed", "unavailable", "unsupported"})
 # Phone keyboard popup modes, least to most automatic (order matters: see focus_rules).
 KEYBOARD_POPUP_MODES = ("disabled", "manual", "smart")
@@ -253,6 +258,8 @@ class MediaStateMessage:
     sessions: tuple[MediaSession, ...] = ()
     target: str | None = None
     result: str | None = None  # outcome of a command; None for a plain query
+    can_target_fullscreen: bool = False
+    video_fullscreen: bool | None = None  # state of this snapshot's target, if observed
 
 
 @dataclass(frozen=True)
@@ -436,6 +443,8 @@ def _p_media_session(d: dict[str, Any]) -> MediaSessionMessage:
         session = _str(d, "session")
         if not 1 <= len(session) <= MAX_MEDIA_SESSION_ID_LEN:
             raise _invalid(f"Field 'session' must be 1..{MAX_MEDIA_SESSION_ID_LEN} characters")
+    if action in FULLSCREEN_ACTIONS and session is None:
+        raise _invalid("Targeted fullscreen requires a media session ID")
     offset = 0.0
     if action == "seek":
         offset = _float(d, "offset")
@@ -608,9 +617,14 @@ def serialize_server_message(msg: ServerMessage) -> str:
             focus["intent"] = msg.intent
         return _dumps(focus)
     if isinstance(msg, MediaStateMessage):
-        return _dumps({"type": "media_state", "available": msg.available,
-                       "sessions": [_media_session_dict(s) for s in msg.sessions],
-                       "target": msg.target, "result": msg.result})
+        media = {"type": "media_state", "available": msg.available,
+                 "sessions": [_media_session_dict(s) for s in msg.sessions],
+                 "target": msg.target, "result": msg.result}
+        if msg.can_target_fullscreen:
+            media["can_target_fullscreen"] = True
+        if msg.video_fullscreen is not None:
+            media["video_fullscreen"] = msg.video_fullscreen
+        return _dumps(media)
     if isinstance(msg, DisplaysMessage):
         return _dumps({"type": "displays", "available": msg.available,
                        "displays": [_display_dict(d) for d in msg.displays],
@@ -703,6 +717,8 @@ def parse_server_message(raw: str) -> ServerMessage:
                 available=d["available"],
                 sessions=tuple(MediaSession(**s) for s in d["sessions"]),
                 target=d["target"], result=d["result"],
+                can_target_fullscreen=d.get("can_target_fullscreen", False),
+                video_fullscreen=d.get("video_fullscreen"),
             )
         if t == "displays":
             return DisplaysMessage(

@@ -1,5 +1,6 @@
 package com.pcremote.client.ui.keyboard
 
+import com.pcremote.client.data.KeyboardShortcut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -19,7 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import com.pcremote.client.protocol.KeyMessage
-import com.pcremote.client.protocol.KeyModifier
+import androidx.compose.ui.platform.testTag
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -52,13 +53,16 @@ internal fun EditMenu(
             modifier = Modifier.widthIn(max = 264.dp),
         ) {
             Text("Focused PC app", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelLarge)
-            for ((action, key) in listOf("Copy" to "c", "Paste" to "v", "Cut" to "x", "Undo" to "z")) {
+            val edits = listOf(KeyboardShortcut.COPY, KeyboardShortcut.PASTE, KeyboardShortcut.CUT,
+                KeyboardShortcut.UNDO, KeyboardShortcut.SELECT_ALL)
+            for (shortcut in edits) {
                 DropdownMenuItem(
-                    text = { Text(action) },
+                    modifier = Modifier.testTag("menu_${shortcut.name.lowercase()}"),
+                    text = { Text(shortcut.spokenLabel) },
                     onClick = {
                         open = false
                         restoreFocus()
-                        send(KeyMessage(key, listOf(KeyModifier.CTRL)))
+                        send(shortcut.message)
                     },
                 )
             }
@@ -76,6 +80,19 @@ internal fun EditMenu(
                     onClick = {
                         open = false
                         direction = toPc
+                    },
+                )
+            }
+            HorizontalDivider()
+            Text("Keys", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelLarge)
+            for (shortcut in KeyboardShortcut.entries - edits.toSet()) {
+                DropdownMenuItem(
+                    modifier = Modifier.testTag("menu_${shortcut.name.lowercase()}"),
+                    text = { Text(shortcut.spokenLabel) },
+                    onClick = {
+                        open = false
+                        restoreFocus()
+                        send(shortcut.message)
                     },
                 )
             }

@@ -1,6 +1,13 @@
 package com.pcremote.client.ui.display
 
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -52,7 +59,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -129,103 +135,122 @@ fun DisplaySheet(
         if (currentHaptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 8.dp, vertical = 6.dp)
-            .testTag("display_sheet"),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        tonalElevation = 6.dp,
-        shadowElevation = 8.dp,
-    ) {
-        Column(
-            modifier = Modifier
+    BoxWithConstraints(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+        val short = maxHeight < 480.dp
+        Surface(
+            modifier = Modifier.heightIn(max = maxHeight * 0.74f)
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .navigationBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .testTag("display_sheet"),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            tonalElevation = 6.dp,
+            shadowElevation = 8.dp,
         ) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Displays",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = state.lockedDisplay?.let { "Cursor locked to ${it.label}" }
-                            ?: "Jump: cursor to the middle of a screen · Lock: keep it there",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (state.locked != null) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.testTag("display_status"),
-                    )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Displays",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = state.lockedDisplay?.let { "Cursor locked to ${it.label}" }
+                                ?: "Choose a screen for the cursor",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (state.locked != null) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("display_status"),
+                        )
+                    }
+                    IconButton(onClick = onClose, modifier = Modifier.testTag("display_close")) {
+                        Icon(Icons.Default.Close, contentDescription = "Close displays")
+                    }
                 }
-                IconButton(onClick = onClose, modifier = Modifier.testTag("display_close")) {
-                    Icon(Icons.Default.Close, contentDescription = "Close displays")
+
+                val message = when {
+                    !state.supported -> "Update PcRemote on the PC to pick a display from the phone."
+                    state.loading && state.displays.isEmpty() -> "Asking the PC…"
+                    !state.available -> "This PC can't list its displays."
+                    state.displays.isEmpty() -> "No displays found."
+                    else -> null
                 }
-            }
+                if (message != null) {
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("display_message"),
+                    )
+                    return@Column
+                }
 
-            val message = when {
-                !state.supported -> "Update PcRemote on the PC to pick a display from the phone."
-                state.loading && state.displays.isEmpty() -> "Asking the PC…"
-                !state.available -> "This PC can't list its displays."
-                state.displays.isEmpty() -> "No displays found."
-                else -> null
-            }
-            if (message != null) {
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("display_message"),
-                )
-                return@Column
-            }
+                val openingCursor = remember { state.displays.firstOrNull { it.cursor }?.id }
+                val numbered = state.displays.size >= 3 || state.displays.map { it.label }.distinct().size < state.displays.size ||
+                    state.displays.any { it.label.length > 12 }
+                Column(Modifier.verticalScroll(rememberScrollState()).testTag("display_list"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    var expanded by rememberSaveable(short) { mutableStateOf(!short) }
+                    if (short && state.displays.size > 1) {
+                        TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide layout" else "Show layout") }
+                    }
+                    if (expanded && state.displays.size > 1) {
+                        DisplayMap(
+                            displays = state.displays,
+                            numbered = numbered,
+                            locked = state.locked,
+                            onTap = { id ->
+                                if (onJump(id)) tick()
+                            },
+                            onRename = { id ->
+                                tick()
+                                editingDisplayId = id
+                            },
+                        )
+                    }
 
-            if (state.displays.size > 1) {
-                DisplayMap(
-                    displays = state.displays,
-                    locked = state.locked,
-                    onTap = { id ->
-                        if (onJump(id)) tick()
-                    },
-                    onRename = { id ->
-                        tick()
-                        editingDisplayId = id
-                    },
-                )
-            }
+                    state.displays.forEachIndexed { index, display ->
+                        val requester = remember(display.id) { BringIntoViewRequester() }
+                        if (display.id == openingCursor) LaunchedEffect(Unit) { requester.bringIntoView() }
+                        DisplayRow(
+                            numbered = numbered,
+                            modifier = Modifier.bringIntoViewRequester(requester),
+                            index = index,
+                            display = display,
+                            locked = state.locked == display.id,
+                            onJump = {
+                                if (onJump(display.id)) tick()
+                            },
+                            onLock = { lock ->
+                                if (onLock(display.id, lock)) tick()
+                            },
+                            onRename = {
+                                tick()
+                                editingDisplayId = display.id
+                            },
+                        )
+                    }
 
-            state.displays.forEachIndexed { index, display ->
-                DisplayRow(
-                    index = index,
-                    display = display,
-                    locked = state.locked == display.id,
-                    onJump = {
-                        if (onJump(display.id)) tick()
-                    },
-                    onLock = { lock ->
-                        if (onLock(display.id, lock)) tick()
-                    },
-                    onRename = {
-                        tick()
-                        editingDisplayId = display.id
-                    },
-                )
-            }
-
-            displayResultHint(state.lastResult)?.let { hint ->
-                Text(
-                    text = hint,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.testTag("display_result"),
-                )
+                    displayResultHint(state.lastResult)?.let { hint ->
+                        Text(
+                            text = hint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("display_result"),
+                        )
+                    }
+                }
             }
         }
     }
@@ -282,6 +307,7 @@ private fun RenameDisplayDialog(
 /** Tiny map of the desktop layout; the cursor's display is filled, the locked one outlined. */
 @Composable
 private fun DisplayMap(
+    numbered: Boolean,
     displays: List<DisplayInfo>,
     locked: String?,
     onTap: (String) -> Unit,
@@ -340,7 +366,7 @@ private fun DisplayMap(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = display.label,
+                        text = if (numbered) (index + 1).toString() else display.label,
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -365,6 +391,8 @@ private fun DisplayMap(
 
 @Composable
 private fun DisplayRow(
+    modifier: Modifier,
+    numbered: Boolean,
     index: Int,
     display: DisplayInfo,
     locked: Boolean,
@@ -380,59 +408,48 @@ private fun DisplayRow(
             MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
         },
         border = if (locked) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag("display_row_$index"),
     ) {
-        Row(
-            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = display.label,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val details = buildList {
-                    if (display.nickname != null) add("(${display.name})")
-                    add(displayDetails(display))
-                    if (display.cursor) add("cursor here")
-                    if (display.primary) add("main display")
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+            Text(
+                text = if (numbered) "${index + 1} · ${display.label}" else display.label,
+                style = MaterialTheme.typography.titleSmall,
+            )
+            val status = listOfNotNull(
+                "Cursor here".takeIf { display.cursor },
+                "Locked".takeIf { locked },
+                "Main display".takeIf { display.primary },
+            )
+            if (status.isNotEmpty()) Text(status.joinToString(" · "), style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary)
+            Text(listOfNotNull(display.name.takeIf { display.nickname != null }, displayDetails(display)).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                if (display.canRename) {
+                    IconButton(onClick = onRename, modifier = Modifier.testTag("display_rename_$index")) {
+                        Icon(Icons.Default.Edit, contentDescription = "Rename ${display.label}", modifier = Modifier.size(22.dp))
+                    }
                 }
-                Text(
-                    text = details.joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (display.nickname == null) 1 else 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (display.canRename) {
-                IconButton(onClick = onRename, modifier = Modifier.testTag("display_rename_$index")) {
-                    Icon(Icons.Default.Edit, contentDescription = "Rename ${display.label}", modifier = Modifier.size(22.dp))
+                FilledTonalButton(
+                    onClick = onJump,
+                    modifier = Modifier.testTag("display_jump_$index"),
+                ) {
+                    Text("Jump")
                 }
-            }
-            FilledTonalButton(
-                onClick = onJump,
-                modifier = Modifier.testTag("display_jump_$index"),
-            ) {
-                Text("Jump")
-            }
-            IconToggleButton(
-                checked = locked,
-                onCheckedChange = onLock,
-                modifier = Modifier.testTag("display_lock_$index"),
-            ) {
-                Icon(
-                    imageVector = if (locked) Icons.Default.Lock else Icons.Default.LockOpen,
-                    contentDescription = if (locked) "Unlock cursor from ${display.label}" else "Lock cursor to ${display.label}",
-                    tint = if (locked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp),
-                )
+                IconToggleButton(
+                    checked = locked,
+                    onCheckedChange = onLock,
+                    modifier = Modifier.testTag("display_lock_$index"),
+                ) {
+                    Icon(
+                        imageVector = if (locked) Icons.Default.Lock else Icons.Default.LockOpen,
+                        contentDescription = if (locked) "Unlock cursor from ${display.label}" else "Lock cursor to ${display.label}",
+                        tint = if (locked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
         }
     }

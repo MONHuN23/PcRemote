@@ -31,7 +31,7 @@ from .focus import DEFAULT_CHECK_DELAYS, FocusProbe, FocusWatcher
 from .focus_rules import effective_popup_mode, is_popup_shortcut
 from .input_backend import InputBackend
 from .clipboard import Clipboard, ClipboardWorker
-from .media import MediaController
+from .media import MediaController, VideoWindow
 from .protocol import (
     PROTOCOL_VERSION,
     AuthMessage,
@@ -430,7 +430,31 @@ class PcRemoteServer:
     # -- media sessions (browser video etc.) -------------------------------------
 
     async def _media_request(self, conn: ServerConnection, msg: MediaSessionMessage) -> None:
-        state = await self.media.handle(msg)
+        if self.active is not conn:
+            return
+
+        async def fullscreen(window: VideoWindow) -> str:
+            # The worker only locates a window. A disconnected client must not
+            # focus a window or inject a late key after a stalled lookup.
+            if self.active is not conn:
+                return "failed"
+            try:
+                if not window.is_foreground() and window.activate():
+                    deadline = asyncio.get_running_loop().time() + 0.35
+                    while self.active is conn and not window.is_foreground():
+                        if asyncio.get_running_loop().time() >= deadline:
+                            break
+                        await asyncio.sleep(0.015)
+                if self.active is not conn or not window.is_foreground():
+                    return "focus_denied"
+                key = "f" if msg.action == "toggle_fullscreen" else "escape"
+                self.input.send_key(key, [])
+                return "ok"
+            except Exception:
+                log.debug("could not send fullscreen shortcut", exc_info=True)
+                return "failed"
+
+        state = await self.media.handle(msg, apply_fullscreen=fullscreen)
         if state is not None and self.active is conn:
             await self._send_quietly(conn, state)
 
