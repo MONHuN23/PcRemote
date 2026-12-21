@@ -91,9 +91,9 @@ fun mediaResultHint(result: String?): String? = when (result) {
 fun MediaSheet(
     media: MediaUiState,
     hapticsEnabled: Boolean,
-    onCommand: (MediaSessionAction, Float) -> Unit,
-    onVolume: (MediaAction) -> Unit,
-    onSelectSession: (String?) -> Unit,
+    onCommand: (MediaSessionAction, Float) -> Boolean,
+    onVolume: (MediaAction) -> Boolean,
+    onSelectSession: (String?) -> Boolean,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     liveClock: Boolean = true,
@@ -172,7 +172,7 @@ fun MediaSheet(
             }
 
             if (media.sessions.size > 1) {
-                SessionChips(media, onSelect = { tick(); onSelectSession(it) })
+                SessionChips(media, onSelect = { if (onSelectSession(it)) tick() })
             }
 
             val enabled = target != null && media.supported
@@ -184,26 +184,26 @@ fun MediaSheet(
                 MediaButton(
                     icon = Icons.Default.SkipPrevious, label = "Previous", testTag = "btn_media_previous",
                     enabled = enabled && target?.canPrevious == true,
-                ) { tick(); onCommand(MediaSessionAction.PREVIOUS, 0f) }
+                ) { if (onCommand(MediaSessionAction.PREVIOUS, 0f)) tick() }
                 MediaButton(
                     icon = Icons.Default.FastRewind, label = "-15s", testTag = "btn_media_back15",
                     enabled = enabled && target?.canSeek == true, showLabel = true,
-                ) { tick(); onCommand(MediaSessionAction.SEEK, -MEDIA_SEEK_STEP_SECONDS) }
+                ) { if (onCommand(MediaSessionAction.SEEK, -MEDIA_SEEK_STEP_SECONDS)) tick() }
                 MediaButton(
                     icon = if (target?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow,
                     label = if (target?.isPlaying == true) "Pause" else "Play",
                     testTag = "btn_media_play_pause",
                     enabled = enabled && target?.canPlayPause == true,
                     primary = true,
-                ) { tick(); onCommand(MediaSessionAction.PLAY_PAUSE, 0f) }
+                ) { if (onCommand(MediaSessionAction.PLAY_PAUSE, 0f)) tick() }
                 MediaButton(
                     icon = Icons.Default.FastForward, label = "+15s", testTag = "btn_media_fwd15",
                     enabled = enabled && target?.canSeek == true, showLabel = true,
-                ) { tick(); onCommand(MediaSessionAction.SEEK, MEDIA_SEEK_STEP_SECONDS) }
+                ) { if (onCommand(MediaSessionAction.SEEK, MEDIA_SEEK_STEP_SECONDS)) tick() }
                 MediaButton(
                     icon = Icons.Default.SkipNext, label = "Next", testTag = "btn_media_next",
                     enabled = enabled && target?.canNext == true,
-                ) { tick(); onCommand(MediaSessionAction.NEXT, 0f) }
+                ) { if (onCommand(MediaSessionAction.NEXT, 0f)) tick() }
             }
 
             val hint = mediaResultHint(media.lastResult)
@@ -228,15 +228,15 @@ fun MediaSheet(
                 MediaButton(
                     icon = Icons.AutoMirrored.Filled.VolumeDown, label = "Vol -", testTag = "btn_media_vol_down",
                     showLabel = true, compact = true,
-                ) { tick(); onVolume(MediaAction.VOLUME_DOWN) }
+                ) { if (onVolume(MediaAction.VOLUME_DOWN)) tick() }
                 MediaButton(
                     icon = Icons.AutoMirrored.Filled.VolumeOff, label = "Mute", testTag = "btn_media_mute",
                     showLabel = true, compact = true,
-                ) { tick(); onVolume(MediaAction.VOLUME_MUTE) }
+                ) { if (onVolume(MediaAction.VOLUME_MUTE)) tick() }
                 MediaButton(
                     icon = Icons.AutoMirrored.Filled.VolumeUp, label = "Vol +", testTag = "btn_media_vol_up",
                     showLabel = true, compact = true,
-                ) { tick(); onVolume(MediaAction.VOLUME_UP) }
+                ) { if (onVolume(MediaAction.VOLUME_UP)) tick() }
             }
         }
     }

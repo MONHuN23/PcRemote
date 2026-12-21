@@ -42,9 +42,9 @@ class MediaSheetTest {
                 MediaSheet(
                     media = media,
                     hapticsEnabled = false,
-                    onCommand = { action, offset -> commands += action to offset },
-                    onVolume = { volume += it },
-                    onSelectSession = { selected += it },
+                    onCommand = { action, offset -> commands += action to offset; true },
+                    onVolume = { volume += it; true },
+                    onSelectSession = { selected += it; true },
                     onClose = { closed += 1 },
                     liveClock = false,
                 )

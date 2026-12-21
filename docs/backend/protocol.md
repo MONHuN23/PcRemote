@@ -75,3 +75,10 @@ Uses Python `dataclasses` (no `pydantic`). Pure module with zero I/O or Win32 im
 * Editing/Nav: `enter`, `escape`, `backspace`, `delete`, `tab`, `space`, `up`, `down`, `left`, `right`, `home`, `end`, `page_up`, `page_down`
 * System/Browser: `browser_back`, `browser_forward`, `win`, `f1`..`f12`
 * Alphanumeric/Symbol: `a`..`z`, `0`..`9`, `plus`, `minus`
+
+
+## One-shot clipboard transfer
+
+Enable **Allow text transfer** (`clipboard_enabled`, default false) and require a PIN. Reconnect to receive `clipboard_text` in `auth_ok`. No-PIN sessions retain normal controls. Each `clipboard_get` or `clipboard_set` needs a fresh ID and returns a matching `clipboard_result`. See [the v1 contract](../../CONTEXT.md) §§6.3–6.5 for limits and errors. The worker permits one operation at a time. A timeout cannot rule out a completed write. Dry runs use memory only.
+
+The PIN permits a client to read and replace clipboard text over unencrypted Wi-Fi. Replacing text can discard rich formats, and OS history may retain data. Use disposable text for manual checks.

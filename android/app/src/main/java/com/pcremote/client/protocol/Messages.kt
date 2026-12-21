@@ -299,12 +299,48 @@ data class HelloMessage(
     val authRequired: Boolean,
 ) : ServerMessage
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 @SerialName("auth_ok")
 data class AuthOkMessage(
     @SerialName("session_id")
     val sessionId: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("clipboard_text") val clipboardText: Boolean = false,
 ) : ServerMessage
+
+@Serializable
+@SerialName("clipboard_set")
+data class ClipboardSetMessage(
+    @SerialName("request_id") val requestId: String,
+    val text: String,
+) : ClientMessage
+
+@Serializable
+@SerialName("clipboard_get")
+data class ClipboardGetMessage(@SerialName("request_id") val requestId: String) : ClientMessage
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@SerialName("clipboard_result")
+data class ClipboardResultMessage(
+    @SerialName("request_id") val requestId: String,
+    val result: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val text: String? = null,
+) : ServerMessage
+
+fun normalizedClipboardText(raw: String): String? {
+    if (raw.length !in 1..8192) return null
+    val text = raw.replace("\r\n", "\n").replace('\r', '\n')
+    var i = 0
+    var count = 0
+    while (i < text.length) {
+        val cp = text.codePointAt(i)
+        if (cp == 0 || cp in 0xD800..0xDFFF || ++count > 4096) return null
+        i += Character.charCount(cp)
+    }
+    return text
+}
 
 @Serializable
 @SerialName("pong")

@@ -163,6 +163,9 @@ All messages are UTF-8 JSON objects containing a top-level `"type"` string (`sna
 
 ### 6.3 Connection & Authentication Lifecycle
 
+Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only for an actually PIN-authenticated session with PC opt-in (`clipboard_enabled`, default false) and an available provider. Missing means unavailable. Recheck permission per action. No probes, retries, automatic sync or paste. Trusted Wi-Fi only. The PIN does not encrypt traffic. OS history can retain replaced text.
+
+
 1. **`hello` (Server -> Client, sent immediately on connect):**
    ```json
    {
@@ -193,6 +196,14 @@ All messages are UTF-8 JSON objects containing a top-level `"type"` string (`sna
    *(On wrong PIN: server sends `error` with `"code": "AUTH_FAILED"`, delays 500 ms, and closes with WebSocket code `4001` after 3 failed attempts or auth timeout.)*
 
 ### 6.4 Client -> Server Input & Control Messages
+
+**Clipboard requests.** Use explicit actions only. Use a fresh `request_id` matching `[A-Za-z0-9-]{1,64}`. Normalize CRLF/CR to LF and preserve other whitespace. Accept 1–4096 Unicode scalar values, excluding NUL and unpaired surrogates. Never truncate.
+
+```json
+{"type":"clipboard_set","request_id":"r1","text":"árvíz 🎬"}
+{"type":"clipboard_get","request_id":"r2"}
+```
+
 
 1. **Relative Pointer Move (`move`)**
    * `dx`, `dy`: `float`, finger movement in **millimeters** (`+dx` = right, `+dy` = down).
@@ -346,6 +357,14 @@ All messages are UTF-8 JSON objects containing a top-level `"type"` string (`sna
    ```
 
 ### 6.5 Server -> Client Status & Error Messages
+
+**Clipboard results.** Only a successful get includes text. Other results are disabled, empty, not_text, too_large, busy or failed with no payload. Use generic validation errors for malformed frames. UNKNOWN_TYPE disables transfers for this session. Ignore unmatched or late replies. Timeout cannot establish whether a write happened.
+
+```json
+{"type":"clipboard_result","request_id":"r1","result":"ok"}
+{"type":"clipboard_result","request_id":"r2","result":"ok","text":"árvíz 🎬"}
+```
+
 
 1. **Latency Pong (`pong`)**
    ```json
@@ -512,6 +531,14 @@ PcRemote/
 ---
 
 ## 10. Current Project Status
+
+**21 December 2026 — Improvement bundle A–E.** [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) supersedes the historical plan. Implemented mouse recovery, endpoint-bound PIN storage, session cleanup, Drag Lock, local Live preview, draft recovery, PC edits and accessibility changes. The approved v1 extension in §§6.3–6.5 permits only explicit plain-text transfers.
+
+**Automation passed.** Windows 597 passed, 5 skipped including two platform guards, one foreground-dependent UIA case and two opt-in browser checks. HKCU passed outside the sandbox. Android 115 passed, 1 opt-in test skipped in the normal suite. Debug APK built. That integration test passed separately against both PIN and no-PIN dry runs using loopback, fake input and memory clipboard.
+
+**Hardware acceptance pending.** Section E lists pairing, recovery timings, phone gestures, IMEs, TalkBack, real Windows and Android clipboard, video and mixed-DPI TV trials. No hardware measurements or release package were produced.
+
+### Historical checkpoints
 
 * **Phase 1 (Research & Architecture — Gemini):** **COMPLETED.**
 * **Phase 2 (Windows Backend — Claude):** **COMPLETED** — M2.1–M2.7 implemented and verified (`287 passed, 1 skipped` in `backend/` `pytest`; M2.8 optional/skipped). Config key for PIN toggle is `auth_enabled` (hello/announce wire field remains `auth_required`).

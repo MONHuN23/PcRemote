@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -53,11 +53,17 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextRange
+import androidx.compose.runtime.key
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.unit.dp
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.KeyMessage
@@ -71,8 +77,7 @@ import kotlinx.coroutines.launch
 
 const val LIVE_SENTINEL: String = "\u200B"
 
-// Hold-to-repeat keys (Backspace, arrows): one press at once, then after a short
-// delay a fast auto-repeat until the finger is lifted.
+// Release triggers a tap unless a hold already started.
 private const val KEY_REPEAT_INITIAL_DELAY_MS = 350L
 private const val KEY_REPEAT_INTERVAL_MS = 50L
 
@@ -83,20 +88,10 @@ private const val KEY_REPEAT_INTERVAL_MS = 50L
 private const val KEY_REPEAT_MAX_DRIFT_SLOPS = 3f
 
 fun diffLiveInput(previous: String, next: String): List<ClientMessage> {
-    if (next == LIVE_SENTINEL) return emptyList()
-    if (next.isEmpty()) return listOf(KeyMessage(key = "backspace"))
-
-    if (next.startsWith(LIVE_SENTINEL) && next.length > 1) {
-        val delta = next.removePrefix(LIVE_SENTINEL).replace(LIVE_SENTINEL, "")
-        return if (delta.isEmpty()) emptyList() else textToClientMessages(delta)
-    }
-
+    if (next.isEmpty()) return listOf(KeyMessage("backspace"))
+    val prefix = previous.replace(LIVE_SENTINEL, "")
     val cleaned = next.replace(LIVE_SENTINEL, "")
-    return if (cleaned.isNotEmpty()) {
-        textToClientMessages(cleaned)
-    } else {
-        listOf(KeyMessage(key = "backspace"))
-    }
+    return if (cleaned.startsWith(prefix)) textToClientMessages(cleaned.drop(prefix.length)) else emptyList()
 }
 
 internal fun chunkTextForWire(
@@ -122,7 +117,7 @@ internal fun chunkTextForWire(
     return chunks
 }
 
-private fun textToClientMessages(raw: String): List<ClientMessage> {
+internal fun textToClientMessages(raw: String): List<ClientMessage> {
     val normalized = raw.replace("\r\n", "\n").replace('\r', '\n')
     val parts = normalized.split('\n')
     val result = mutableListOf<ClientMessage>()
@@ -169,6 +164,13 @@ fun KeyboardSheet(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     focusRequest: Int = 0,
+    clipboardAvailable: Boolean = false,
+    transferBusy: Boolean = false,
+    transferFeedback: String? = null,
+    onTransfer: (Boolean) -> Unit = {},
+    onDraftChange: (Boolean) -> Unit = {},
+    sessionId: String? = null,
+    previewEpoch: Int = 0,
 ) {
     val haptic = LocalHapticFeedback.current
     val currentHapticsEnabled by rememberUpdatedState(hapticsEnabled)
@@ -177,13 +179,15 @@ fun KeyboardSheet(
     var isLiveMode by remember { mutableStateOf(false) }
     var sendWithEnter by remember { mutableStateOf(true) }
     var smartText by remember { mutableStateOf("") }
-    var liveValue by remember {
-        mutableStateOf(
-            TextFieldValue(
-                text = LIVE_SENTINEL,
-                selection = TextRange(LIVE_SENTINEL.length),
-            ),
-        )
+    var live by remember(sessionId, focusRequest, isLiveMode, previewEpoch) { mutableStateOf(LiveInput()) }
+    var preview by remember(sessionId, focusRequest, isLiveMode, previewEpoch) { mutableStateOf("") }
+    var hidden by remember { mutableStateOf(false) }
+    var notice by remember(sessionId) { mutableStateOf<String?>(null) }
+    var lifecycleEpoch by remember { mutableStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        preview = ""
+        live = LiveInput()
+        lifecycleEpoch++
     }
 
     val focusRequester = remember { FocusRequester() }
@@ -195,31 +199,43 @@ fun KeyboardSheet(
         keyboardController?.show()
     }
 
-    fun emitWithHaptic(message: ClientMessage, withHaptic: Boolean = true) {
-        currentOnSendMessage(message)
+    fun emitWithHaptic(message: ClientMessage, withHaptic: Boolean = true): Boolean {
+        if (!currentOnSendMessage(message)) {
+            notice = "Disconnected · reconnect to send"
+            preview = ""
+            live = LiveInput()
+            return false
+        }
+        notice = null
+        if (isLiveMode && !hidden) preview = foldPreview(preview, message)
         if (withHaptic && currentHapticsEnabled) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
+        return true
     }
 
     fun submitSmartText() {
         val text = smartText
-        if (text.isEmpty()) {
-            if (sendWithEnter) {
-                emitWithHaptic(KeyMessage(key = "enter"))
+        var sent = 0
+        for (chunk in chunkTextForWire(text)) {
+            if (!emitWithHaptic(TextMessage(chunk), false)) {
+                smartText = text.drop(sent)
+                notice = if (sent == 0) "Disconnected · draft kept"
+                    else "Part queued · unsent text kept"
+                return
             }
-            return
-        }
-        chunkTextForWire(text).forEach { chunk ->
-            currentOnSendMessage(TextMessage(text = chunk))
-        }
-        if (sendWithEnter) {
-            currentOnSendMessage(KeyMessage(key = "enter"))
-        }
-        if (currentHapticsEnabled) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            sent += chunk.length
         }
         smartText = ""
+        if (sendWithEnter && !emitWithHaptic(KeyMessage("enter"), false)) {
+            notice = "Enter failed · tap Send for Enter only"
+            onDraftChange(true)
+            return
+        }
+        onDraftChange(false)
+        if ((sent > 0 || sendWithEnter) && currentHapticsEnabled) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
     }
 
     Surface(
@@ -238,8 +254,9 @@ fun KeyboardSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             // Top bar: Mode toggle + Send+Enter chip + Close
             Row(
@@ -248,34 +265,43 @@ fun KeyboardSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // Off (default) = compose a message, then Send. On = every key goes
                     // to the PC instantly.
                     FilterChip(
                         selected = isLiveMode,
-                        onClick = { isLiveMode = !isLiveMode },
-                        label = { Text("Live typing") },
+                        onClick = {
+                            isLiveMode = !isLiveMode
+                            notice = null
+                        },
+                        label = { Text("Live") },
                         leadingIcon = if (isLiveMode) CheckIcon else null,
-                        modifier = Modifier.testTag("keyboard_mode_toggle"),
+                        modifier = Modifier.weight(1f, fill = false).heightIn(min = 48.dp).testTag("keyboard_mode_toggle"),
                     )
 
-                    if (!isLiveMode) {
+                    if (isLiveMode && !hidden) {
+                        KeyPill("Hide", "hide_preview") {
+                            preview = ""
+                            hidden = true
+                        }
+                    } else if (!isLiveMode) {
                         // On-off switch (not an action): when on, Send also presses Enter.
                         FilterChip(
                             selected = sendWithEnter,
                             onClick = { sendWithEnter = !sendWithEnter },
-                            label = { Text("Enter after send") },
+                            label = { Text("+ Enter") },
                             leadingIcon = if (sendWithEnter) CheckIcon else null,
-                            modifier = Modifier.testTag("keyboard_send_enter_toggle"),
+                            modifier = Modifier.weight(1f, fill = false).heightIn(min = 48.dp).testTag("keyboard_send_enter_toggle"),
                         )
                     }
                 }
 
                 IconButton(
                     onClick = onClose,
-                    modifier = Modifier.testTag("btn_close_keyboard"),
+                    modifier = Modifier.size(48.dp).testTag("btn_close_keyboard"),
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
@@ -284,29 +310,49 @@ fun KeyboardSheet(
                 }
             }
 
-            // Horizontal shortcut & special keys pill strip
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .testTag("keyboard_shortcut_strip"),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                for (spec in SHORTCUT_KEYS) {
-                    if (spec.holdRepeat) {
-                        RepeatableKeyPill(
-                            label = spec.label,
-                            testTag = spec.testTag,
-                            onTrigger = { isRepeat -> emitWithHaptic(spec.message, withHaptic = !isRepeat) },
-                        )
-                    } else {
-                        KeyPill(
-                            label = spec.label,
-                            testTag = spec.testTag,
-                            onClick = { emitWithHaptic(spec.message) },
-                        )
+            key(sessionId, lifecycleEpoch, isLiveMode) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    EditMenu(
+                        clipboardAvailable, transferBusy,
+                        restoreFocus = {
+                            focusRequester.requestFocus()
+                            keyboardController?.show()
+                        },
+                        send = { emitWithHaptic(it) },
+                        transfer = {
+                            notice = null
+                            onTransfer(it)
+                        },
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .testTag("keyboard_shortcut_strip"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (spec in SHORTCUT_KEYS) {
+                            if (spec.holdRepeat) {
+                                RepeatableKeyPill(
+                                    label = spec.label,
+                                    testTag = spec.testTag,
+                                    onTrigger = { isRepeat -> emitWithHaptic(spec.message, withHaptic = !isRepeat) },
+                                )
+                            } else {
+                                KeyPill(
+                                    label = spec.label,
+                                    testTag = spec.testTag,
+                                    onClick = { emitWithHaptic(spec.message) },
+                                )
+                            }
+                        }
                     }
                 }
+            }
+            val feedback = notice ?: transferFeedback
+            if (feedback != null || transferBusy) {
+                Text(feedback ?: "Transferring…", style = MaterialTheme.typography.bodySmall)
             }
 
             // Text input row
@@ -318,12 +364,16 @@ fun KeyboardSheet(
                 ) {
                     OutlinedTextField(
                         value = smartText,
-                        onValueChange = { smartText = it },
+                        onValueChange = {
+                            smartText = it
+                            notice = null
+                            onDraftChange(it.isNotEmpty())
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .focusRequester(focusRequester)
                             .testTag("keyboard_smart_input"),
-                        placeholder = { Text("Type or dictate text for PC...") },
+                        placeholder = { Text("Type or dictate") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Text,
@@ -359,51 +409,61 @@ fun KeyboardSheet(
                 }
                 Text(
                     text = if (sendWithEnter) {
-                        "Type or dictate, then tap Send: the text is typed on the PC, then Enter is pressed."
+                        "Send text + Enter"
                     } else {
-                        "Type or dictate, then tap Send: the text is typed on the PC (no Enter)."
+                        "Send text only"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("keyboard_mode_hint"),
                 )
             } else {
-                OutlinedTextField(
-                    value = liveValue,
-                    onValueChange = { updated ->
-                        val messages = diffLiveInput(liveValue.text, updated.text)
-                        if (messages.isNotEmpty()) {
-                            messages.forEach { currentOnSendMessage(it) }
-                            if (currentHapticsEnabled) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = live.field,
+                        visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
+                        onValueChange = { updated ->
+                            val edit = live.edit(updated)
+                            live = edit.input
+                            if (edit.rewrite) {
+                                preview = ""
+                                notice = "Keyboard revised text · use Smart mode"
+                            } else {
+                                for (message in edit.messages) {
+                                    if (!emitWithHaptic(message)) break
+                                }
                             }
+                        },
+                        modifier = Modifier
+                            .weight(if (hidden) 1f else 0.35f)
+                            .focusRequester(focusRequester)
+                            .testTag("keyboard_live_input"),
+                        placeholder = { Text("Live") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Text,
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { emitWithHaptic(KeyMessage(key = "enter")) },
+                        ),
+                    )
+                    if (!hidden) {
+                        val scroll = rememberScrollState()
+                        val tail = previewTail(preview + live.provisional)
+                        LaunchedEffect(tail, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(0.65f)) {
+                            Text("Typed here", style = MaterialTheme.typography.labelSmall)
+                            Text(
+                                tail,
+                                modifier = Modifier.horizontalScroll(scroll).testTag("keyboard_preview"),
+                                maxLines = 1,
+                            )
                         }
-                        liveValue = TextFieldValue(
-                            text = LIVE_SENTINEL,
-                            selection = TextRange(LIVE_SENTINEL.length),
-                        )
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(focusRequester)
-                        .testTag("keyboard_live_input"),
-                    placeholder = { Text("Live keystrokes active...") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Text,
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Done,
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = { emitWithHaptic(KeyMessage(key = "enter")) },
-                    ),
-                )
-                Text(
-                    text = "Live typing: every key you press goes to the PC instantly.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("keyboard_mode_hint"),
-                )
+                    }
+                }
             }
         }
     }
@@ -418,7 +478,7 @@ private val CheckIcon: @Composable () -> Unit = {
 }
 
 @Composable
-private fun KeyPill(
+internal fun KeyPill(
     label: String,
     testTag: String,
     onClick: () -> Unit,
@@ -426,7 +486,7 @@ private fun KeyPill(
     val shape = RoundedCornerShape(10.dp)
     Surface(
         modifier = Modifier
-            .defaultMinSize(minWidth = 44.dp, minHeight = 38.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(shape)
             .clickable(role = Role.Button, onClick = onClick)
             .testTag(testTag),
@@ -447,7 +507,7 @@ private fun KeyPill(
 private fun RepeatableKeyPill(
     label: String,
     testTag: String,
-    onTrigger: (isRepeat: Boolean) -> Unit,
+    onTrigger: (isRepeat: Boolean) -> Boolean,
 ) {
     val shape = RoundedCornerShape(10.dp)
     val currentOnTrigger by rememberUpdatedState(onTrigger)
@@ -455,10 +515,19 @@ private fun RepeatableKeyPill(
 
     Surface(
         modifier = Modifier
-            .defaultMinSize(minWidth = 44.dp, minHeight = 38.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(shape)
-            .semantics(mergeDescendants = true) {
+            .testTag(testTag)
+            .clearAndSetSemantics {
                 role = Role.Button
+                contentDescription = when (label) {
+                    "←" -> "Left arrow"
+                    "→" -> "Right arrow"
+                    "↑" -> "Up arrow"
+                    "↓" -> "Down arrow"
+                    else -> label
+                }
+                onClick { currentOnTrigger(false) }
             }
             .pointerInput(Unit) {
                 coroutineScope {
@@ -466,12 +535,14 @@ private fun RepeatableKeyPill(
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
                         isPressed = true
+                        var held = false
                         val repeatJob = launch {
-                            currentOnTrigger(false)
                             delay(KEY_REPEAT_INITIAL_DELAY_MS)
+                            held = true
+                            if (!currentOnTrigger(false)) return@launch
                             while (isActive) {
-                                currentOnTrigger(true)
                                 delay(KEY_REPEAT_INTERVAL_MS)
+                                if (!currentOnTrigger(true)) break
                             }
                         }
                         try {
@@ -484,9 +555,16 @@ private fun RepeatableKeyPill(
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id }
-                                if (change == null || !change.pressed) break
+                                if (change == null || event.changes.size > 1) break
                                 drift += change.positionChangeIgnoreConsumed()
-                                if (drift.getDistance() > maxDrift) break
+                                if (kotlin.math.abs(drift.x) >= viewConfiguration.touchSlop ||
+                                    drift.getDistance() > maxDrift || change.isConsumed
+                                ) break
+                                if (!change.pressed) {
+                                    change.consume()
+                                    if (!held) currentOnTrigger(false)
+                                    break
+                                }
                             }
                         } finally {
                             repeatJob.cancel()
@@ -494,8 +572,7 @@ private fun RepeatableKeyPill(
                         }
                     }
                 }
-            }
-            .testTag(testTag),
+            },
         shape = shape,
         color = if (isPressed) {
             MaterialTheme.colorScheme.primaryContainer

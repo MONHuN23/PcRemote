@@ -343,3 +343,25 @@ def test_keyboard_popup_mode_config(data, mode):
     assert c.focus_detection_enabled is (mode != "disabled")
     d = cfgmod.config_to_dict(c)
     assert d["keyboard_popup_mode"] == mode and "focus_detection_enabled" not in d
+
+
+@pytest.mark.parametrize("text", [None, 42, False, [], "", "\0", "\ud800", "🎬"*4097])
+def test_invalid_clipboard_text(text: object) -> None:
+    with pytest.raises(ProtocolError):
+        parse_client_message(json.dumps(dict(type="clipboard_set", request_id="x", text=text)))
+
+
+@pytest.mark.parametrize("rid", [None, 1, "x"*65, "a b", "ö", ""])
+def test_invalid_clipboard_id(rid: object) -> None:
+    with pytest.raises(ProtocolError):
+        parse_client_message(json.dumps(dict(type="clipboard_get", request_id=rid)))
+
+
+def test_clipboard_roundtrip() -> None:
+    from pcremote.protocol import ClipboardGetMessage, ClipboardSetMessage, ClipboardResultMessage
+
+    for msg in (ClipboardGetMessage("a"), ClipboardSetMessage("b", "🎬"*4096)):
+        assert parse_client_message(serialize_client_message(msg)) == msg
+    for reply in (AuthOkMessage("session", True), ClipboardResultMessage("a", "ok", "🎬"*4096),
+                  ClipboardResultMessage("b", "ok"), ClipboardResultMessage("c", "busy")):
+        assert parse_server_message(serialize_server_message(reply)) == reply

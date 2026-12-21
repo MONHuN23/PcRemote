@@ -27,6 +27,7 @@ data class AppSettings(
     val lastHost: String? = null,
     val lastPort: Int = ProtocolConstants.DEFAULT_WS_PORT,
     val savedPin: String? = null,
+    val dragLockEnabled: Boolean = lastHost.isNullOrBlank(),
     val sensitivity: Float = 1.0f,
     val scrollSpeed: Float = 1.0f,
     val naturalScroll: Boolean = true,
@@ -40,7 +41,7 @@ private fun parseKeyboardPopupMode(name: String?): KeyboardPopupMode =
 interface SettingsStore {
     val settings: Flow<AppSettings>
     suspend fun saveLastHost(host: String, port: Int, pin: String? = null)
-    suspend fun savePin(pin: String?)
+    suspend fun saveDragLock(enabled: Boolean)
     suspend fun saveSensitivity(value: Float)
     suspend fun saveScrollSpeed(value: Float)
     suspend fun saveNaturalScroll(enabled: Boolean)
@@ -57,6 +58,7 @@ class DataStoreSettingsStore(
 ) : SettingsStore {
 
     private object Keys {
+        val DRAG_LOCK = booleanPreferencesKey("drag_lock")
         val LAST_HOST = stringPreferencesKey("last_host")
         val LAST_PORT = intPreferencesKey("last_port")
         val SAVED_PIN = stringPreferencesKey("saved_pin")
@@ -70,6 +72,7 @@ class DataStoreSettingsStore(
     override val settings: Flow<AppSettings> = context.pcRemoteDataStore.data.map { prefs ->
         AppSettings(
             lastHost = prefs[Keys.LAST_HOST],
+            dragLockEnabled = prefs[Keys.DRAG_LOCK] ?: prefs[Keys.LAST_HOST].isNullOrBlank(),
             lastPort = prefs[Keys.LAST_PORT] ?: ProtocolConstants.DEFAULT_WS_PORT,
             savedPin = prefs[Keys.SAVED_PIN],
             sensitivity = sanitizeUiScale(prefs[Keys.SENSITIVITY] ?: 1.0f),
@@ -83,21 +86,16 @@ class DataStoreSettingsStore(
     override suspend fun saveLastHost(host: String, port: Int, pin: String?) {
         val trimmedHost = host.trim()
         context.pcRemoteDataStore.edit { prefs ->
+            prefs[Keys.DRAG_LOCK] = prefs[Keys.DRAG_LOCK] ?: prefs[Keys.LAST_HOST].isNullOrBlank()
             prefs[Keys.LAST_HOST] = trimmedHost
             prefs[Keys.LAST_PORT] = port
-            if (pin != null) {
-                prefs[Keys.SAVED_PIN] = pin
-            }
+            if (pin != null) prefs[Keys.SAVED_PIN] = pin else prefs.remove(Keys.SAVED_PIN)
         }
     }
 
-    override suspend fun savePin(pin: String?) {
+    override suspend fun saveDragLock(enabled: Boolean) {
         context.pcRemoteDataStore.edit { prefs ->
-            if (pin == null) {
-                prefs.remove(Keys.SAVED_PIN)
-            } else {
-                prefs[Keys.SAVED_PIN] = pin
-            }
+            prefs[Keys.DRAG_LOCK] = enabled
         }
     }
 
@@ -150,13 +148,13 @@ class InMemorySettingsStore(
             curr.copy(
                 lastHost = trimmedHost,
                 lastPort = port,
-                savedPin = pin ?: curr.savedPin,
+                savedPin = pin,
             )
         }
     }
 
-    override suspend fun savePin(pin: String?) {
-        state.update { it.copy(savedPin = pin) }
+    override suspend fun saveDragLock(enabled: Boolean) {
+        state.update { it.copy(dragLockEnabled = enabled) }
     }
 
     override suspend fun saveSensitivity(value: Float) {

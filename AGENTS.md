@@ -4,11 +4,11 @@
 
 **PcRemote** is a small, fast, personal Android-to-Windows remote touchpad and keyboard application built for couch-based control of a Windows PC connected to a television over home Wi-Fi.
 
-Development is strictly divided across two AI agents in sequential phases:
+The approved improvement bundle spans Android and Windows. IMPLEMENTATION_PLAN.md is frozen history. Original development was divided across two AI agents in sequential phases:
 1. **Gemini (Architect & Android Engineer):** Owns Phase 1 (Research, Architecture, Wire Contract) and Phase 3 (Android Jetpack Compose Client), plus Phase 4 validation design.
 2. **Claude (Windows Systems & Backend Engineer):** Owns Phase 2 (Windows Python Backend).
 
-Read `CONTEXT.md` for the authoritative wire protocol and technical rationale, and follow `IMPLEMENTATION_PLAN.md` sequentially milestone by milestone.
+Read `CONTEXT.md` for the authoritative wire protocol and technical rationale, and follow `IMPROVEMENT_PLAN.md` sequentially milestone by milestone.
 
 ---
 
@@ -68,7 +68,8 @@ Read `CONTEXT.md` for the authoritative wire protocol and technical rationale, a
    * Use the simple optional 4-digit PIN (`auth` message) defined in `CONTEXT.md`, with `--no-pin` / `"auth_enabled": false` supported for zero-prompt home usage.
    * Always reject incoming HTTP/WebSocket handshakes that carry an `Origin` header (`403 Forbidden`) to prevent browser websites from connecting locally.
 2. **Explicit Scope Exclusions:**
-   * No screen mirroring, remote desktop streaming, audio streaming, file transfer, clipboard sync, IR/NFC, voice recognition backend, Wake-on-LAN, plugin systems, Lua/script execution, multi-OS backends, cloud relays, or SQLite/Room databases.
+   * No screen mirroring, remote desktop streaming, audio streaming, file transfer, automatic clipboard sync, background clipboard reads, clipboard history, rich clipboard transfers, IR/NFC, voice recognition backend, Wake-on-LAN, plugin systems, Lua/script execution, multi-OS backends, cloud relays, or SQLite/Room databases.
+   * Allow only explicit, one-shot plain-text clipboard transfers with PC opt-in and actual PIN authentication.
 3. **Windows Platform Realities:**
    * Set Per-Monitor DPI Awareness V2 (`SetProcessDpiAwarenessContext(-4)`) once at process startup before querying screen metrics or cursor coordinates.
    * Run as a normal user process (not a Windows Service and not requiring Administrator elevation). Document clearly that Windows UIPI blocks synthetic input into elevated Administrator windows (e.g., Task Manager) unless the user launches the backend elevated.
@@ -80,7 +81,7 @@ Read `CONTEXT.md` for the authoritative wire protocol and technical rationale, a
 
 | Area | Owner | Rules |
 | :--- | :--- | :--- |
-| `AGENTS.md`, `CONTEXT.md`, `IMPLEMENTATION_PLAN.md` | Shared (Authored by Gemini in Phase 1) | Both agents must read all three files before starting work and update `CONTEXT.md` Section 10 as milestones finish. |
+| `AGENTS.md`, `CONTEXT.md`, `IMPROVEMENT_PLAN.md` | Shared (Authored by Gemini in Phase 1) | Both agents must read all three files before starting work and update `CONTEXT.md` Section 10 as milestones finish. |
 | `backend/**` | **Claude** (Phase 2) | Claude implements, tests, and verifies all Python backend modules. Gemini must not edit `backend/` during Phase 3 unless fixing a documented integration defect approved by the user. |
 | `android/**` | **Gemini** (Phase 3) | Gemini implements, tests, and polishes the Android client **after** Claude completes core Phase 2 milestones (M2.1–M2.7). Claude must not create or modify `android/`. |
 | Wire Contract (`CONTEXT.md` §6) | Frozen Baseline | If Claude discovers an unavoidable OS constraint requiring a contract adjustment during Phase 2, Claude must update `CONTEXT.md` §6 explicitly and note the change in §10 before Phase 3 begins. |
@@ -90,7 +91,7 @@ Read `CONTEXT.md` for the authoritative wire protocol and technical rationale, a
 ## 7. Testing Expectations
 
 * **No Cursor Hijacking in Automated Tests:** Automated test runs (`pytest`) must default to `LoggingMockInputController` (or mock `ctypes` structures). Only dedicated opt-in manual smoke scripts or `--live-input` tests should move the real Windows cursor.
-* **Milestone Gate Rule:** A milestone is not complete until all unit and integration tests specified for that milestone in `IMPLEMENTATION_PLAN.md` pass with zero errors.
+* **Milestone Gate Rule:** A milestone is not complete until all unit and integration tests specified for that milestone in `IMPROVEMENT_PLAN.md` pass with zero errors.
 * **Required Backend Coverage Areas:** JSON schema validation & malformed input resilience, 3-zone ballistics math & sub-pixel remainder carry-over, `SendInput` `ctypes` struct packing (64-bit `INPUT` union size = 40 bytes on x64 Windows!), Unicode BMP + emoji surrogate pair splitting, `TCP_NODELAY` socket configuration, PIN auth + `4001` rejection, clean session takeover (`4002`), disconnect button-release cleanup, and UDP discovery probe/announce.
 * **Required Android Coverage Areas:** JSON serialization round-trips against exact `CONTEXT.md` examples, `px -> mm` touch delta conversion and gesture state machine (tap, right-click, 2-finger scroll, drag), ViewModel connection/reconnection state transitions, and offline UI testing via `LoopbackMockTransport`.
 
@@ -107,6 +108,6 @@ Read `CONTEXT.md` for the authoritative wire protocol and technical rationale, a
 
 ## 9. Maintaining Architectural Consistency
 
-1. **Before Starting Any Milestone:** Re-read `CONTEXT.md` §5–§6 and the specific milestone specification in `IMPLEMENTATION_PLAN.md`.
+1. **Before Starting Any Milestone:** Re-read `CONTEXT.md` §5–§6 and the specific milestone specification in `IMPROVEMENT_PLAN.md`.
 2. **Verify x64 Win32 Struct Alignment:** On 64-bit Python for Windows, `INPUT` contains a union of `MOUSEINPUT` (largest member, 32 bytes on x64 due to `ULONG_PTR dwExtraInfo` alignment) + `DWORD type` + 4-byte padding = **40 bytes** (`ctypes.sizeof(INPUT) == 40`). Verify `SendInput` return values (`== nInputs`) in tests.
-3. **Update Status Checkpoints:** At the end of each completed milestone, update its checkbox/status in `IMPLEMENTATION_PLAN.md` and `CONTEXT.md` §10 so the next session or agent has exact visibility into project state.
+3. **Update Status Checkpoints:** At the end of each completed milestone, update its checkbox/status in `IMPROVEMENT_PLAN.md` and `CONTEXT.md` §10 so the next session or agent has exact visibility into project state.

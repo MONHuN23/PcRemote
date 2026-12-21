@@ -42,6 +42,7 @@ class ServerConfig:
     ws_port: int = 9876
     discovery_port: int = 9877
     auth_enabled: bool = True
+    clipboard_enabled: bool = False
     pin: str = ""
     mouse_mode: str = "absolute_delta"
     ballistics: BallisticsConfig = field(default_factory=BallisticsConfig)
@@ -128,6 +129,10 @@ def config_from_dict(data: dict[str, Any]) -> ServerConfig:
         cfg.ws_port = _check_port("ws_port", data["ws_port"])
     if "discovery_port" in data:
         cfg.discovery_port = _check_port("discovery_port", data["discovery_port"])
+    if "clipboard_enabled" in data:
+        if not isinstance(data["clipboard_enabled"], bool):
+            raise ConfigError("clipboard_enabled must be a boolean")
+        cfg.clipboard_enabled = data["clipboard_enabled"]
     if "auth_enabled" in data:
         if not isinstance(data["auth_enabled"], bool):
             raise ConfigError("auth_enabled must be a boolean")

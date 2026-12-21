@@ -145,7 +145,11 @@ class TransportTest {
         assertEquals(AuthMessage(pin = "4829", clientName = "TestPhone"), sentAuth)
 
         ws.receiveServer(AuthOkMessage(sessionId = "abc123"))
-        assertEquals(ConnectionState.Connected("TV-PC", "abc123"), transport.connectionState.value)
+        assertEquals(ConnectionState.Connected("TV-PC", "abc123", true), transport.connectionState.value)
+        assertFalse(transport.send(PingMessage(1), "previous"))
+        transport.disconnect("previous")
+        assertTrue(transport.send(PingMessage(2), "abc123"))
+        assertEquals(2, ws.sentTexts.size)
     }
 
     @Test
@@ -199,7 +203,7 @@ class TransportTest {
         assertEquals(AuthMessage(pin = "4829", clientName = "TestPhone"), secondAuth)
 
         ws.receiveServer(AuthOkMessage(sessionId = "sess-ok"))
-        assertEquals(ConnectionState.Connected("TV-PC", "sess-ok"), transport.connectionState.value)
+        assertEquals(ConnectionState.Connected("TV-PC", "sess-ok", true), transport.connectionState.value)
     }
 
     @Test
@@ -342,7 +346,7 @@ class TransportTest {
 
         // Correct PIN -> Connected
         mock.submitPin("4829")
-        assertEquals(ConnectionState.Connected("MOCK-LIVINGROOM", "s-99"), mock.connectionState.value)
+        assertEquals(ConnectionState.Connected("MOCK-LIVINGROOM", "s-99", true), mock.connectionState.value)
 
         assertTrue(mock.send(MoveMessage(2.5f, -1.0f, 8)))
         assertEquals(listOf(MoveMessage(2.5f, -1.0f, 8)), mock.getSentMessages())

@@ -1,6 +1,24 @@
 package com.pcremote.client
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.onNodeWithText
+import com.pcremote.client.protocol.ClientMessage
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -232,9 +250,176 @@ class KeyboardSheetTest {
         }
         composeRule.mainClock.advanceTimeBy(50L)
         val afterDrag = transport.getSentMessages().size
+        assertEquals(0, afterDrag)
         composeRule.mainClock.advanceTimeBy(600L)
         assertEquals(afterDrag, transport.getSentMessages().size)
         composeRule.onNodeWithTag("key_backspace").performTouchInput { up() }
+        composeRule.mainClock.autoAdvance = true
+    }
+
+    @Test
+    fun smartFailureRetainsOnlyUnsentTextAndCanRetryEnterAlone() {
+        var accepts = 0
+        val sent = mutableListOf<ClientMessage>()
+        composeRule.setContent {
+            KeyboardSheet(false, { accepts-- > 0 && sent.add(it) }, {})
+        }
+        val text = "a".repeat(1024) + "tail"
+        val field = composeRule.onNodeWithTag("keyboard_smart_input")
+        val button = composeRule.onNodeWithTag("keyboard_send_button")
+        field.performTextReplacement(text)
+        button.performClick()
+        field.assertTextEquals(text)
+        accepts = 1
+        button.performClick()
+        field.assertTextEquals("tail")
+        accepts = 1
+        button.performClick()
+        assertEquals("", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        accepts = 1
+        button.performClick()
+        assertEquals(listOf(TextMessage("a".repeat(1024)), TextMessage("tail"), KeyMessage("enter")), sent)
+    }
+
+    @Test
+    fun pinnedEditActionsPreserveDraftAndNeverTransfer() {
+        val sent = mutableListOf<ClientMessage>()
+        composeRule.setContent {
+            KeyboardSheet(false, { sent.add(it) }, {}, onTransfer = { error("unexpected transfer") })
+        }
+        val field = composeRule.onNodeWithTag("keyboard_smart_input")
+        field.performTextReplacement("draft")
+        for (action in listOf("Copy", "Paste", "Cut", "Undo")) {
+            composeRule.onNodeWithTag("pc_edit").performClick()
+            composeRule.onNodeWithText("Phone → PC").assertIsNotEnabled()
+            composeRule.onNodeWithText("PC → phone").assertIsNotEnabled()
+            composeRule.onNodeWithText(action).performClick()
+        }
+        field.assertTextEquals("draft")
+        assertEquals(listOf("c", "v", "x", "z").map { KeyMessage(it, listOf(KeyModifier.CTRL)) }, sent)
+    }
+
+    @Test
+    fun livePreviewClearsOnChangeAndHide() {
+        val session = mutableStateOf("A")
+        composeRule.setContent {
+            KeyboardSheet(false, { true }, {}, sessionId = session.value)
+        }
+        composeRule.onNodeWithTag("keyboard_mode_toggle").performClick()
+        val field = composeRule.onNodeWithTag("keyboard_live_input")
+        field.performTextInput("a")
+        field.performTextInput("a")
+        val preview = composeRule.onNodeWithTag("keyboard_preview")
+        preview.assertTextEquals("aa")
+        composeRule.onNodeWithTag("key_backspace").performScrollTo().assertHasClickAction().performClick()
+        preview.assertTextEquals("a")
+        session.value = "B"
+        preview.assertTextEquals("")
+        composeRule.onNodeWithTag("hide_preview").performClick()
+        field.performTextInput("z")
+        preview.assertDoesNotExist()
+    }
+
+    @Test
+    fun compactWidthAndLargeTextKeepPrimaryButtonsReachable() {
+        val width = mutableStateOf(320)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, 1.5f)) {
+                Box(Modifier.width(width.value.dp)) {
+                    KeyboardSheet(false, { true }, {})
+                }
+            }
+        }
+        for (size in listOf(320, 360)) {
+            width.value = size
+            for (tag in listOf("pc_edit", "btn_close_keyboard", "keyboard_send_button")) {
+                composeRule.onNodeWithTag(tag).assertIsDisplayed().assertHasClickAction()
+                    .assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+            }
+        }
+    }
+
+    @Test
+    fun transferMenuOnlyInvokesChosenDirectionAndShowsConfirmation() {
+        val transfers = mutableListOf<Boolean>()
+        val feedback = mutableStateOf<String?>(null)
+        composeRule.setContent {
+            KeyboardSheet(
+                false, { error("transfer must never type") }, {},
+                clipboardAvailable = true,
+                transferFeedback = feedback.value,
+                onTransfer = { transfers.add(it) },
+            )
+        }
+        composeRule.onNodeWithTag("pc_edit").performClick()
+        composeRule.onNodeWithText("Phone → PC").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(true), transfers)
+        composeRule.onNodeWithTag("pc_edit").performClick()
+        composeRule.onNodeWithText("PC → phone").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(true, false), transfers)
+        feedback.value = "Copied to phone clipboard"
+        composeRule.onNodeWithText("Copied to phone clipboard").assertIsDisplayed()
+    }
+
+    @Test
+    fun shortLandscapeViewportCanScrollToEachPrimaryAction() {
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, 1.5f)) {
+                Box(Modifier.width(320.dp).height(160.dp)) {
+                    KeyboardSheet(false, { true }, {})
+                }
+            }
+        }
+        for (tag in listOf("keyboard_send_button", "pc_edit", "btn_close_keyboard")) {
+            composeRule.onNodeWithTag(tag).performScrollTo().assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun heldKeyCannotCrossSessionBoundary() {
+        val session = mutableStateOf("A")
+        val sent = mutableListOf<String>()
+        composeRule.setContent {
+            val owner = session.value
+            KeyboardSheet(false, { sent.add(owner) }, {}, sessionId = owner)
+        }
+        val key = composeRule.onNodeWithTag("key_backspace").performScrollTo()
+        composeRule.mainClock.autoAdvance = false
+        key.performTouchInput { down(center) }
+        composeRule.mainClock.advanceTimeBy(410)
+        assertTrue(sent.isNotEmpty())
+        composeRule.runOnIdle { session.value = "B" }
+        composeRule.mainClock.advanceTimeBy(600)
+        key.performTouchInput { up() }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        assertTrue(sent.all { it == "A" })
+    }
+
+    @Test
+    fun touchFiresOnlyOnCleanUpAndFailureStopsHold() {
+        val attempts = mutableListOf<ClientMessage>()
+        composeRule.setContent {
+            KeyboardSheet(false, {
+                attempts.add(it)
+                false
+            }, {})
+        }
+        val back = composeRule.onNodeWithTag("key_backspace").performScrollTo()
+        composeRule.mainClock.autoAdvance = false
+        back.performTouchInput { down(center) }
+        composeRule.mainClock.advanceTimeBy(150)
+        assertTrue(attempts.isEmpty())
+        back.performTouchInput { up() }
+        composeRule.mainClock.advanceTimeBy(150)
+        assertEquals(listOf(KeyMessage("backspace")), attempts)
+        back.performTouchInput { down(center) }
+        composeRule.mainClock.advanceTimeBy(700)
+        back.performTouchInput { up() }
+        composeRule.mainClock.advanceTimeBy(100)
+        assertEquals(List(2) { KeyMessage("backspace") }, attempts)
         composeRule.mainClock.autoAdvance = true
     }
 }

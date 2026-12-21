@@ -207,6 +207,11 @@ class SettingsActions:
         self.cfg.auth_enabled = enabled
         self._restart_server()  # discovery advertises auth_required at start
 
+    def set_clipboard_enabled(self, enabled: bool) -> None:
+        update_config_file(self.config_path, {"clipboard_enabled": enabled})
+        self.cfg.clipboard_enabled = enabled
+        self._restart_server()
+
     def set_focus_detection(self, enabled: bool) -> None:
         """Auto keyboard switch: off = "disabled" (no UI Automation), on = "smart".
 

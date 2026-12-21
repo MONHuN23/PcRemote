@@ -1,5 +1,9 @@
 package com.pcremote.client
 
+import com.pcremote.client.protocol.normalizedClipboardText
+import com.pcremote.client.protocol.ClipboardSetMessage
+import com.pcremote.client.protocol.ClipboardResultMessage
+
 import com.pcremote.client.protocol.AnnounceReply
 import com.pcremote.client.protocol.AuthMessage
 import com.pcremote.client.protocol.AuthOkMessage
@@ -36,6 +40,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProtocolTest {
+    @Test
+    fun clipboardTextLimitsAndWire() {
+        val max = "🎬".repeat(4096)
+        assertEquals(max, normalizedClipboardText(max))
+        for (invalid in listOf("", max + "x", "\u0000", "\uD800", "\uDC00")) {
+            assertEquals(null, normalizedClipboardText(invalid))
+        }
+        assertEquals(" \n\n ", normalizedClipboardText(" \r\n\r "))
+        assertEquals(ClipboardSetMessage("r1", "árvíz 🎬"), ProtocolJson.decodeFromString(
+            ClientMessage.serializer(), """{"type":"clipboard_set","request_id":"r1","text":"árvíz 🎬"}"""
+        ))
+        assertEquals(ClipboardResultMessage("r2", "ok", "🎬"), ProtocolJson.decodeFromString(
+            ServerMessage.serializer(), """{"type":"clipboard_result","request_id":"r2","result":"ok","text":"🎬"}"""
+        ))
+    }
+
 
     private fun assertJsonEquals(expectedJson: String, actualJson: String) {
         val expectedElement = Json.parseToJsonElement(expectedJson)

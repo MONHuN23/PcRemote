@@ -1,5 +1,16 @@
 package com.pcremote.client.ui.touchpad
 
+import android.os.SystemClock
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import com.pcremote.client.protocol.ClickMessage
+import com.pcremote.client.protocol.MouseButton
+import com.pcremote.client.protocol.MouseButtonMessage
+import com.pcremote.client.protocol.MouseAction
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -77,39 +88,86 @@ fun TouchpadScreen(
     modifier: Modifier = Modifier,
     onToggleMedia: () -> Unit = {},
     onToggleDisplays: () -> Unit = {},
+    registerReset: (((Boolean) -> Unit)?) -> Unit = {},
+    onDragLockChange: (Boolean) -> Unit = {},
+    onReleaseFailure: () -> Unit = {},
+    uptimeMs: () -> Long = SystemClock::uptimeMillis,
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val displayMetrics = context.resources.displayMetrics
-    val gestureProcessor = remember(displayMetrics.xdpi, displayMetrics.ydpi) {
-        GestureProcessor(xdpi = displayMetrics.xdpi, ydpi = displayMetrics.ydpi)
+    val session = (uiState.connectionState as? ConnectionState.Connected)?.sessionId
+    val overlays = listOf(
+        uiState.isKeyboardSheetOpen, uiState.isSettingsSheetOpen, uiState.isConnectionSheetOpen,
+        uiState.isMediaSheetOpen, uiState.isDisplaySheetOpen,
+    )
+    val gestureProcessor = remember(
+        displayMetrics.xdpi, displayMetrics.ydpi, uiState.dragLockEnabled, session, overlays,
+    ) {
+        GestureProcessor(displayMetrics.xdpi, displayMetrics.ydpi, uiState.dragLockEnabled)
     }
 
-    val currentScrollSpeed by rememberUpdatedState(uiState.scrollSpeed)
-    val currentNaturalScroll by rememberUpdatedState(uiState.naturalScroll)
     val currentHapticsEnabled by rememberUpdatedState(uiState.hapticsEnabled)
-    val currentOnSendMessage by rememberUpdatedState(onSendMessage)
+    val send by rememberUpdatedState(onSendMessage)
+    val lockChanged by rememberUpdatedState(onDragLockChange)
+    val releaseFailed by rememberUpdatedState(onReleaseFailure)
+    val activePointers = remember(gestureProcessor) { mutableStateMapOf<Long, Offset>() }
+    var isDraggingVisual by remember(gestureProcessor) { mutableStateOf(false) }
+    var locked by remember(gestureProcessor) { mutableStateOf(false) }
+    var deadlineJob by remember(gestureProcessor) { mutableStateOf<Job?>(null) }
 
-    val activePointers = remember { mutableStateMapOf<Long, Offset>() }
-    var isDraggingVisual by remember { mutableStateOf(false) }
-
-    fun dispatchEvents(events: List<GestureEvent>) {
+    fun dispatchEvents(events: List<GestureEvent>): Boolean {
+        var success = true
         for (event in events) {
             when (event) {
-                is GestureEvent.Message -> currentOnSendMessage(event.message)
-                is GestureEvent.Haptic -> {
-                    if (currentHapticsEnabled) {
-                        val type = when (event.cue) {
-                            HapticCue.TAP_LIGHT -> HapticFeedbackType.TextHandleMove
-                            HapticCue.TAP_MEDIUM -> HapticFeedbackType.LongPress
-                            HapticCue.DRAG_ENGAGE -> HapticFeedbackType.LongPress
+                is GestureEvent.Message -> {
+                    val message = event.message
+                    if (!send(message)) {
+                        success = false
+                        deadlineJob?.cancel()
+                        gestureProcessor.onCancel()
+                        activePointers.clear()
+                        // The wire may already hold a down, even when a later
+                        // move failed in the same coalesced batch.
+                        if (isDraggingVisual || (message as? MouseButtonMessage)?.action == MouseAction.UP) {
+                            releaseFailed()
                         }
-                        haptic.performHapticFeedback(type)
+                        isDraggingVisual = false
+                        break
                     }
+                    if (message is MouseButtonMessage) isDraggingVisual = message.action == MouseAction.DOWN
+                }
+                is GestureEvent.Haptic -> if (currentHapticsEnabled) {
+                    val type = when (event.cue) {
+                        HapticCue.TAP_LIGHT, HapticCue.DRAG_DROP -> HapticFeedbackType.TextHandleMove
+                        HapticCue.TAP_MEDIUM -> HapticFeedbackType.LongPress
+                        HapticCue.DRAG_ENGAGE -> HapticFeedbackType.GestureThresholdActivate
+                    }
+                    haptic.performHapticFeedback(type)
                 }
             }
         }
+        if (locked != gestureProcessor.isLocked) {
+            locked = gestureProcessor.isLocked
+            lockChanged(locked)
+        }
+        return success
     }
+
+    fun reset(flushPending: Boolean = false): Boolean {
+        deadlineJob?.cancel()
+        activePointers.clear()
+        return dispatchEvents(gestureProcessor.onCancel(flushPending))
+    }
+
+    DisposableEffect(gestureProcessor) {
+        registerReset { flush -> reset(flush) }
+        onDispose {
+            registerReset(null)
+            reset()
+        }
+    }
+    BackHandler(enabled = isDraggingVisual) { reset() }
 
     Column(
         modifier = modifier
@@ -131,7 +189,7 @@ fun TouchpadScreen(
 
         // Touchpad surface (~80-85% of available height above QuickControlsDock)
         val borderColor = if (isDraggingVisual) {
-            AccentBlue.copy(alpha = 0.7f)
+            AccentBlue
         } else {
             MaterialTheme.colorScheme.outlineVariant
         }
@@ -145,68 +203,58 @@ fun TouchpadScreen(
                 .testTag("touchpad_surface"),
             shape = RoundedCornerShape(22.dp),
             color = Color(0xFF0D111A),
-            border = BorderStroke(1.dp, borderColor),
+            border = BorderStroke(if (locked) 3.dp else 1.dp, borderColor),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(uiState.scrollSpeed, uiState.naturalScroll) {
-                        coroutineScope {
-                            var longPressJob: Job? = null
-                            try {
-                                awaitPointerEventScope {
-                                    while (true) {
-                                        val event = awaitPointerEvent(PointerEventPass.Main)
-                                        val changes = event.changes
-                                        if (changes.isEmpty()) continue
-
-                                        activePointers.clear()
-                                        for (change in changes) {
-                                            if (change.pressed) {
-                                                activePointers[change.id.value] = change.position
+            Box(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier.fillMaxSize()
+                        .semantics { if (locked) stateDescription = "Dragging · tap to drop" }
+                        .pointerInput(gestureProcessor, uiState.scrollSpeed, uiState.naturalScroll) {
+                            coroutineScope {
+                                var scheduled: Long? = null
+                                try {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val changes = awaitPointerEvent(PointerEventPass.Main).changes
+                                            if (changes.isEmpty()) continue
+                                            if (changes.any { it.isConsumed } ||
+                                                (activePointers.isEmpty() && changes.any { it.previousPressed })
+                                            ) {
+                                                changes.forEach { it.consume() }
+                                                reset()
+                                                continue
                                             }
-                                        }
-
-                                        val samples = buildChronologicalTouchSamples(changes)
-                                        changes.forEach { it.consume() }
-
-                                        val events = gestureProcessor.processFrame(
-                                            samples = samples,
-                                            scrollSpeed = currentScrollSpeed,
-                                            naturalScroll = currentNaturalScroll,
-                                        )
-                                        dispatchEvents(events)
-                                        isDraggingVisual = gestureProcessor.isDraggingActive
-
-                                        val pressedChanges = changes.filter { it.pressed }
-                                        if (pressedChanges.size == 1 && !gestureProcessor.isDraggingActive) {
-                                            val downTime = samples.lastOrNull()?.uptimeMs
-                                                ?: pressedChanges.first().uptimeMillis
-                                            if (longPressJob == null || !longPressJob!!.isActive) {
-                                                longPressJob = launch {
-                                                    delay(GestureProcessor.LONG_PRESS_DRAG_MS)
-                                                    val tickEvents = gestureProcessor.onLongPressTick(
-                                                        downTime + GestureProcessor.LONG_PRESS_DRAG_MS,
-                                                    )
-                                                    dispatchEvents(tickEvents)
-                                                    isDraggingVisual = gestureProcessor.isDraggingActive
+                                            activePointers.clear()
+                                            for (change in changes) {
+                                                if (change.pressed) activePointers[change.id.value] = change.position
+                                            }
+                                            val samples = buildChronologicalTouchSamples(changes)
+                                            changes.forEach { it.consume() }
+                                            dispatchEvents(
+                                                gestureProcessor.processFrame(
+                                                    samples, uiState.scrollSpeed, uiState.naturalScroll,
+                                                ),
+                                            )
+                                            val deadline = gestureProcessor.nextDeadlineMs
+                                            if (scheduled == deadline && deadlineJob?.isActive == true) continue
+                                            deadlineJob?.cancel()
+                                            scheduled = deadline
+                                            if (deadline != null) {
+                                                deadlineJob = launch {
+                                                    delay((deadline - uptimeMs()).coerceAtLeast(0))
+                                                    if (gestureProcessor.nextDeadlineMs == deadline) {
+                                                        dispatchEvents(gestureProcessor.onLongPressTick(deadline))
+                                                    }
                                                 }
                                             }
-                                        } else {
-                                            longPressJob?.cancel()
-                                            longPressJob = null
                                         }
                                     }
+                                } finally {
+                                    reset()
                                 }
-                            } finally {
-                                longPressJob?.cancel()
-                                activePointers.clear()
-                                isDraggingVisual = false
-                                dispatchEvents(gestureProcessor.onCancel())
                             }
-                        }
-                    },
-            ) {
+                        },
+                )
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     for (pos in activePointers.values) {
                         val radius = 54.dp.toPx()
@@ -231,26 +279,46 @@ fun TouchpadScreen(
                     }
                 }
 
+                val failure = uiState.errorMessage?.takeIf { it.startsWith("Disconnected") }
                 Text(
-                    text = if (isDraggingVisual) "Dragging" else "Touchpad",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = when {
+                        locked -> "Dragging · tap to drop"
+                        isDraggingVisual -> "Dragging"
+                        else -> failure ?: "Touchpad"
+                    },
+                    style = if (locked) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                        alpha = if (isDraggingVisual) 0.7f else 0.25f,
+                        alpha = if (isDraggingVisual || failure != null) 1f else 0.25f,
                     ),
                     modifier = Modifier
                         .align(Alignment.Center)
                         .testTag("touchpad_hint"),
                 )
+                if (uiState.dragLockEnabled && !isDraggingVisual) {
+                    FilledTonalButton(
+                        onClick = {
+                            if (reset()) dispatchEvents(
+                                listOf(
+                                    GestureEvent.Message(ClickMessage(MouseButton.LEFT, 2)),
+                                    GestureEvent.Haptic(HapticCue.TAP_LIGHT),
+                                ),
+                            )
+                        },
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).testTag("double_click"),
+                    ) { Text("Double click") }
+                }
             }
         }
 
-        QuickControlsDock(
-            hapticsEnabled = uiState.hapticsEnabled,
-            isKeyboardOpen = uiState.isKeyboardSheetOpen,
-            keyboardHint = uiState.showKeyboardHint,
-            onSendMessage = onSendMessage,
-            onToggleKeyboard = onToggleKeyboard,
-        )
+        key(gestureProcessor) {
+            QuickControlsDock(
+                hapticsEnabled = uiState.hapticsEnabled,
+                isKeyboardOpen = uiState.isKeyboardSheetOpen,
+                keyboardHint = uiState.showKeyboardHint,
+                onSendMessage = { message -> reset(true) && send(message) },
+                onToggleKeyboard = { if (reset()) onToggleKeyboard() },
+            )
+        }
     }
 }
 

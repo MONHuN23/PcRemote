@@ -15,6 +15,15 @@ import com.pcremote.client.protocol.GetDisplaysMessage
 import com.pcremote.client.protocol.KeyboardPopupMode
 import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.ui.RemoteViewModel
+import com.pcremote.client.ui.PhoneClipboard
+import com.pcremote.client.protocol.AuthOkMessage
+import com.pcremote.client.protocol.MouseButtonMessage
+import com.pcremote.client.protocol.MouseButton
+import com.pcremote.client.protocol.MouseAction
+import com.pcremote.client.protocol.ClipboardGetMessage
+import com.pcremote.client.protocol.ClipboardSetMessage
+import com.pcremote.client.protocol.ClipboardResultMessage
+import com.pcremote.client.protocol.KeyMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -71,6 +80,181 @@ class RemoteViewModelTest {
 
     private fun runPending() {
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
+    }
+
+    @Test
+    fun onlySaveAuthenticatedEndpointAndIsolateSessionActions() {
+        val link = LoopbackMockTransport(mockAuthRequired = true, mockSessionId = "A")
+        val store = InMemorySettingsStore(AppSettings(lastHost = "a", savedPin = "1234"))
+        val vm = createViewModel(link, store)
+        runPending()
+        assertFalse(vm.uiState.value.dragLockEnabled)
+        assertEquals("1234", link.lastConnectedPin)
+        vm.connectToHost("a", 9888)
+        runPending()
+        assertNull(link.lastConnectedPin)
+        vm.connectToHost("b")
+        runPending()
+        assertNull(link.lastConnectedPin)
+        vm.submitPin("1111")
+        runPending()
+        vm.setDragLock(true)
+        runPending()
+        assertEquals("b", vm.uiState.value.currentHost)
+        assertEquals("a", store.current.lastHost)
+        assertEquals("1234", store.current.savedPin)
+        val relaunched = LoopbackMockTransport(mockAuthRequired = true)
+        createViewModel(relaunched, store)
+        runPending()
+        assertEquals("a", relaunched.lastConnectedHost)
+        assertEquals("1234", relaunched.lastConnectedPin)
+        link.mockSessionId = "B"
+        vm.submitPin("1234")
+        runPending()
+        assertEquals("b", store.current.lastHost)
+        assertTrue(store.current.dragLockEnabled)
+        link.clearSentMessages()
+        link.mockAuthRequired = false
+        link.mockSessionId = "C"
+        vm.connectToHost(" c ")
+        runPending()
+        assertNull(link.lastConnectedPin)
+        assertNull(store.current.savedPin)
+        assertEquals("c", store.current.lastHost)
+        assertFalse(vm.sendTransportMessage(KeyMessage("a"), "B"))
+        assertEquals(listOf(ConfigMessage(1f, KeyboardPopupMode.SMART), GetDisplaysMessage), link.getSentMessages())
+        vm.releaseFailed("B")
+        assertTrue(link.connectionState.value is ConnectionState.Connected)
+        vm.releaseFailed("C")
+        assertEquals(ConnectionState.Disconnected, link.connectionState.value)
+    }
+
+    private class FakePhone : PhoneClipboard {
+        var active = true
+        var reads = 0
+        val writes = mutableListOf<String>()
+        override fun focused() = active
+        override fun read(): String {
+            reads++
+            return "a\r\n🎬"
+        }
+        override fun write(text: String) { writes += text }
+    }
+
+    @Test
+    fun clipboardOneShotRejectsLateUnfocusedAndInvalidReplies() {
+        val link = LoopbackMockTransport(mockAuthRequired = true, mockClipboard = true, mockSessionId = "a")
+        val vm = createViewModel(link)
+        val phone = FakePhone()
+        runPending()
+        vm.connectToHost("test", pin = "1234")
+        runPending()
+        vm.toggleKeyboardSheet()
+        assertTrue(vm.uiState.value.dragLockEnabled)
+        link.clearSentMessages()
+        vm.transfer(true, "wrong", phone)
+        assertEquals(0, phone.reads)
+        vm.transfer(true, "a", phone)
+        vm.transfer(true, "a", phone)
+        assertEquals(1, phone.reads)
+        val set = link.getSentMessages().single() as ClipboardSetMessage
+        assertEquals("a\n🎬", set.text)
+        assertNull(vm.uiState.value.transferFeedback)
+        fun reply(id: String, text: String?) {
+            link.simulateServerMessage(ClipboardResultMessage(id, "ok", text))
+            runPending()
+        }
+        reply(set.requestId, null)
+        assertEquals("Copied to PC clipboard", vm.uiState.value.transferFeedback)
+        fun get(): String {
+            vm.transfer(false, "a", phone)
+            return (link.getSentMessages().last() as ClipboardGetMessage).requestId
+        }
+        val id = get()
+        reply("wrong", "no")
+        reply(id, "yes")
+        reply(id, "duplicate")
+        reply(get(), "bad\u0000")
+        val unfocused = get()
+        phone.active = false
+        reply(unfocused, "hidden")
+        phone.active = true
+        val late = get()
+        mainDispatcherRule.dispatcher.scheduler.advanceTimeBy(3001)
+        reply(late, "late")
+        val closed = get()
+        vm.toggleKeyboardSheet()
+        reply(closed, "closed")
+        vm.toggleKeyboardSheet()
+        val replaced = get()
+        link.simulateServerMessage(AuthOkMessage("b", true))
+        runPending()
+        reply(replaced, "replaced")
+        assertEquals(listOf("yes"), phone.writes)
+        assertFalse(vm.uiState.value.transferBusy)
+        vm.transfer(false, "b", phone)
+        link.simulateServerMessage(ErrorMessage("UNKNOWN_TYPE", "clipboard_get"))
+        runPending()
+        assertFalse(vm.uiState.value.clipboardAvailable)
+        assertFalse(vm.uiState.value.transferBusy)
+    }
+
+    @Test
+    fun lockedDropAndDraftProtectFocus() {
+        val link = LoopbackMockTransport()
+        val vm = createViewModel(link, InMemorySettingsStore(AppSettings(lastHost = "pc")))
+        runPending()
+        var now = 100L
+        vm.clockMs = { now }
+        fun focus(value: Boolean) {
+            link.simulateServerMessage(FocusMessage(value))
+            runPending()
+        }
+        vm.dragLockChanged(true)
+        focus(true)
+        assertTrue(vm.uiState.value.showKeyboardHint)
+        vm.dragLockChanged(false)
+        focus(true)
+        assertFalse(vm.uiState.value.isKeyboardSheetOpen)
+        now += 1500
+        focus(true)
+        vm.protectDraft = true
+        focus(false)
+        assertTrue(vm.uiState.value.isKeyboardSheetOpen)
+    }
+
+    @Test
+    fun lifecycleReleasesBeforeDisconnectAndCancelsClipboard() {
+        val link = LoopbackMockTransport(mockAuthRequired = true, mockClipboard = true, mockSessionId = "a")
+        val vm = createViewModel(link, InMemorySettingsStore(AppSettings(lastHost = "pc", savedPin = "1234")))
+        val phone = FakePhone()
+        runPending()
+        vm.toggleKeyboardSheet()
+        vm.transfer(false, "a", phone)
+        val pending = link.getSentMessages().last() as ClipboardGetMessage
+        var held = true
+        vm.resetPad = { flush ->
+            assertFalse(flush)
+            if (held) {
+                held = false
+                assertTrue(vm.sendTransportMessage(MouseButtonMessage(MouseButton.LEFT, MouseAction.UP), "a"))
+            }
+        }
+        vm.onAppBackground()
+        assertFalse(vm.uiState.value.transferBusy)
+        assertFalse(held)
+        assertEquals(ConnectionState.Disconnected, link.connectionState.value)
+        link.mockSessionId = "b"
+        vm.onAppForeground()
+        runPending()
+        link.simulateServerMessage(ClipboardResultMessage(pending.requestId, "ok", "stale"))
+        runPending()
+        assertTrue(phone.writes.isEmpty())
+        assertEquals(1, link.getSentMessages().filterIsInstance<MouseButtonMessage>().size)
+        vm.transfer(true, "b", phone)
+        mainDispatcherRule.dispatcher.scheduler.advanceTimeBy(3001)
+        assertEquals("Transfer unconfirmed", vm.uiState.value.transferFeedback)
+        assertEquals(1, phone.reads)
     }
 
     @After
@@ -161,7 +345,7 @@ class RemoteViewModelTest {
         assertEquals("4829", settings.current.savedPin)
         assertFalse(vm.uiState.value.isConnectionSheetOpen)
         assertNull(vm.uiState.value.errorMessage)
-        assertEquals(ConnectionState.Connected("TV-PC", "mock-session-1"), vm.uiState.value.connectionState)
+        assertEquals(ConnectionState.Connected("TV-PC", "mock-session-1", true), vm.uiState.value.connectionState)
         assertTrue(transport.getSentMessages().contains(ConfigMessage(1.0f, KeyboardPopupMode.SMART)))
     }
 
@@ -199,7 +383,7 @@ class RemoteViewModelTest {
 
         assertEquals("192.168.1.77", settings.current.lastHost)
         assertEquals(9876, settings.current.lastPort)
-        assertEquals("1234", settings.current.savedPin)
+        assertNull(settings.current.savedPin)
         assertFalse(vm.uiState.value.isConnectionSheetOpen)
         assertNull(vm.uiState.value.errorMessage)
         assertEquals(ConnectionState.Connected("MANUAL-PC", "mock-session-1"), vm.uiState.value.connectionState)

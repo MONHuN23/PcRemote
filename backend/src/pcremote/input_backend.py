@@ -123,7 +123,7 @@ class LoggingMockInputController:
 
     def _record(self, *event: Any) -> None:
         self.events.append(event)
-        log.debug("mock input: %r", event)
+        log.debug("mock input: %r", event[:1] if event[0] == "text" else event)
 
     def move_cursor_pixels(self, dx_px: int, dy_px: int) -> None:
         self._record("move", int(dx_px), int(dy_px))

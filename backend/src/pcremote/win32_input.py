@@ -288,8 +288,12 @@ class Win32InputController:
         check_button(button)
         check_count(count)
         down, up = BUTTON_FLAGS[button]
-        self._send([mouse_input(f) for _ in range(count) for f in (down, up)])
-        self.held_buttons.discard(button)  # a click ends with the button up
+        sent = self._send_count([mouse_input(f) for _ in range(count) for f in (down, up)])
+        if sent % 2:
+            self.held_buttons.add(button)
+            self._release([button], attempts=1)
+        elif sent:
+            self.held_buttons.discard(button)
 
     def mouse_button(self, button: str, action: str) -> None:
         check_button(button)
@@ -299,8 +303,17 @@ class Win32InputController:
             if self._send([mouse_input(down)]):
                 self.held_buttons.add(button)
         else:
-            self._send([mouse_input(up)])
-            self.held_buttons.discard(button)
+            self._release([button])
+
+    def _release(self, buttons: list[str], attempts: int = 2) -> None:
+        for _ in range(attempts):
+            sent = self._send_count([mouse_input(BUTTON_FLAGS[b][1]) for b in buttons])
+            self.held_buttons.difference_update(buttons[:sent])
+            buttons = buttons[sent:]
+            if not buttons:
+                return
+        self.held_buttons.update(buttons)
+        log.warning("Mouse release pending for %d button(s)", len(buttons))
 
     def release_all(self) -> None:
         self._wheel_rem = [0.0, 0.0]  # drop leftover scroll fractions with the session
@@ -308,9 +321,7 @@ class Win32InputController:
             self.set_cursor_lock(None)
         if not self.held_buttons:
             return
-        held = sorted(self.held_buttons)
-        self.held_buttons.clear()
-        self._send([mouse_input(BUTTON_FLAGS[b][1]) for b in held])
+        self._release(sorted(self.held_buttons))
 
     def get_dpi_scale(self) -> float:
         """DPI scale of the monitor under the cursor (1.0 = 96 DPI)."""

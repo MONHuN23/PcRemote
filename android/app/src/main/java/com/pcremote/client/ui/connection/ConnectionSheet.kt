@@ -102,7 +102,7 @@ fun ConnectionSheetContent(
 ) {
     var manualHost by remember(uiState.currentHost) { mutableStateOf(uiState.currentHost ?: "") }
     var manualPort by remember(uiState.currentPort) { mutableStateOf(uiState.currentPort.toString()) }
-    var pinInput by remember { mutableStateOf("") }
+    var pinInput by remember(uiState.currentHost, uiState.currentPort) { mutableStateOf("") }
     var pendingAuthHost by remember { mutableStateOf<DiscoveredHost?>(null) }
 
     LaunchedEffect(uiState.connectionState) {
@@ -285,13 +285,9 @@ fun ConnectionSheetContent(
                     DiscoveredHostRow(
                         host = host,
                         onClick = {
-                            if (host.authRequired) {
-                                pendingAuthHost = host
-                                onConnectToHost(host.host, host.port, null)
-                            } else {
-                                pendingAuthHost = null
-                                onConnectToHost(host.host, host.port, null)
-                            }
+                            pinInput = ""
+                            pendingAuthHost = host.takeIf { it.authRequired }
+                            onConnectToHost(host.host, host.port, null)
                         },
                     )
                 }

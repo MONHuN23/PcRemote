@@ -77,8 +77,8 @@ class DisplaySheetTest {
                     DisplaySheet(
                         state = displays,
                         hapticsEnabled = false,
-                        onJump = { jumps += it },
-                        onLock = { id, lock -> locks += id to lock },
+                        onJump = { jumps += it; true },
+                        onLock = { id, lock -> locks += id to lock; true },
                         onRename = { id, nickname -> renames += id to nickname },
                         onClose = { closed += 1 },
                         modifier = Modifier.align(Alignment.BottomCenter),

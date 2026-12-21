@@ -4,6 +4,11 @@ import com.pcremote.client.data.UdpDiscoveryClient
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.OkHttpWebSocketTransport
 import com.pcremote.client.protocol.ClickMessage
+import com.pcremote.client.protocol.ClipboardGetMessage
+import com.pcremote.client.protocol.ClipboardSetMessage
+import com.pcremote.client.protocol.ClipboardResultMessage
+import com.pcremote.client.protocol.MouseButtonMessage
+import com.pcremote.client.protocol.MouseAction
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.ConfigMessage
 import com.pcremote.client.protocol.DisplaysMessage
@@ -62,7 +67,7 @@ class LiveBackendIntegrationTest {
         )
         val hosts = discovery.discover(timeoutMs = 2000L)
         assertTrue("Expected at least one discovered host on $hostIp:$discoveryPort", hosts.isNotEmpty())
-        val target = hosts.firstOrNull { it.port == wsPort } ?: hosts.first()
+        val target = hosts.first { it.port == wsPort }
         assertTrue(target.hostname.isNotBlank())
 
         // 2. OkHttpWebSocketTransport full lifecycle + all ClientMessage commands
@@ -88,6 +93,25 @@ class LiveBackendIntegrationTest {
             assertTrue(transport.send(TextMessage(text = "hello from live test")))
             assertTrue(transport.send(KeyMessage(key = "t", modifiers = listOf(KeyModifier.CTRL))))
             assertTrue(transport.send(MediaMessage(action = MediaAction.VOLUME_UP)))
+
+            assertEquals(pin != null, (connected as ConnectionState.Connected).clipboardText)
+            if (pin != null) {
+                suspend fun transfer(message: ClientMessage): ClipboardResultMessage {
+                    val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                        withTimeout(4000) { transport.incomingMessages.filterIsInstance<ClipboardResultMessage>().first() }
+                    }
+                    assertTrue(transport.send(message, connected.sessionId))
+                    return reply.await()
+                }
+                assertEquals(ClipboardResultMessage("r1", "ok"), transfer(ClipboardSetMessage("r1", "árvíz 🎬")))
+                assertEquals(ClipboardResultMessage("r2", "ok", "árvíz 🎬"), transfer(ClipboardGetMessage("r2")))
+            }
+            for (key in listOf("c", "v", "x", "z")) {
+                assertTrue(transport.send(KeyMessage(key, listOf(KeyModifier.CTRL))))
+            }
+            assertTrue(transport.send(MouseButtonMessage(MouseButton.LEFT, MouseAction.DOWN)))
+            repeat(3) { assertTrue(transport.send(MoveMessage(1f, 0f, 10))) }
+            assertTrue(transport.send(MouseButtonMessage(MouseButton.LEFT, MouseAction.UP)))
 
             val pingTs = System.currentTimeMillis()
             val pongDeferred = async(start = CoroutineStart.UNDISPATCHED) {

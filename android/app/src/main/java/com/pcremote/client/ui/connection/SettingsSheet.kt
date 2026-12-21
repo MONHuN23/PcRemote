@@ -44,6 +44,7 @@ fun SettingsSheet(
     onSwitchPc: () -> Unit,
     onDismiss: () -> Unit,
     onOpenDisplays: () -> Unit = {},
+    onDragLockChange: (Boolean) -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -68,6 +69,7 @@ fun SettingsSheet(
                 onDismiss()
                 onSwitchPc()
             },
+            onDragLockChange = onDragLockChange,
             onOpenDisplays = {
                 onDismiss()
                 onOpenDisplays()
@@ -88,6 +90,7 @@ fun SettingsSheetContent(
     modifier: Modifier = Modifier,
     onKeyboardPopupModeChange: (KeyboardPopupMode) -> Unit = {},
     onOpenDisplays: () -> Unit = {},
+    onDragLockChange: (Boolean) -> Unit = {},
 ) {
     Column(
         modifier = modifier
@@ -175,6 +178,17 @@ fun SettingsSheetContent(
                 onCheckedChange = onNaturalScrollChange,
                 modifier = Modifier.testTag("switch_natural_scroll"),
             )
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Double tap to lock drag", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "Lift to reposition. Tap to drop. Single clicks wait briefly.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Switch(uiState.dragLockEnabled, onDragLockChange, Modifier.testTag("switch_drag_lock"))
         }
 
         // Haptic Feedback

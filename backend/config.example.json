@@ -3,6 +3,7 @@
   "ws_port": 9876,
   "discovery_port": 9877,
   "auth_enabled": true,
+  "clipboard_enabled": false,
   "pin": "4829",
   "mouse_mode": "absolute_delta",
   "ballistics": {

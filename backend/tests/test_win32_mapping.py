@@ -637,3 +637,38 @@ def test_mock_scroll_and_media_record() -> None:
     m.scroll(0.5, -1.0)
     m.media_action("play_pause")
     assert m.events == [("scroll", 0.5, -1.0), ("media", "play_pause")]
+
+
+@pytest.mark.parametrize("count,prefix", [(n, p) for n in (1, 2) for p in range(n*2 + 1)])
+def test_click_partial_prefix(count: int, prefix: int) -> None:
+    c, u = make()
+    u.send_limit = prefix
+    c.mouse_click("left", count)
+    assert len(u.batches) == 1 + prefix % 2
+    if prefix % 2:
+        assert [x[-1] for x in u.batches[-1]] == [w.BUTTON_FLAGS["left"][1]]
+    assert not c.held_buttons
+
+
+def test_recover_partial_and_persistent_release() -> None:
+    c, u = make()
+    c.mouse_button("left", "down")
+    u.send_limit = 0
+    c.mouse_button("left", "up")
+    assert len(u.batches) == 3 and not c.held_buttons
+    u.batches.clear()
+    c.mouse_button("left", "down")
+    u.fail_send = True
+    c.mouse_button("left", "up")
+    assert len(u.batches) == 3 and c.held_buttons == {"left"}
+    c.release_all()
+    assert c.held_buttons == {"left"}
+    u.fail_send = False
+    c.mouse_button("right", "down")
+    u.send_limit = 1
+    c.release_all()
+    assert [x[-1] for x in u.batches[-1]] == [w.BUTTON_FLAGS["right"][1]]
+    assert not c.held_buttons
+    n = len(u.batches)
+    c.release_all()
+    assert len(u.batches) == n

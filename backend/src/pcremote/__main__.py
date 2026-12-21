@@ -84,8 +84,17 @@ async def run(
 
     ``on_ready`` is called once both listeners are up (the desktop window uses it).
     """
+    from .clipboard import MemoryClipboard, Clipboard
+
+    clipboard: Clipboard | None = None
+    if cfg.dry_run:
+        clipboard = MemoryClipboard()
+    elif sys.platform == "win32":
+        from .win32_clipboard import WindowsClipboard
+
+        clipboard = WindowsClipboard()
     server = PcRemoteServer(cfg, backend, focus_probe_factory=build_focus_probe_factory(cfg),
-                            media=build_media_controller(cfg),
+                            clipboard=clipboard, media=build_media_controller(cfg),
                             displays=build_display_provider(cfg))
     await server.start()
     discovery = None
@@ -142,6 +151,7 @@ def setup_logging(cfg: ServerConfig, log_path: Path | None = None) -> None:
                                                 encoding="utf-8"))
         except OSError:
             pass
+    logging.getLogger('websockets').setLevel(logging.INFO)
     logging.basicConfig(
         level=logging.DEBUG if cfg.verbose else logging.INFO,
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",

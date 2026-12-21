@@ -34,6 +34,9 @@ class FakeActions:
         self.cfg.auth_enabled = enabled
         self.calls.append(("auth", enabled))
 
+    def set_clipboard_enabled(self, enabled: bool) -> None:
+        self.cfg.clipboard_enabled = enabled
+
     def set_focus_detection(self, enabled: bool) -> None:
         self.calls.append(("focus", enabled))
 
@@ -48,6 +51,10 @@ def root() -> Any:
     except Exception as exc:  # no display
         pytest.skip(f"no display: {exc}")
     r.withdraw()
+    items: list[str] = []
+    r.clipboard_clear = items.clear
+    r.clipboard_append = items.append
+    r.clipboard_get = lambda: items[-1]
     yield r
     r.destroy()
 
@@ -76,7 +83,18 @@ def test_window_renders_states_and_actions(root: Any, monkeypatch: pytest.Monkey
     win._copy_pin()
     assert root.clipboard_get() == "9999"
 
-    win.sw_pin.toggle()  # Require PIN off
+    win.sw_clipboard.toggle()
+    assert cfg.clipboard_enabled
+
+    def fail(enabled: bool) -> None:
+        raise OSError("no write")
+
+    monkeypatch.setattr(actions, "set_clipboard_enabled", fail)
+    win.sw_clipboard.toggle()
+    assert errors and win.sw_clipboard.get() == 1
+    errors.clear()
+    win.sw_pin.toggle()
+    assert win.sw_clipboard.cget("state") == "disabled"   # Require PIN off
     assert ("auth", False) in actions.calls and win.pin.cget("text") == "Off"
     win.sw_start.toggle()  # registry refuses: switch flips back, error shown
     assert errors and win.sw_start.get() == 0

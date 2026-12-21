@@ -27,6 +27,7 @@ enum class HapticCue {
     TAP_LIGHT,
     TAP_MEDIUM,
     DRAG_ENGAGE,
+    DRAG_DROP,
 }
 
 sealed interface GestureEvent {
@@ -37,6 +38,7 @@ sealed interface GestureEvent {
 class GestureProcessor(
     xdpi: Float,
     ydpi: Float,
+    private val dragLockEnabled: Boolean = false,
 ) {
     private enum class State {
         IDLE,
@@ -52,7 +54,15 @@ class GestureProcessor(
     private val safeYdpi: Float = if (ydpi.isFinite() && ydpi > 0f) ydpi else DEFAULT_DPI
 
     private var state: State = State.IDLE
-    private var isDragging: Boolean = false
+    private enum class Hold { NONE, CONTACT, LOCKED }
+    private var hold = Hold.NONE
+    val isLocked get() = hold == Hold.LOCKED
+    val nextDeadlineMs: Long?
+        get() = when {
+            dragLockEnabled && hasLastTap -> lastTapUpTimeMs + LOCK_WINDOW_MS
+            state == State.ONE_FINGER_DOWN && !isDraggingActive -> primaryDownTimeMs + LONG_PRESS_DRAG_MS
+            else -> null
+        }
 
     // Primary / 1-finger tracking
     private var primaryId: Long = -1L
@@ -87,7 +97,7 @@ class GestureProcessor(
     private var canEmitTwoFingerTapOnAllUp: Boolean = false
 
     val isDraggingActive: Boolean
-        get() = isDragging
+        get() = hold != Hold.NONE
 
     fun processFrame(
         samples: List<TouchSample>,
@@ -139,11 +149,56 @@ class GestureProcessor(
             val pressedPointers = sample.pointers.filter { it.pressed }
             val pressedCount = pressedPointers.size
 
+            val now = sample.uptimeMs
+            if (nextDeadlineMs?.let { now >= it } == true) {
+                events.addAll(onLongPressTick(now))
+            }
+
+            // The held button outlives each contact. A reserved second tap and
+            // each locked stroke share slop handling, including final up.
+            val swapped = state == State.ONE_FINGER_DOWN && pressedCount == 1 &&
+                pressedPointers.first().id != primaryId
+            if ((isLocked && pressedCount > 1) || (dragLockEnabled && swapped)) {
+                flushMove()
+                events.addAll(onCancel())
+                state = State.TWO_FINGER_WAIT_ALL_UP
+                continue
+            }
+            if (dragLockEnabled && state == State.ONE_FINGER_DOWN &&
+                (isLocked || isDoubleTapCandidate) && pressedCount <= 1
+            ) {
+                val pointer = sample.pointers.firstOrNull { it.id == primaryId }
+                if (pointer != null) updateOneFingerTravel(pointer)
+                val moved = primaryMaxTravelMm >= DOUBLE_TAP_DRAG_MOVE_MM
+                val tap = pressedCount == 0 && now - primaryDownTimeMs < SINGLE_TAP_MAX_MS && !moved
+                if (tap && isLocked) {
+                    events.addAll(onCancel())
+                    continue
+                }
+                if (!isLocked && (moved || tap)) engageLock(events)
+                if (moved && pointer != null) {
+                    moveDxMm += pxToMmX(pointer.xPx - primaryPrevXpx)
+                    moveDyMm += pxToMmY(pointer.yPx - primaryPrevYpx)
+                    moveDtMs += (now - primaryLastTimeMs).coerceAtLeast(1L).toInt()
+                    primaryPrevXpx = pointer.xPx
+                    primaryPrevYpx = pointer.yPx
+                    primaryLastTimeMs = now
+                }
+                if (pressedCount == 0) {
+                    flushMove()
+                    if (!isLocked) emitClick(events)
+                    resetActiveTrackingToIdle()
+                }
+                continue
+            }
+
             when (state) {
                 State.IDLE -> {
                     when {
                         pressedCount == 1 -> {
+                            val pending = dragLockEnabled && hasLastTap
                             startOneFingerDown(pressedPointers[0], sample.uptimeMs)
+                            if (pending && !isDoubleTapCandidate) emitClick(events)
                         }
                         pressedCount >= 2 -> {
                             startTwoFingerDown(pressedPointers[0], pressedPointers[1], sample.uptimeMs)
@@ -167,8 +222,7 @@ class GestureProcessor(
                             }
                             val elapsed = sample.uptimeMs - primaryDownTimeMs
                             if (elapsed < SINGLE_TAP_MAX_MS && primaryMaxTravelMm < SINGLE_TAP_MAX_MM) {
-                                events.add(GestureEvent.Message(ClickMessage(MouseButton.LEFT, 1)))
-                                events.add(GestureEvent.Haptic(HapticCue.TAP_LIGHT))
+                                if (!dragLockEnabled) emitClick(events)
                                 hasLastTap = true
                                 lastTapUpTimeMs = sample.uptimeMs
                                 lastTapXpx = pointer?.xPx ?: primaryPrevXpx
@@ -192,7 +246,7 @@ class GestureProcessor(
 
                                 if (isDoubleTapCandidate && primaryMaxTravelMm >= DOUBLE_TAP_DRAG_MOVE_MM) {
                                     state = State.DRAGGING
-                                    isDragging = true
+                                    hold = Hold.CONTACT
                                     events.add(
                                         GestureEvent.Message(
                                             MouseButtonMessage(MouseButton.LEFT, MouseAction.DOWN),
@@ -208,15 +262,6 @@ class GestureProcessor(
                                     moveDxMm += pxToMmX(stepDxPx)
                                     moveDyMm += pxToMmY(stepDyPx)
                                     moveDtMs += stepDtMs
-                                } else if ((sample.uptimeMs - primaryDownTimeMs) >= LONG_PRESS_DRAG_MS) {
-                                    state = State.DRAGGING
-                                    isDragging = true
-                                    events.add(
-                                        GestureEvent.Message(
-                                            MouseButtonMessage(MouseButton.LEFT, MouseAction.DOWN),
-                                        ),
-                                    )
-                                    events.add(GestureEvent.Haptic(HapticCue.DRAG_ENGAGE))
                                 }
                             }
                         }
@@ -285,7 +330,7 @@ class GestureProcessor(
                                 MouseButtonMessage(MouseButton.LEFT, MouseAction.UP),
                             ),
                         )
-                        isDragging = false
+                        hold = Hold.NONE
                         if (pressedCount > 0) {
                             state = State.TWO_FINGER_WAIT_ALL_UP
                             canEmitTwoFingerTapOnAllUp = false
@@ -434,35 +479,52 @@ class GestureProcessor(
         return events
     }
 
-    fun onLongPressTick(uptimeMs: Long): List<GestureEvent> {
-        if (state == State.ONE_FINGER_DOWN &&
-            !isDragging &&
-            (uptimeMs - primaryDownTimeMs) >= LONG_PRESS_DRAG_MS &&
-            primaryMaxTravelMm < SINGLE_TAP_MAX_MM
-        ) {
-            state = State.DRAGGING
-            isDragging = true
-            primaryLastTimeMs = uptimeMs
-            return listOf(
-                GestureEvent.Message(MouseButtonMessage(MouseButton.LEFT, MouseAction.DOWN)),
-                GestureEvent.Haptic(HapticCue.DRAG_ENGAGE),
-            )
-        }
-        return emptyList()
+    private fun emitClick(events: MutableList<GestureEvent>) {
+        events.add(GestureEvent.Message(ClickMessage(MouseButton.LEFT, 1)))
+        events.add(GestureEvent.Haptic(HapticCue.TAP_LIGHT))
     }
 
-    fun onCancel(): List<GestureEvent> {
+    private fun engageLock(events: MutableList<GestureEvent>) {
+        hold = Hold.LOCKED
+        isDoubleTapCandidate = false
+        events.add(GestureEvent.Message(MouseButtonMessage(MouseButton.LEFT, MouseAction.DOWN)))
+        events.add(GestureEvent.Haptic(HapticCue.DRAG_ENGAGE))
+    }
+
+    fun onLongPressTick(uptimeMs: Long): List<GestureEvent> {
+        val deadline = nextDeadlineMs ?: return emptyList()
+        if (uptimeMs < deadline) return emptyList()
         val events = mutableListOf<GestureEvent>()
-        if (state == State.DRAGGING || isDragging) {
-            events.add(GestureEvent.Message(MouseButtonMessage(MouseButton.LEFT, MouseAction.UP)))
+        if (hasLastTap) {
+            hasLastTap = false
+            emitClick(events)
+        } else if (dragLockEnabled && isDoubleTapCandidate) {
+            engageLock(events)
+        } else {
+            state = State.DRAGGING
+            hold = Hold.CONTACT
+            primaryLastTimeMs = deadline
+            events.add(GestureEvent.Message(MouseButtonMessage(MouseButton.LEFT, MouseAction.DOWN)))
+            events.add(GestureEvent.Haptic(HapticCue.DRAG_ENGAGE))
         }
+        return events
+    }
+
+    fun onCancel(flushPending: Boolean = false): List<GestureEvent> {
+        val events = mutableListOf<GestureEvent>()
+        if (isDraggingActive) {
+            events.add(GestureEvent.Message(MouseButtonMessage(MouseButton.LEFT, MouseAction.UP)))
+            if (isLocked) events.add(GestureEvent.Haptic(HapticCue.DRAG_DROP))
+        } else if (flushPending && dragLockEnabled && (hasLastTap || isDoubleTapCandidate)) {
+            emitClick(events)
+        }
+        hold = Hold.NONE
         resetAll()
         return events
     }
 
     private fun startOneFingerDown(pointer: TouchPointer, uptimeMs: Long) {
         state = State.ONE_FINGER_DOWN
-        isDragging = false
         primaryId = pointer.id
         primaryDownTimeMs = uptimeMs
         primaryLastTimeMs = uptimeMs
@@ -477,7 +539,7 @@ class GestureProcessor(
                 pxToMmX(pointer.xPx - lastTapXpx),
                 pxToMmY(pointer.yPx - lastTapYpx),
             )
-            distMm < SINGLE_TAP_MAX_MM
+            if (dragLockEnabled) distMm <= LOCK_RADIUS_MM else distMm < SINGLE_TAP_MAX_MM
         } else {
             false
         }
@@ -491,7 +553,6 @@ class GestureProcessor(
         allowTap: Boolean = true,
     ) {
         state = State.TWO_FINGER_DOWN
-        isDragging = false
         fingerAId = pointerA.id
         fingerBId = pointerB.id
         fingerAStartXpx = pointerA.xPx
@@ -556,7 +617,6 @@ class GestureProcessor(
 
     private fun resetActiveTrackingToIdle() {
         state = State.IDLE
-        isDragging = false
         primaryId = -1L
         primaryMaxTravelMm = 0f
         isDoubleTapCandidate = false
@@ -581,6 +641,8 @@ class GestureProcessor(
         const val TWO_FINGER_TAP_MAX_MS = 220L
         const val TWO_FINGER_TAP_MAX_MM = 4.5f
         const val LONG_PRESS_DRAG_MS = 320L
+        const val LOCK_WINDOW_MS = 250L
+        const val LOCK_RADIUS_MM = 6f
         const val DOUBLE_TAP_WINDOW_MS = 280L
         const val DOUBLE_TAP_DRAG_MOVE_MM = 1.5f
         const val SCROLL_NOTCHES_PER_MM = 0.10f

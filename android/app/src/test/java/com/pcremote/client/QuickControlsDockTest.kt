@@ -143,4 +143,19 @@ class QuickControlsDockTest {
         open = true
         composeRule.onNodeWithTag("keyboard_hint_badge", useUnmergedTree = true).assertDoesNotExist()
     }
+
+    @Test
+    fun repeatStopsAfterRejectedFirstMessage() {
+        var count = 0
+        composeRule.setContent {
+            PcRemoteTheme {
+                QuickControlsDock(false, false, { count++; false }, {})
+            }
+        }
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithTag("btn_vol_up").performTouchInput { down(center) }
+        composeRule.mainClock.advanceTimeBy(600)
+        composeRule.onNodeWithTag("btn_vol_up").performTouchInput { up() }
+        assertEquals(1, count)
+    }
 }

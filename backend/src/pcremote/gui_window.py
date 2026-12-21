@@ -122,7 +122,11 @@ class PcRemoteWindow:
             cfg.focus_detection_enabled, actions.set_focus_detection)
         self.sw_pin = self._switch_row(
             sc, 2, "Require PIN", "Ask for the PIN when a phone connects",
-            cfg.auth_enabled, self._set_pin_required, last=True)
+            cfg.auth_enabled, self._set_pin_required)
+        self.sw_clipboard = self._switch_row(
+            sc, 3, "Allow text transfer", "PIN required. Reconnect. Trusted Wi-Fi only.",
+            cfg.clipboard_enabled, lambda value: actions.set_clipboard_enabled(value),
+            enabled=cfg.auth_enabled, last=True)
 
         # footer -----------------------------------------------------------------
         foot = ctk.CTkFrame(body, fg_color=BG)
@@ -225,6 +229,7 @@ class PcRemoteWindow:
 
     def _render_pin(self) -> None:
         on = self.cfg.auth_enabled
+        self.sw_clipboard.configure(state="normal" if on else "disabled")
         self.pin.configure(text=" ".join(self.cfg.pin) if on else "Off",
                            text_color=ACCENT if on else MUTED)
         for b in (self.copy_pin, self.new_pin):

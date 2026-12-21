@@ -9,7 +9,12 @@ sealed interface ConnectionState {
     data object Disconnected : ConnectionState
     data object Connecting : ConnectionState
     data class Authenticating(val hostname: String? = null) : ConnectionState
-    data class Connected(val hostname: String? = null, val sessionId: String? = null) : ConnectionState
+    data class Connected(
+        val hostname: String? = null,
+        val sessionId: String,
+        val pinAuthenticated: Boolean = false,
+        val clipboardText: Boolean = false,
+    ) : ConnectionState
     data class PinRequired(val hostname: String? = null, val errorMessage: String? = null) : ConnectionState
     data object ReplacedElsewhere : ConnectionState
     data class Reconnecting(val attempt: Int) : ConnectionState
@@ -20,6 +25,6 @@ interface RemoteTransport {
     val incomingMessages: Flow<ServerMessage>
     fun connect(host: String, port: Int, pin: String?)
     fun submitPin(pin: String)
-    fun disconnect()
-    fun send(message: ClientMessage): Boolean
+    fun disconnect(expectedSession: String? = null)
+    fun send(message: ClientMessage, expectedSession: String? = null): Boolean
 }

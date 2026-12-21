@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Union
 
@@ -162,7 +163,19 @@ class RenameDisplayMessage:
     name: str | None
 
 
+@dataclass(frozen=True)
+class ClipboardGetMessage:
+    request_id: str
+
+
+@dataclass(frozen=True)
+class ClipboardSetMessage:
+    request_id: str
+    text: str = field(repr=False)
+
+
 ClientMessage = Union[
+    ClipboardGetMessage, ClipboardSetMessage,
     AuthMessage, MoveMessage, ClickMessage, MouseButtonMessage, ScrollMessage,
     TextMessage, KeyMessage, MediaMessage, ConfigMessage, PingMessage,
     MediaSessionMessage, GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage,
@@ -180,6 +193,14 @@ class HelloMessage:
 @dataclass(frozen=True)
 class AuthOkMessage:
     session_id: str
+    clipboard_text: bool = False
+
+
+@dataclass(frozen=True)
+class ClipboardResultMessage:
+    request_id: str
+    result: str
+    text: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -264,6 +285,7 @@ class DisplaysMessage:
 
 
 ServerMessage = Union[
+    ClipboardResultMessage,
     HelloMessage, AuthOkMessage, PongMessage, ErrorMessage, FocusMessage, MediaStateMessage,
     DisplaysMessage,
 ]
@@ -467,7 +489,40 @@ def _p_rename_display(d: dict[str, Any]) -> RenameDisplayMessage:
     return RenameDisplayMessage(display_id, name)
 
 
+def clipboard_text(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("not_text")
+    text = value.replace("\r\n", "\n").replace("\r", "\n")
+    if not text:
+        raise ValueError("empty")
+    if len(text) > 4096:
+        raise ValueError("too_large")
+    if re.search(r"[\x00\ud800-\udfff]", text):
+        raise ValueError("not_text")
+    return text
+
+
+def _request_id(d: dict[str, Any]) -> str:
+    rid = d.get("request_id")
+    if not isinstance(rid, str) or not re.fullmatch(r"[a-zA-Z0-9-]{1,64}", rid):
+        raise _invalid("Invalid request ID")
+    return rid
+
+
+def _clipboard(d: dict[str, Any]) -> ClipboardGetMessage | ClipboardSetMessage:
+    rid = _request_id(d)
+    if d["type"] == "clipboard_get" and set(d) == {"type", "request_id"}:
+        return ClipboardGetMessage(rid)
+    if d["type"] == "clipboard_set" and set(d) == {"type", "request_id", "text"}:
+        try:
+            return ClipboardSetMessage(rid, clipboard_text(d["text"]))
+        except ValueError:
+            pass
+    raise _invalid("Invalid clipboard payload")
+
+
 _PARSERS: dict[str, Callable[[dict[str, Any]], ClientMessage]] = {
+    "clipboard_get": _clipboard, "clipboard_set": _clipboard,
     "auth": _p_auth, "move": _p_move, "click": _p_click,
     "mouse_button": _p_mouse_button, "scroll": _p_scroll, "text": _p_text,
     "key": _p_key, "media": _p_media, "config": _p_config, "ping": _p_ping,
@@ -536,7 +591,13 @@ def serialize_server_message(msg: ServerMessage) -> str:
         return _dumps({"type": "hello", "version": msg.version,
                        "hostname": msg.hostname, "auth_required": msg.auth_required})
     if isinstance(msg, AuthOkMessage):
-        return _dumps({"type": "auth_ok", "session_id": msg.session_id})
+        return _dumps({"type": "auth_ok", "session_id": msg.session_id,
+                       **({"clipboard_text": True} if msg.clipboard_text else {})})
+    if isinstance(msg, ClipboardResultMessage):
+        payload = {"type": "clipboard_result", "request_id": msg.request_id, "result": msg.result}
+        if msg.result == "ok" and msg.text is not None:
+            payload["text"] = clipboard_text(msg.text)
+        return _dumps(payload)
     if isinstance(msg, PongMessage):
         return _dumps({"type": "pong", "ts": msg.ts})
     if isinstance(msg, ErrorMessage):
@@ -559,6 +620,11 @@ def serialize_server_message(msg: ServerMessage) -> str:
 
 def serialize_client_message(msg: ClientMessage) -> str:
     """Inverse of parse_client_message (used by tests and Python tooling)."""
+    if isinstance(msg, ClipboardGetMessage):
+        return _dumps({"type": "clipboard_get", "request_id": msg.request_id})
+    if isinstance(msg, ClipboardSetMessage):
+        return _dumps({"type": "clipboard_set", "request_id": msg.request_id,
+                       "text": clipboard_text(msg.text)})
     if isinstance(msg, AuthMessage):
         return _dumps({"type": "auth", "pin": msg.pin, "client_name": msg.client_name})
     if isinstance(msg, MoveMessage):
@@ -614,7 +680,18 @@ def parse_server_message(raw: str) -> ServerMessage:
         if t == "hello":
             return HelloMessage(hostname=d["hostname"], auth_required=d["auth_required"], version=d["version"])
         if t == "auth_ok":
-            return AuthOkMessage(session_id=d["session_id"])
+            return AuthOkMessage(d["session_id"], d.get("clipboard_text") is True)
+        if t == "clipboard_result":
+            result = d["result"]
+            if result not in ("ok", "disabled", "empty", "not_text", "too_large", "busy", "failed"):
+                raise _invalid("Invalid result")
+            if "text" in d and result != "ok":
+                raise _invalid("Unexpected text")
+            try:
+                text = clipboard_text(d["text"]) if "text" in d else None
+            except ValueError:
+                raise _invalid("Invalid clipboard text") from None
+            return ClipboardResultMessage(_request_id(d), result, text)
         if t == "pong":
             return PongMessage(ts=d["ts"])
         if t == "error":

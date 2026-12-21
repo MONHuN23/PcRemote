@@ -1,6 +1,11 @@
 package com.pcremote.client
 
 import android.graphics.Color
+import android.content.ClipboardManager
+import androidx.compose.runtime.key
+import androidx.lifecycle.Lifecycle
+import com.pcremote.client.data.transport.ConnectionState
+import com.pcremote.client.ui.AndroidClipboard
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -60,11 +65,20 @@ class MainActivity : ComponentActivity() {
                     viewModel.onAppForeground()
                 }
 
+                override fun onPause(owner: LifecycleOwner) {
+                    viewModel.cancelTransfer()
+                    viewModel.resetPad?.invoke(false)
+                }
+
                 override fun onStop(owner: LifecycleOwner) {
                     viewModel.onAppBackground()
                 }
             },
         )
+
+        val clipboard = AndroidClipboard(getSystemService(CLIPBOARD_SERVICE) as ClipboardManager) {
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && hasWindowFocus()
+        }
 
         setContent {
             PcRemoteTheme {
@@ -75,44 +89,59 @@ class MainActivity : ComponentActivity() {
                         .fillMaxSize()
                         .background(MaterialTheme.colorScheme.background),
                 ) {
-                    TouchpadScreen(
-                        uiState = uiState,
-                        onOpenConnectionSheet = viewModel::openConnectionSheet,
-                        onOpenSettingsSheet = viewModel::openSettingsSheet,
-                        onToggleKeyboard = viewModel::toggleKeyboardSheet,
-                        onSendMessage = viewModel::sendTransportMessage,
-                        onToggleMedia = viewModel::toggleMediaSheet,
-                        onToggleDisplays = viewModel::toggleDisplaySheet,
-                    )
-
-                    if (uiState.isDisplaySheetOpen) {
-                        DisplaySheet(
-                            state = uiState.displays,
-                            hapticsEnabled = uiState.hapticsEnabled,
-                            onJump = viewModel::jumpToDisplay,
-                            onLock = viewModel::setDisplayLock,
-                            onRename = viewModel::renameDisplay,
-                            onClose = { viewModel.setDisplaySheetOpen(false) },
-                            modifier = Modifier.align(Alignment.BottomCenter),
+                    val session = (uiState.connectionState as? ConnectionState.Connected)?.sessionId
+                    key(session) {
+                        TouchpadScreen(
+                            registerReset = { viewModel.resetPad = it },
+                            onDragLockChange = viewModel::dragLockChanged,
+                            onReleaseFailure = { viewModel.releaseFailed(session) },
+                            uiState = uiState,
+                            onOpenConnectionSheet = viewModel::openConnectionSheet,
+                            onOpenSettingsSheet = viewModel::openSettingsSheet,
+                            onToggleKeyboard = viewModel::toggleKeyboardSheet,
+                            onSendMessage = { viewModel.sendTransportMessage(it, session) },
+                            onToggleMedia = viewModel::toggleMediaSheet,
+                            onToggleDisplays = viewModel::toggleDisplaySheet,
                         )
-                    }
 
-                    if (uiState.isMediaSheetOpen) {
-                        MediaSheet(
-                            media = uiState.media,
-                            hapticsEnabled = uiState.hapticsEnabled,
-                            onCommand = viewModel::sendMediaCommand,
-                            onVolume = { action -> viewModel.sendTransportMessage(MediaMessage(action)) },
-                            onSelectSession = viewModel::selectMediaSession,
-                            onClose = { viewModel.setMediaSheetOpen(false) },
-                            modifier = Modifier.align(Alignment.BottomCenter),
-                        )
-                    }
+                        if (uiState.isDisplaySheetOpen) {
+                            DisplaySheet(
+                                state = uiState.displays,
+                                hapticsEnabled = uiState.hapticsEnabled,
+                                onJump = viewModel::jumpToDisplay,
+                                onLock = viewModel::setDisplayLock,
+                                onRename = viewModel::renameDisplay,
+                                onClose = { viewModel.setDisplaySheetOpen(false) },
+                                modifier = Modifier.align(Alignment.BottomCenter),
+                            )
+                        }
 
-                    if (uiState.isKeyboardSheetOpen) {
+                        if (uiState.isMediaSheetOpen) {
+                            MediaSheet(
+                                media = uiState.media,
+                                hapticsEnabled = uiState.hapticsEnabled,
+                                onCommand = viewModel::sendMediaCommand,
+                                onVolume = { action -> viewModel.sendTransportMessage(MediaMessage(action), session) },
+                                onSelectSession = viewModel::selectMediaSession,
+                                onClose = { viewModel.setMediaSheetOpen(false) },
+                                modifier = Modifier.align(Alignment.BottomCenter),
+                            )
+                        }
+                    }
+                    if (uiState.isKeyboardSheetOpen) key(uiState.currentHost, uiState.currentPort) {
                         KeyboardSheet(
                             hapticsEnabled = uiState.hapticsEnabled,
-                            onSendMessage = viewModel::sendTransportMessage,
+                            sessionId = session,
+                            previewEpoch = uiState.previewEpoch,
+                            onSendMessage = {
+                                viewModel.resetPad?.invoke(true)
+                                viewModel.sendTransportMessage(it, session)
+                            },
+                            clipboardAvailable = uiState.clipboardAvailable,
+                            transferBusy = uiState.transferBusy,
+                            transferFeedback = uiState.transferFeedback,
+                            onTransfer = { viewModel.transfer(it, session, clipboard) },
+                            onDraftChange = { viewModel.protectDraft = it },
                             onClose = { viewModel.setKeyboardSheetOpen(false) },
                             modifier = Modifier.align(Alignment.BottomCenter),
                             focusRequest = uiState.keyboardFocusRequest,
@@ -133,6 +162,7 @@ class MainActivity : ComponentActivity() {
                     if (uiState.isSettingsSheetOpen) {
                         SettingsSheet(
                             uiState = uiState,
+                            onDragLockChange = viewModel::setDragLock,
                             onSensitivityChange = viewModel::setSensitivity,
                             onScrollSpeedChange = viewModel::setScrollSpeed,
                             onNaturalScrollChange = viewModel::setNaturalScroll,

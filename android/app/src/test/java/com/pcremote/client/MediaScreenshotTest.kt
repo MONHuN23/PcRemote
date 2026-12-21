@@ -65,9 +65,9 @@ class MediaScreenshotTest {
                     MediaSheet(
                         media = media,
                         hapticsEnabled = false,
-                        onCommand = { _, _ -> },
-                        onVolume = {},
-                        onSelectSession = {},
+                        onCommand = { _, _ -> true },
+                        onVolume = { true },
+                        onSelectSession = { true },
                         onClose = {},
                         modifier = Modifier.align(Alignment.BottomCenter),
                         liveClock = false,

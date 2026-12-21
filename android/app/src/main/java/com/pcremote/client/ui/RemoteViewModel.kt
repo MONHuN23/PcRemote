@@ -10,6 +10,9 @@ import com.pcremote.client.data.UdpDiscoveryClient
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.RemoteTransport
 import com.pcremote.client.protocol.ClientMessage
+import com.pcremote.client.protocol.ClickMessage
+import com.pcremote.client.protocol.KeyMessage
+import com.pcremote.client.protocol.ClipboardResultMessage
 import com.pcremote.client.protocol.ConfigMessage
 import com.pcremote.client.protocol.DisplayInfo
 import com.pcremote.client.protocol.DisplaysMessage
@@ -83,6 +86,10 @@ data class UiState(
     val sensitivity: Float = 1.0f,
     val scrollSpeed: Float = 1.0f,
     val naturalScroll: Boolean = true,
+    val dragLockEnabled: Boolean = true,
+    val clipboardAvailable: Boolean = false,
+    val transferBusy: Boolean = false,
+    val transferFeedback: String? = null,
     val hapticsEnabled: Boolean = true,
     val isConnectionSheetOpen: Boolean = false,
     val isSettingsSheetOpen: Boolean = false,
@@ -92,6 +99,7 @@ data class UiState(
     val isDisplaySheetOpen: Boolean = false,
     val displays: DisplayUiState = DisplayUiState(),
     /** Bumped each time the PC reports a focused text field: re-shows the soft keyboard. */
+    val previewEpoch: Int = 0,
     val keyboardFocusRequest: Int = 0,
     /** When the keyboard pops up by itself (Settings > Auto keyboard). */
     val keyboardPopupMode: KeyboardPopupMode = KeyboardPopupMode.SMART,
@@ -127,6 +135,39 @@ class RemoteViewModel(
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
     private var latestSettings: AppSettings = AppSettings()
+    private var candidatePin: String? = null
+    var resetPad: ((Boolean) -> Unit)? = null
+    var protectDraft = false
+    private var locked = false
+    private var droppedAt: Long? = null
+    private val transfers = ClipboardTransfers(viewModelScope, transport) { busy, feedback ->
+        _uiState.update { it.copy(transferBusy = busy, transferFeedback = feedback) }
+    }
+
+    fun dragLockChanged(active: Boolean) {
+        if (locked && !active) droppedAt = clockMs()
+        locked = active
+    }
+
+    fun setDragLock(enabled: Boolean) {
+        resetPad?.invoke(false)
+        viewModelScope.launch { settingsStore.saveDragLock(enabled) }
+    }
+
+    fun transfer(toPc: Boolean, session: String?, clipboard: PhoneClipboard) {
+        val state = _uiState.value
+        if (!state.isKeyboardSheetOpen || !state.clipboardAvailable || session == null) return
+        resetPad?.invoke(false)
+        transfers.start(toPc, session, clipboard)
+    }
+
+    fun cancelTransfer() = transfers.clear()
+
+    private fun leaveContext() {
+        resetPad?.invoke(false)
+        cancelTransfer()
+    }
+
     private var initialSettingsHandled = false
     private var wasPausedByLifecycle = false
     private var previousConnectionState: ConnectionState = ConnectionState.Disconnected
@@ -160,15 +201,14 @@ class RemoteViewModel(
                         keyboardPopupMode = settings.keyboardPopupMode,
                         pcTextFieldFocused = state.pcTextFieldFocused &&
                             settings.keyboardPopupMode != KeyboardPopupMode.DISABLED,
-                        currentHost = settings.lastHost ?: state.currentHost,
-                        currentPort = if (settings.lastHost != null) settings.lastPort else state.currentPort,
+                        dragLockEnabled = settings.dragLockEnabled,
                     )
                 }
                 if (!initialSettingsHandled) {
                     initialSettingsHandled = true
                     if (!settings.lastHost.isNullOrBlank()) {
                         _uiState.update { it.copy(isConnectionSheetOpen = false) }
-                        transport.connect(settings.lastHost, settings.lastPort, settings.savedPin)
+                        connectToHost(settings.lastHost, settings.lastPort, settings.savedPin)
                     } else {
                         _uiState.update { it.copy(isConnectionSheetOpen = true) }
                         discoverHosts()
@@ -181,7 +221,27 @@ class RemoteViewModel(
     private fun observeConnectionState() {
         viewModelScope.launch {
             transport.connectionState.collect { newState ->
-                val wasConnected = previousConnectionState is ConnectionState.Connected
+                if (newState != transport.connectionState.value) return@collect
+                val old = previousConnectionState as? ConnectionState.Connected
+                val connected = newState as? ConnectionState.Connected
+                val changed = old?.sessionId != connected?.sessionId
+                if (changed) {
+                    leaveContext()
+                    locked = false
+                    droppedAt = null
+                    keyboardAutoOpened = false
+                    keyboardClosedAtMs = null
+                    mediaPollJob?.cancel()
+                    mediaPollJob = null
+                    _uiState.update {
+                        it.copy(
+                            pcTextFieldFocused = false,
+                            clipboardAvailable = connected?.clipboardText == true,
+                            displays = it.displays.copy(locked = null, displays = reportedDisplays),
+                        )
+                    }
+                }
+                if (newState is ConnectionState.PinRequired) candidatePin = null
                 previousConnectionState = newState
 
                 _uiState.update { state ->
@@ -221,15 +281,21 @@ class RemoteViewModel(
                     }
                 }
 
-                if (newState is ConnectionState.Connected && !wasConnected) {
-                    transport.send(currentConfig())
+                if (newState is ConnectionState.Connected && changed) {
+                    if (!newState.pinAuthenticated) candidatePin = null
+                    val target = _uiState.value
+                    val verified = candidatePin
+                    target.currentHost?.let { host ->
+                        launch { settingsStore.saveLastHost(host, target.currentPort, verified) }
+                    }
+                    sendTransportMessage(currentConfig())
                     // A (possibly different) PC: ask again whether it knows media control.
                     _uiState.update { it.copy(media = MediaUiState(pinnedSession = it.media.pinnedSession)) }
                     // Ask for the PC's displays once: the top bar shows a Displays button for 2+.
                     reportedDisplays = emptyList()
                     renameUnsupported = false
                     _uiState.update { it.copy(displays = DisplayUiState(loading = true)) }
-                    transport.send(GetDisplaysMessage)
+                    sendTransportMessage(GetDisplaysMessage)
                 }
                 updateMediaPolling()
             }
@@ -239,6 +305,20 @@ class RemoteViewModel(
     private fun observeIncomingMessages() {
         viewModelScope.launch {
             transport.incomingMessages.collect { msg ->
+                if (msg is ClipboardResultMessage) {
+                    if (transfers.finish(msg) && msg.result == "disabled") {
+                        _uiState.update { it.copy(clipboardAvailable = false) }
+                    }
+                    return@collect
+                }
+                if (msg is ErrorMessage && msg.code == "UNKNOWN_TYPE" &&
+                    (msg.message.contains("clipboard_") || (transfers.busy && !msg.message.contains("display") &&
+                        !msg.message.contains("media_session")))
+                ) {
+                    transfers.clear("Update PC and reconnect")
+                    _uiState.update { it.copy(clipboardAvailable = false) }
+                    return@collect
+                }
                 if (msg is ErrorMessage && isMediaUnsupportedError(msg)) {
                     // Older PcRemote on the PC: show "update" in the media sheet, not a banner.
                     _uiState.update { it.copy(media = it.media.copy(supported = false, loading = false)) }
@@ -282,13 +362,14 @@ class RemoteViewModel(
         if (state.keyboardPopupMode == KeyboardPopupMode.DISABLED) return
         if (!msg.textInput) {
             _uiState.update { it.copy(pcTextFieldFocused = false) }
-            if (keyboardAutoOpened) {
+            if (keyboardAutoOpened && !protectDraft) {
+                leaveContext()
                 keyboardAutoOpened = false
                 _uiState.update { it.copy(isKeyboardSheetOpen = false) }
             }
             return
         }
-        _uiState.update { it.copy(pcTextFieldFocused = true) }
+        _uiState.update { it.copy(pcTextFieldFocused = true, previewEpoch = it.previewEpoch + 1) }
         if (state.keyboardPopupMode != KeyboardPopupMode.SMART || msg.intent != FocusIntent.OPEN) return
         if (state.connectionState !is ConnectionState.Connected ||
             state.isConnectionSheetOpen || state.isSettingsSheetOpen || state.isMediaSheetOpen ||
@@ -296,9 +377,11 @@ class RemoteViewModel(
         ) {
             return
         }
+        if (locked || droppedAt?.let { clockMs() - it < KEYBOARD_REOPEN_COOLDOWN_MS } == true) return
         if (!state.isKeyboardSheetOpen) {
             val closedAt = keyboardClosedAtMs
             if (closedAt != null && clockMs() - closedAt < KEYBOARD_REOPEN_COOLDOWN_MS) return
+            leaveContext()
             keyboardAutoOpened = true
         }
         _uiState.update {
@@ -307,10 +390,14 @@ class RemoteViewModel(
     }
 
     private fun noteKeyboardClosedByUser(wasOpen: Boolean, nowOpen: Boolean) {
-        if (wasOpen && !nowOpen) keyboardClosedAtMs = clockMs()
+        if (wasOpen && !nowOpen) {
+            protectDraft = false
+            keyboardClosedAtMs = clockMs()
+        }
     }
 
     fun onAppBackground() {
+        leaveContext()
         val current = transport.connectionState.value
         val activeOrRetrying = current is ConnectionState.Connected ||
             current is ConnectionState.Connecting ||
@@ -328,11 +415,7 @@ class RemoteViewModel(
         if (!wasPausedByLifecycle) return
         wasPausedByLifecycle = false
 
-        val host = latestSettings.lastHost ?: _uiState.value.currentHost
-        val port = if (latestSettings.lastHost != null) latestSettings.lastPort else _uiState.value.currentPort
-        if (!host.isNullOrBlank()) {
-            transport.connect(host, port, latestSettings.savedPin)
-        }
+        reconnect()
     }
 
     fun discoverHosts() {
@@ -362,7 +445,20 @@ class RemoteViewModel(
         }
 
         val explicitPin = pin?.trim()?.takeIf { it.isNotEmpty() }
-        val effectivePin = explicitPin ?: latestSettings.savedPin
+        leaveContext()
+        val previous = _uiState.value
+        val switching = previous.currentHost != trimmedHost || previous.currentPort != port
+        candidatePin = explicitPin ?: latestSettings.savedPin?.takeIf {
+            latestSettings.lastHost?.trim() == trimmedHost && latestSettings.lastPort == port
+        }
+        if (switching) {
+            protectDraft = false
+            reportedDisplays = emptyList()
+            _uiState.update {
+                it.copy(media = MediaUiState(), displays = DisplayUiState(), isKeyboardSheetOpen = false,
+                    isMediaSheetOpen = false, isDisplaySheetOpen = false, clipboardAvailable = false)
+            }
+        }
         wasPausedByLifecycle = false
 
         _uiState.update {
@@ -374,10 +470,7 @@ class RemoteViewModel(
             )
         }
 
-        viewModelScope.launch {
-            settingsStore.saveLastHost(trimmedHost, port, explicitPin)
-        }
-        transport.connect(trimmedHost, port, effectivePin)
+        transport.connect(trimmedHost, port, candidatePin)
     }
 
     fun submitPin(pin: String) {
@@ -387,29 +480,35 @@ class RemoteViewModel(
             return
         }
         _uiState.update { it.copy(errorMessage = null) }
-        viewModelScope.launch {
-            settingsStore.savePin(cleanPin)
-        }
+        if (transport.connectionState.value !is ConnectionState.PinRequired) return
+        candidatePin = cleanPin
         transport.submitPin(cleanPin)
     }
 
+    fun releaseFailed(session: String?) {
+        if (session != null) transport.disconnect(session)
+    }
+
     fun disconnect() {
+        leaveContext()
         wasPausedByLifecycle = false
         transport.disconnect()
     }
 
     fun reconnect() {
         wasPausedByLifecycle = false
+        leaveContext()
         val host = _uiState.value.currentHost ?: latestSettings.lastHost
         val port = _uiState.value.currentPort
         if (!host.isNullOrBlank()) {
-            transport.connect(host, port, latestSettings.savedPin)
+            transport.connect(host, port, candidatePin)
         } else {
             openConnectionSheet()
         }
     }
 
     fun openConnectionSheet() {
+        leaveContext()
         _uiState.update { it.copy(isConnectionSheetOpen = true) }
         discoverHosts()
     }
@@ -419,6 +518,7 @@ class RemoteViewModel(
     }
 
     fun openSettingsSheet() {
+        leaveContext()
         _uiState.update { it.copy(isSettingsSheetOpen = true) }
     }
 
@@ -427,6 +527,8 @@ class RemoteViewModel(
     }
 
     fun toggleKeyboardSheet() {
+        leaveContext()
+        droppedAt = null
         keyboardAutoOpened = false
         val wasOpen = _uiState.value.isKeyboardSheetOpen
         noteKeyboardClosedByUser(wasOpen, !wasOpen)
@@ -442,6 +544,8 @@ class RemoteViewModel(
     }
 
     fun setKeyboardSheetOpen(open: Boolean) {
+        leaveContext()
+        droppedAt = null
         keyboardAutoOpened = false
         noteKeyboardClosedByUser(_uiState.value.isKeyboardSheetOpen, open)
         _uiState.update {
@@ -459,6 +563,7 @@ class RemoteViewModel(
     fun toggleMediaSheet() = setMediaSheetOpen(!_uiState.value.isMediaSheetOpen)
 
     fun setMediaSheetOpen(open: Boolean) {
+        leaveContext()
         if (open) {
             keyboardAutoOpened = false
             noteKeyboardClosedByUser(_uiState.value.isKeyboardSheetOpen, false)
@@ -475,11 +580,11 @@ class RemoteViewModel(
     }
 
     /** Send a media command to the picked session (or the PC's choice). */
-    fun sendMediaCommand(action: MediaSessionAction, offsetSeconds: Float = 0f) {
+    fun sendMediaCommand(action: MediaSessionAction, offsetSeconds: Float = 0f): Boolean {
         val media = _uiState.value.media
-        if (!media.supported) return
+        if (!media.supported) return false
         val session = media.pinnedSession ?: media.target
-        transport.send(MediaSessionMessage(action = action, session = session, offset = offsetSeconds))
+        if (!sendTransportMessage(MediaSessionMessage(action = action, session = session, offset = offsetSeconds))) return false
         if (action == MediaSessionAction.PLAY_PAUSE) {
             // Instant feedback; the PC's answer (a moment later) has the final word.
             _uiState.update { state ->
@@ -496,17 +601,20 @@ class RemoteViewModel(
                 state.copy(media = state.media.copy(sessions = sessions, receivedAtMs = clockMs()))
             }
         }
+        return true
     }
 
     /** Pin a session (tap on its chip); null or the pinned one again = automatic choice. */
-    fun selectMediaSession(id: String?) {
-        _uiState.update { state ->
-            val pinned = if (id == null || id == state.media.pinnedSession) null else id
-            state.copy(media = state.media.copy(pinnedSession = pinned, target = pinned ?: state.media.target))
+    fun selectMediaSession(id: String?): Boolean {
+        val state = _uiState.value
+        val pinned = id?.takeUnless { it == state.media.pinnedSession }
+        if (state.isMediaSheetOpen &&
+            !sendTransportMessage(MediaSessionMessage(MediaSessionAction.QUERY, session = pinned))
+        ) return false
+        _uiState.update {
+            it.copy(media = it.media.copy(pinnedSession = pinned, target = pinned ?: it.media.target))
         }
-        if (_uiState.value.isMediaSheetOpen) {
-            transport.send(MediaSessionMessage(MediaSessionAction.QUERY, session = _uiState.value.media.pinnedSession))
-        }
+        return true
     }
 
     private fun onMediaState(msg: MediaStateMessage) {
@@ -536,6 +644,7 @@ class RemoteViewModel(
     fun toggleDisplaySheet() = setDisplaySheetOpen(!_uiState.value.isDisplaySheetOpen)
 
     fun setDisplaySheetOpen(open: Boolean) {
+        leaveContext()
         if (open) {
             keyboardAutoOpened = false
             noteKeyboardClosedByUser(_uiState.value.isKeyboardSheetOpen, false)
@@ -554,32 +663,34 @@ class RemoteViewModel(
         }
         updateMediaPolling()
         if (open && _uiState.value.displays.supported) {
-            transport.send(GetDisplaysMessage) // fresh list: a TV may have been switched on
+            sendTransportMessage(GetDisplaysMessage) // fresh list: a TV may have been switched on
         }
     }
 
     /** Cursor to the centre of [id]. Jumping to another display releases a lock. */
-    fun jumpToDisplay(id: String) {
+    fun jumpToDisplay(id: String): Boolean {
         val displays = _uiState.value.displays
-        if (!displays.supported) return
+        if (!displays.supported) return false
         val keepLock = displays.locked == id
-        transport.send(FocusDisplayMessage(id = id, lock = keepLock, jump = true))
+        if (!sendTransportMessage(FocusDisplayMessage(id = id, lock = keepLock, jump = true))) return false
         if (!keepLock && displays.locked != null) {
             _uiState.update { it.copy(displays = it.displays.copy(locked = null)) }
         }
+        return true
     }
 
     /** Lock the cursor to [id] (it jumps there first if it's elsewhere), or unlock. */
-    fun setDisplayLock(id: String, lock: Boolean) {
-        if (!_uiState.value.displays.supported) return
+    fun setDisplayLock(id: String, lock: Boolean): Boolean {
+        if (!_uiState.value.displays.supported) return false
         val message = if (lock) {
             FocusDisplayMessage(id = id, lock = true, jump = false)
         } else {
             FocusDisplayMessage(id = null, lock = false, jump = false)
         }
-        transport.send(message)
+        if (!sendTransportMessage(message)) return false
         // Instant feedback; the PC's answer has the final word.
         _uiState.update { it.copy(displays = it.displays.copy(locked = if (lock) id else null)) }
+        return true
     }
 
     /** Update the nickname immediately, then replace it with the next list from the PC. */
@@ -589,7 +700,7 @@ class RemoteViewModel(
         val nickname = name?.trim()?.takeIf { it.isNotEmpty() }
         if (nickname != null && nickname.codePointCount(0, nickname.length) > ProtocolConstants.MAX_DISPLAY_NICKNAME_LENGTH) return
 
-        if (!transport.send(RenameDisplayMessage(id, nickname))) {
+        if (!sendTransportMessage(RenameDisplayMessage(id, nickname))) {
             _uiState.update { it.copy(displays = it.displays.copy(lastResult = "failed")) }
             return
         }
@@ -642,7 +753,7 @@ class RemoteViewModel(
         if (mediaPollJob?.isActive == true) return
         mediaPollJob = viewModelScope.launch {
             while (true) {
-                transport.send(
+                sendTransportMessage(
                     MediaSessionMessage(MediaSessionAction.QUERY, session = _uiState.value.media.pinnedSession),
                 )
                 delay(MEDIA_POLL_INTERVAL_MS)
@@ -657,7 +768,7 @@ class RemoteViewModel(
             settingsStore.saveSensitivity(clamped)
         }
         if (transport.connectionState.value is ConnectionState.Connected) {
-            transport.send(currentConfig())
+            sendTransportMessage(currentConfig())
         }
     }
 
@@ -673,7 +784,7 @@ class RemoteViewModel(
             settingsStore.saveKeyboardPopupMode(mode)
         }
         if (transport.connectionState.value is ConnectionState.Connected) {
-            transport.send(currentConfig())
+            sendTransportMessage(currentConfig())
         }
     }
 
@@ -706,7 +817,18 @@ class RemoteViewModel(
         }
     }
 
-    fun sendTransportMessage(message: ClientMessage): Boolean = transport.send(message)
+    fun sendTransportMessage(
+        message: ClientMessage,
+        session: String? = (_uiState.value.connectionState as? ConnectionState.Connected)?.sessionId,
+    ): Boolean {
+        if (session != (_uiState.value.connectionState as? ConnectionState.Connected)?.sessionId) return false
+        if (session == null || !transport.send(message, session)) {
+            _uiState.update { it.copy(errorMessage = "Disconnected · tap connection badge") }
+            return false
+        }
+        if (message is ClickMessage || message is KeyMessage) droppedAt = null
+        return true
+    }
 
     fun clearError() {
         _uiState.update { it.copy(errorMessage = null) }

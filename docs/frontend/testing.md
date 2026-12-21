@@ -18,10 +18,10 @@
 
 ## 2. Running Tests
 
-Once Phase 3 scaffolds `android/`:
+From `android/` run the unit tests and debug build.
 
 ```powershell
-./gradlew testDebugUnitTest
+./gradlew testDebugUnitTest assembleDebug
 ```
 
-After both backend (`pytest backend/tests`) and Android tests pass, execute the real-hardware couch/TV checklist in [IMPLEMENTATION_PLAN.md](../../IMPLEMENTATION_PLAN.md) (Phase 4).
+After both backend (`pytest backend/tests`) and Android tests pass, execute the real-hardware couch/TV checklist in section E of [IMPROVEMENT_PLAN.md](../../IMPROVEMENT_PLAN.md) after both isolated dry-run checks.

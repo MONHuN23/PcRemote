@@ -110,8 +110,8 @@ fun layoutRects(displays: List<DisplayInfo>, width: Float, height: Float, gap: F
 fun DisplaySheet(
     state: DisplayUiState,
     hapticsEnabled: Boolean,
-    onJump: (String) -> Unit,
-    onLock: (String, Boolean) -> Unit,
+    onJump: (String) -> Boolean,
+    onLock: (String, Boolean) -> Boolean,
     onRename: (String, String?) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
@@ -192,8 +192,7 @@ fun DisplaySheet(
                     displays = state.displays,
                     locked = state.locked,
                     onTap = { id ->
-                        tick()
-                        onJump(id)
+                        if (onJump(id)) tick()
                     },
                     onRename = { id ->
                         tick()
@@ -208,12 +207,10 @@ fun DisplaySheet(
                     display = display,
                     locked = state.locked == display.id,
                     onJump = {
-                        tick()
-                        onJump(display.id)
+                        if (onJump(display.id)) tick()
                     },
                     onLock = { lock ->
-                        tick()
-                        onLock(display.id, lock)
+                        if (onLock(display.id, lock)) tick()
                     },
                     onRename = {
                         tick()

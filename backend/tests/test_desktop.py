@@ -187,6 +187,10 @@ def test_regenerate_pin_is_live_and_saved_without_cli_overrides(tmp_path: Path) 
 
 def test_focus_and_pin_switches_save_and_restart(tmp_path: Path) -> None:
     cfg, path, fake, actions = make_actions(tmp_path)
+    actions.set_clipboard_enabled(True)
+    assert fake.restarted.wait(2)
+    assert cfg.clipboard_enabled and json.loads(path.read_text("utf-8"))["clipboard_enabled"]
+    fake.restarted.clear()
     actions.set_focus_detection(False)
     assert fake.restarted.wait(2)
     assert cfg.focus_detection_enabled is False

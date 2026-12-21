@@ -30,6 +30,7 @@ from .display_backend import (
 from .focus import DEFAULT_CHECK_DELAYS, FocusProbe, FocusWatcher
 from .focus_rules import effective_popup_mode, is_popup_shortcut
 from .input_backend import InputBackend
+from .clipboard import Clipboard, ClipboardWorker
 from .media import MediaController
 from .protocol import (
     PROTOCOL_VERSION,
@@ -37,6 +38,9 @@ from .protocol import (
     AuthOkMessage,
     ClickMessage,
     ClientMessage,
+    ClipboardGetMessage,
+    ClipboardResultMessage,
+    ClipboardSetMessage,
     ConfigMessage,
     DisplayInfo,
     DisplaysMessage,
@@ -104,6 +108,7 @@ class PcRemoteServer:
         max_auth_attempts: int = MAX_AUTH_ATTEMPTS,
         focus_probe_factory: Callable[[], FocusProbe] | None = None,
         focus_check_delays: tuple[float, ...] | None = None,
+        clipboard: Clipboard | None = None,
         media: MediaController | None = None,
         displays: DisplayProvider | None = None,
     ) -> None:
@@ -122,6 +127,8 @@ class PcRemoteServer:
         self._server: Server | None = None
         self._bg: set[asyncio.Task[None]] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
+        self.clipboard = ClipboardWorker(clipboard) if clipboard is not None else None
+        self._clipboard_owner: ServerConnection | None = None
         # No controller = media control not offered: requests answer "available": false.
         self.media = media or MediaController(None)
         # No provider = multi-monitor control not offered ("available": false).
@@ -167,6 +174,7 @@ class PcRemoteServer:
         self.media.warm_up()
 
     async def stop(self) -> None:
+        self._clipboard_owner = None
         if self.focus is not None:
             await asyncio.to_thread(self.focus.stop)
         if self._server is not None:
@@ -207,14 +215,15 @@ class PcRemoteServer:
         peer = conn.remote_address
         log.info("client connected: %s", peer)
         try:
-            await self._send(conn, HelloMessage(self.hostname, self.auth_required))
+            require_pin = self.auth_required
+            await self._send(conn, HelloMessage(self.hostname, require_pin))
             client_name = ""
-            if self.auth_required:
+            if require_pin:
                 name = await self._authenticate(conn)
                 if name is None:
                     return
                 client_name = name
-            await self._promote(conn, client_name)
+            await self._promote(conn, client_name, require_pin)
             await self._serve_session(conn)
         except ConnectionClosed:
             pass
@@ -256,7 +265,7 @@ class PcRemoteServer:
             await conn.close(CLOSE_AUTH_FAILED, "AUTH_TIMEOUT")
             return None
 
-    async def _promote(self, conn: ServerConnection, client_name: str) -> None:
+    async def _promote(self, conn: ServerConnection, client_name: str, verified: bool) -> None:
         """Make ``conn`` the active session, replacing (4002) any previous one."""
         old = self.active
         self.active = conn
@@ -269,18 +278,45 @@ class PcRemoteServer:
         self.client_popup_mode = None
         if self.focus is not None:
             self.focus.reset()
+        # A previous teardown may have encountered a partial SendInput batch.
+        self.input.release_all()
+        if verified and self.auth_required and self.config.clipboard_enabled and self.clipboard:
+            self._clipboard_owner = conn
         session_id = secrets.token_hex(4)
         log.info("authenticated %s (%s) session=%s", conn.remote_address,
                  client_name or "unnamed", session_id)
-        await self._send(conn, AuthOkMessage(session_id))
+        await self._send(conn, AuthOkMessage(session_id, self._clipboard_owner is conn))
+
+    async def _clipboard_request(
+        self, conn: ServerConnection, msg: ClipboardGetMessage | ClipboardSetMessage
+    ) -> None:
+        def allowed() -> bool:
+            return (self.active is conn and self._clipboard_owner is conn
+                    and self.config.clipboard_enabled and self.auth_required)
+
+        reply = ClipboardResultMessage(msg.request_id, "disabled")
+        if self.clipboard and allowed():
+            result = await self.clipboard.execute(msg, allowed)
+            if allowed():
+                reply = result
+        if self.active is conn:
+            await self._send_quietly(conn, reply)
 
     async def _serve_session(self, conn: ServerConnection) -> None:
+        requests: set[str] = set()
         while True:
             raw = await conn.recv()
             if self.active is not conn:
                 continue  # replaced: drop buffered frames until our 4002 close lands
             try:
                 msg = parse_client_message(raw)
+                if isinstance(msg, (ClipboardGetMessage, ClipboardSetMessage)):
+                    if msg.request_id in requests:
+                        raise ProtocolError("INVALID_PAYLOAD", "Duplicate request ID")
+                    if self._clipboard_owner is conn:
+                        requests.add(msg.request_id)
+                    self._spawn(self._clipboard_request(conn, msg))
+                    continue
                 if isinstance(msg, MediaSessionMessage):
                     # Cross-process calls (up to seconds for a hung app): never block input.
                     self._spawn(self._media_request(conn, msg))
@@ -346,6 +382,7 @@ class PcRemoteServer:
 
     def _end_session(self) -> None:
         """Release held input and clear pointer state. Never raises."""
+        self._clipboard_owner = None
         try:
             self.input.release_all()
         except Exception:

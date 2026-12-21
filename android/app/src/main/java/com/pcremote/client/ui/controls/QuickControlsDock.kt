@@ -11,14 +11,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -50,6 +48,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,11 +80,12 @@ fun QuickControlsDock(
     val currentHapticsEnabled by rememberUpdatedState(hapticsEnabled)
     val currentOnSendMessage by rememberUpdatedState(onSendMessage)
 
-    fun triggerMessage(message: ClientMessage) {
-        currentOnSendMessage(message)
+    fun triggerMessage(message: ClientMessage): Boolean {
+        if (!currentOnSendMessage(message)) return false
         if (currentHapticsEnabled) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
+        return true
     }
 
     Surface(
@@ -239,7 +239,7 @@ private fun RowScope.DockRepeatableButton(
     label: String,
     icon: ImageVector,
     testTag: String,
-    onTrigger: () -> Unit,
+    onTrigger: () -> Boolean,
 ) {
     val shape = RoundedCornerShape(14.dp)
     val currentOnTrigger by rememberUpdatedState(onTrigger)
@@ -268,6 +268,7 @@ private fun RowScope.DockRepeatableButton(
             .clip(shape)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
+                onClick { currentOnTrigger() }
             }
             .pointerInput(Unit) {
                 coroutineScope {
@@ -276,10 +277,9 @@ private fun RowScope.DockRepeatableButton(
                         down.consume()
                         isPressed = true
                         val repeatJob = launch {
-                            currentOnTrigger()
+                            if (!currentOnTrigger()) return@launch
                             delay(REPEAT_INITIAL_DELAY_MS)
-                            while (isActive) {
-                                currentOnTrigger()
+                            while (isActive && currentOnTrigger()) {
                                 delay(REPEAT_INTERVAL_MS)
                             }
                         }
@@ -312,20 +312,19 @@ private fun DockButtonContent(
     icon: ImageVector,
     contentColor: Color,
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .defaultMinSize(minWidth = 52.dp, minHeight = 48.dp)
-            .padding(horizontal = 6.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 2.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = label,
+            contentDescription = null,
             modifier = Modifier.size(18.dp),
             tint = contentColor,
         )
-        Spacer(modifier = Modifier.width(4.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,

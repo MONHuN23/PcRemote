@@ -215,7 +215,7 @@ class AdversarialRegressionTest {
         val store = object : SettingsStore {
             override val settings: Flow<AppSettings> = delayedSettings
             override suspend fun saveLastHost(host: String, port: Int, pin: String?) = Unit
-            override suspend fun savePin(pin: String?) = Unit
+            override suspend fun saveDragLock(enabled: Boolean) = Unit
             override suspend fun saveSensitivity(value: Float) = Unit
             override suspend fun saveScrollSpeed(value: Float) = Unit
             override suspend fun saveNaturalScroll(enabled: Boolean) = Unit

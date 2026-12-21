@@ -1,6 +1,7 @@
 package com.pcremote.client.data.transport
 
 import android.os.Build
+import com.pcremote.client.protocol.ClipboardResultMessage
 import com.pcremote.client.protocol.AuthMessage
 import com.pcremote.client.protocol.AuthOkMessage
 import com.pcremote.client.protocol.ClientMessage
@@ -22,7 +23,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -49,8 +50,10 @@ class OkHttpWebSocketTransport(
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     override val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
 
-    private val _incomingMessages = MutableSharedFlow<ServerMessage>(extraBufferCapacity = 64)
-    override val incomingMessages: Flow<ServerMessage> = _incomingMessages.asSharedFlow()
+    private val _incomingMessages = MutableSharedFlow<Pair<Long, ServerMessage>>(extraBufferCapacity = 64)
+    override val incomingMessages: Flow<ServerMessage> = _incomingMessages.mapNotNull { (generation, message) ->
+        synchronized(lock) { message.takeIf { generation == activeGen && generation != closedGen } }
+    }
 
     private var targetHost: String? = null
     private var targetPort: Int = ProtocolConstants.DEFAULT_WS_PORT
@@ -121,9 +124,12 @@ class OkHttpWebSocketTransport(
         }
     }
 
-    override fun disconnect() {
+    override fun disconnect(expectedSession: String?) {
         val socketToClose: WebSocket?
         synchronized(lock) {
+            if (expectedSession != null &&
+                (_connectionState.value as? ConnectionState.Connected)?.sessionId != expectedSession
+            ) return
             manualDisconnect = true
             reconnectHalted = true
             reconnectAttempt = 0
@@ -137,13 +143,13 @@ class OkHttpWebSocketTransport(
         socketToClose?.close(1000, "Client disconnect")
     }
 
-    override fun send(message: ClientMessage): Boolean {
-        val state = _connectionState.value
-        val allowed = state is ConnectionState.Connected ||
-            (message is AuthMessage && state is ConnectionState.Authenticating)
-        if (!allowed) return false
-
-        val socket = synchronized(lock) { activeSocket } ?: return false
+    override fun send(message: ClientMessage, expectedSession: String?): Boolean {
+        val socket = synchronized(lock) {
+            val state = _connectionState.value
+            if (expectedSession != null && (state as? ConnectionState.Connected)?.sessionId != expectedSession) return false
+            if (state !is ConnectionState.Connected) return false
+            activeSocket ?: return false
+        }
         val encoded = ProtocolJson.encodeToString(ClientMessage.serializer(), message)
         return socket.send(encoded)
     }
@@ -174,6 +180,7 @@ class OkHttpWebSocketTransport(
 
         reconnectAttempt += 1
         val attempt = reconnectAttempt
+        val scheduledGen = activeGen
         val delayMs = if (backoffDelaysMs.isEmpty()) {
             500L
         } else {
@@ -185,7 +192,7 @@ class OkHttpWebSocketTransport(
         reconnectJob = scope.launch(backoffDispatcher) {
             delay(delayMs)
             val nextGen: Long? = synchronized(lock) {
-                if (manualDisconnect || reconnectHalted) {
+                if (activeGen != scheduledGen || manualDisconnect || reconnectHalted) {
                     null
                 } else {
                     activeGen += 1L
@@ -202,6 +209,7 @@ class OkHttpWebSocketTransport(
     private inner class TransportListener(
         private val gen: Long,
     ) : WebSocketListener() {
+        private var requiresPin = false
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
             synchronized(lock) {
@@ -220,16 +228,16 @@ class OkHttpWebSocketTransport(
 
             var authPayloadToSend: String? = null
             var socketToCloseForPin: WebSocket? = null
-            var shouldEmit = false
 
             synchronized(lock) {
                 if (gen != activeGen || closedGen == gen) return
-                shouldEmit = true
                 if (activeSocket == null && !manualDisconnect && !reconnectHalted) {
                     activeSocket = webSocket
                 }
                 when (msg) {
                     is HelloMessage -> {
+                        requiresPin = msg.authRequired
+                        if (!requiresPin) targetPin = null
                         currentHostname = msg.hostname
                         if (!msg.authRequired) {
                             _connectionState.value = ConnectionState.Authenticating(msg.hostname)
@@ -266,21 +274,21 @@ class OkHttpWebSocketTransport(
                     }
 
                     is AuthOkMessage -> {
+                        if (_connectionState.value !is ConnectionState.Authenticating || msg.sessionId.isBlank()) return
                         reconnectAttempt = 0
                         lastAuthErrorMessage = null
                         reconnectHalted = false
                         _connectionState.value = ConnectionState.Connected(
                             hostname = currentHostname,
                             sessionId = msg.sessionId,
+                            pinAuthenticated = requiresPin,
+                            clipboardText = requiresPin && msg.clipboardText,
                         )
                     }
 
-                    is PongMessage, is FocusMessage, is MediaStateMessage, is DisplaysMessage -> Unit
+                    is ClipboardResultMessage, is PongMessage, is FocusMessage, is MediaStateMessage, is DisplaysMessage -> Unit
                 }
-            }
-
-            if (shouldEmit) {
-                _incomingMessages.tryEmit(msg)
+                _incomingMessages.tryEmit(gen to msg)
             }
             if (authPayloadToSend != null) {
                 webSocket.send(authPayloadToSend!!)

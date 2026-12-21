@@ -14,11 +14,15 @@ Pure Kotlin class (zero Compose imports) converting raw Android pointer events i
   * `dyMm = dyPx / ydpi * 25.4f`
 * Computes `dtMs` from hardware `uptimeMillis` (never wall-clock arrival time) so Wi-Fi jitter never distorts velocity.
 
-### Gesture Rules & Thresholds
+### Drag Lock
+
+**Double tap to lock drag** defaults on for a new setup. A saved PC keeps classic gestures until enabled. A single tap waits 250 ms. A second tap within 6 mm picks up without a preceding click. Lift and reposition as often as needed. Tap again to drop, or press Back. The pad shows **Dragging · tap to drop** through lifts. Use **Double click** to open an item. Opening a sheet, leaving the app or changing sessions cancels the gesture. A silent network loss can delay Windows cleanup until detection.
+
+### Classic and shared gestures
 * **1-finger move:** Emits at most **1 coalesced `move(dx, dy, dt)` per display frame** (60–120 Hz) after iterating `change.historical` samples chronologically before `change.position`.
-* **1-finger tap** (`< 180 ms`, travel `< 3.5 mm`): emits `click(left)` + light haptic tick.
+* **Classic 1-finger tap** (`< 180 ms`, travel `< 3.5 mm`): emits `click(left)` + light haptic tick.
 * **2-finger tap** (`< 220 ms`, travel `< 4.5 mm`): emits `click(right)` + medium haptic tick.
-* **Long-press & drag** (`> 320 ms` stationary hold → haptic confirm → move) **and** **double-tap & drag**: emits `mouse_button(left, down)`, streams `move`, and guarantees `mouse_button(left, up)` on finger lift **or** gesture cancel (`try/finally`).
+* **Long-press & drag** (`> 320 ms` stationary hold → haptic confirm → move) **and** **classic double-tap & drag**: emits `mouse_button(left, down)`, streams `move`, and requests `mouse_button(left, up)` on finger lift **or** gesture cancel (`try/finally`).
 * **2-finger drag:** Streams smooth fractional `scroll(dx, dy)` scaled by `scrollSpeed`, inverting sign according to `naturalScroll` (wire rule: `dy > 0` = UP, `dy < 0` = DOWN).
 
 ---

@@ -261,4 +261,95 @@ class GestureProcessorTest {
         )
         assertFalse(processor.isDraggingActive)
     }
+
+    private val down = MouseButtonMessage(MouseButton.LEFT, MouseAction.DOWN)
+    private val up = MouseButtonMessage(MouseButton.LEFT, MouseAction.UP)
+    private val click = ClickMessage(MouseButton.LEFT, 1)
+
+    private fun tap(time: Long, x: Float = 0f, duration: Long = 30) = listOf(
+        sample(time, ptr(1, x, 0f)), sample(time + duration, ptr(1, x, 0f, false)),
+    )
+
+    @Test
+    fun lockSurvivesThreeStrokesAndLongPauseThenDropsWithoutClicking() {
+        val pad = GestureProcessor(254f, 254f, true)
+        val trace = tap(0) + tap(100) + (1..3).flatMap {
+            val t = it * 6100L
+            val x = it * 100f
+            listOf(
+                sample(t, ptr(2, x, 0f)),
+                sample(t, ptr(2, x + 5, 0f)),
+                sample(t + 20, ptr(2, x + 20, 0f, false)),
+            )
+        } + tap(19000)
+        val sent = messages(pad.processFrame(trace))
+        assertEquals(5, sent.size)
+        assertEquals(down, sent.first())
+        sent.subList(1, 4).forEach {
+            assertEquals(2f, (it as MoveMessage).dx, 0.001f)
+            assertEquals(20, it.dt)
+        }
+        assertEquals(up, sent.last())
+        assertFalse(pad.isDraggingActive)
+        assertTrue(pad.onCancel().isEmpty())
+    }
+
+    @Test
+    fun lockTimeRadiusAndPendingCancellation() {
+        val pad = GestureProcessor(254f, 254f, true)
+        assertTrue(pad.processFrame(tap(0)).isEmpty())
+        assertTrue(pad.onLongPressTick(279).isEmpty())
+        assertEquals(listOf(click), messages(pad.onLongPressTick(280)))
+        assertTrue(pad.onLongPressTick(300).isEmpty())
+        assertEquals(listOf(click), messages(pad.processFrame(tap(400) + tap(680))))
+        assertTrue(pad.onCancel().isEmpty())
+        assertEquals(listOf(click), messages(pad.processFrame(tap(800) + tap(900, 61f))))
+        assertEquals(listOf(click), messages(pad.onCancel(true)))
+        assertEquals(listOf(click), messages(pad.processFrame(tap(1000) + tap(1100, duration = 180))))
+        assertEquals(listOf(down), messages(pad.processFrame(tap(1500) + tap(1779, 60f))))
+        assertTrue(pad.isLocked)
+        assertEquals(listOf(up), messages(pad.onCancel()))
+        assertTrue(pad.onCancel().isEmpty())
+    }
+
+    @Test
+    fun secondHoldOrMotionLocksAndExtraPointersReleaseOnce() {
+        val pad = GestureProcessor(254f, 254f, true)
+        assertEquals(listOf(down), messages(pad.processFrame(tap(0) + tap(100, duration = 320))))
+        assertTrue(pad.processFrame(tap(500, duration = 500)).isEmpty())
+        val extra = listOf(
+            sample(1100, ptr(1, 0f, 0f), ptr(2, 0f, 0f)),
+            sample(1110, ptr(2, 0f, 0f)),
+            sample(1120, ptr(2, 0f, 0f, false)),
+        )
+        assertEquals(listOf(up), messages(pad.processFrame(extra)))
+        val moved = messages(pad.processFrame(tap(1200) + listOf(
+            sample(1300, ptr(1, 0f, 0f)),
+            sample(1300, ptr(1, 20f, 0f, false)),
+        )))
+        assertEquals(down, moved.first())
+        assertEquals(1, (moved.last() as MoveMessage).dt)
+        assertTrue(pad.isLocked)
+        assertTrue(pad.processFrame(listOf(
+            sample(1400, ptr(1, 0f, 0f)),
+            sample(1410, ptr(1, 20f, 0f)),
+            sample(1420, ptr(1, 0f, 0f, false)),
+        )).isEmpty())
+        assertTrue(pad.isLocked)
+        assertEquals(listOf(up), messages(pad.processFrame(listOf(
+            sample(1500, ptr(1, 0f, 0f)), sample(1510, ptr(2, 0f, 0f)),
+        ))))
+    }
+
+    @Test
+    fun secondFingerCancelsReservationAndLongPressStillReleasesOnLift() {
+        val pad = GestureProcessor(254f, 254f, true)
+        assertEquals(listOf(ClickMessage(MouseButton.RIGHT, 1)), messages(pad.processFrame(tap(0) + listOf(
+            sample(100, ptr(1, 0f, 0f)),
+            sample(110, ptr(1, 0f, 0f), ptr(2, 50f, 0f)),
+            sample(120, ptr(2, 50f, 0f)),
+            sample(130, ptr(2, 50f, 0f, false)),
+        ))))
+        assertEquals(listOf(down, up), messages(pad.processFrame(tap(500, duration = 350))))
+    }
 }

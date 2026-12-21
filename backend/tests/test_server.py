@@ -314,6 +314,26 @@ async def test_pending_unauthenticated_client_does_not_end_active_session(
 
 # ---- dispatch ------------------------------------------------------------------
 
+async def test_locked_strokes_and_edit_commands(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        await send_json(ws, type="mouse_button", button="left", action="down")
+        for _ in range(3):
+            await send_json(ws, type="move", dx=10, dy=0, dt=10)
+        await send_json(ws, type="mouse_button", button="left", action="up")
+        for key in "cvxz":
+            await send_json(ws, type="key", key=key, modifiers=["ctrl"])
+        await sync(ws)
+        assert mock(srv).events == [
+            ("mouse_button", "left", "down"),
+            ("move", 140, 0), ("move", 140, 0), ("move", 140, 0),
+            ("mouse_button", "left", "up"),
+            *(("key", key, ("ctrl",)) for key in "cvxz"),
+        ]
+        assert not mock(srv).held_buttons
+
+
 async def test_full_dispatch(make_server: ServerFactory) -> None:
     srv = await make_server()
     inp = mock(srv)
@@ -421,14 +441,12 @@ async def test_run_serves_until_cancelled() -> None:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     inp = LoggingMockInputController()
-    cfg = ServerConfig(host="127.0.0.1", ws_port=port, auth_enabled=False)
-    task = asyncio.create_task(run(cfg, inp))
-    for _ in range(100):
-        try:
-            status, _, _ = await http_get(port, "/health")
-            break
-        except OSError:
-            await asyncio.sleep(0.02)
+    cfg = ServerConfig(host="127.0.0.1", ws_port=port, auth_enabled=False,
+                       discovery_port=0, dry_run=True)
+    ready = asyncio.Event()
+    task = asyncio.create_task(run(cfg, inp, on_ready=lambda _: ready.set()))
+    await asyncio.wait_for(ready.wait(), 5)
+    status, _, _ = await http_get(port, "/health")
     assert status.startswith("HTTP/1.1 200")
     async with connect(f"ws://127.0.0.1:{port}/ws", proxy=None) as ws:
         await login(ws)
@@ -642,3 +660,99 @@ async def test_focus_watcher_stopped_with_server(make_server: ServerFactory) -> 
     assert watcher is not None and watcher._thread is not None
     await srv.stop()
     assert watcher._thread is None
+
+
+@pytest.mark.parametrize("auth,enabled,provider", [
+    (True, False, True), (False, True, True), (True, True, False)
+])
+async def test_clipboard_denied(make_server: ServerFactory, auth: bool, enabled: bool,
+                                provider: bool) -> None:
+    from pcremote.clipboard import MemoryClipboard
+
+    fake = MemoryClipboard()
+    srv = await make_server(auth=auth, clipboard=fake if provider else None)
+    srv.config.clipboard_enabled = enabled
+    async with ws_connect(srv) as ws:
+        assert "clipboard_text" not in await login(ws)
+        srv.config.auth_enabled = srv.config.clipboard_enabled = True
+        await send_json(ws, type="clipboard_set", request_id="1", text="sample")
+        assert (await recv_json(ws))["result"] == "disabled"
+        assert not fake.text and not mock(srv).events
+
+
+async def test_clipboard_permission_and_roundtrip(make_server: ServerFactory) -> None:
+    from pcremote.clipboard import MemoryClipboard
+
+    fake = MemoryClipboard()
+    srv = await make_server(clipboard=fake)
+    srv.config.clipboard_enabled = True
+    async with ws_connect(srv) as ws:
+        await recv_json(ws)
+        await send_json(ws, type="clipboard_set", request_id="1", text="sample")
+        assert (await recv_json(ws))["code"] == "UNAUTHORIZED"
+        assert not fake.text
+    async with ws_connect(srv) as ws:
+        assert (await login(ws))["clipboard_text"] is True
+        await send_json(ws, type="clipboard_set", request_id="1", text=" a\r\n🎬\r ")
+        assert await recv_json(ws) == dict(type="clipboard_result", request_id="1", result="ok")
+        await send_json(ws, type="clipboard_set", request_id="1", text="duplicate")
+        assert (await recv_json(ws))["code"] == "INVALID_PAYLOAD"
+        await send_json(ws, type="clipboard_get", request_id="2")
+        assert await recv_json(ws) == dict(type="clipboard_result", request_id="2",
+                                           result="ok", text=" a\n🎬\n ")
+        srv.config.clipboard_enabled = False
+        await send_json(ws, type="clipboard_get", request_id="3")
+        assert (await recv_json(ws))["result"] == "disabled"
+        assert not mock(srv).events
+        await send_json(ws, type="mouse_button", button="left", action="down")
+        for _ in range(3):
+            await send_json(ws, type="move", dx=10, dy=0, dt=10)
+        await send_json(ws, type="mouse_button", button="left", action="up")
+        for key in "cvxz":
+            await send_json(ws, type="key", key=key, modifiers=["ctrl"])
+        await sync(ws)
+        assert mock(srv).events == [
+            ("mouse_button", "left", "down"), *[("move", 140, 0)] * 3,
+            ("mouse_button", "left", "up"), *(("key", key, ("ctrl",)) for key in "cvxz")
+        ]
+
+
+@pytest.mark.parametrize("timeout", [True, False])
+async def test_clipboard_stalled_read(make_server: ServerFactory, timeout: bool) -> None:
+    from threading import Event
+    from pcremote.clipboard import MemoryClipboard, Allowed
+
+    started, release = Event(), Event()
+
+    class Slow(MemoryClipboard):
+        def read(self, allowed: Allowed) -> str:
+            started.set()
+            release.wait(5)
+            return "late"
+
+    fake = Slow()
+    srv = await make_server(clipboard=fake)
+    srv.config.clipboard_enabled = True
+    assert srv.clipboard
+    if timeout:
+        srv.clipboard.timeout = 0.1
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        await send_json(ws, type="clipboard_get", request_id="1")
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+            await send_json(ws, type="move", dx=10, dy=1, dt=10)
+            await sync(ws)
+            assert mock(srv).events[0][0] == "move"
+            if timeout:
+                assert (await recv_json(ws))["result"] == "failed"
+            async with ws_connect(srv) as other:
+                await login(other)
+                await send_json(other, type="clipboard_set", request_id="2", text="blocked")
+                assert (await recv_json(other))["result"] == "busy"
+                release.set()
+                await asyncio.sleep(0.05)
+                await sync(other)
+                assert not fake.text
+        finally:
+            release.set()

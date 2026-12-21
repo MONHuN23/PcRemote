@@ -79,14 +79,15 @@ class SingleInstance:
 
     def close(self) -> None:
         sock, self._sock = self._sock, None
+        # Let the bounded accept finish before closing its Windows socket handle.
+        if self._thread is not None:
+            self._thread.join(timeout=IO_TIMEOUT_S)
+            self._thread = None
         if sock is not None:
             try:
                 sock.close()
             except OSError:
                 pass
-        if self._thread is not None:
-            self._thread.join(timeout=IO_TIMEOUT_S)
-            self._thread = None
 
 
 def _read_line(conn: socket.socket, limit: int = 64) -> bytes:
