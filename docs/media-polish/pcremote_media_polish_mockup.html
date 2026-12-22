@@ -1,0 +1,2250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PcRemote — Media &amp; Interaction Polish Mockup</title>
+<style>
+  :root {
+    --oled-bg: #090B10;
+    --pad-bg: #0D111A;
+    --slate-surface: #11151E;
+    --panel-surface: #151A24;
+    --slate-variant: #1A202E;
+    --control-surface: #202735;
+    --button-surface: #273145;
+    --slate-border: #30394B;
+    --selected-bg: #1A3557;
+    --selected-border: #385B83;
+    --accent-blue: #5CA9FF;
+    --press-blue: #4898ED;
+    --on-accent: #06162A;
+    --on-selected-blue: #D6E8FF;
+    --text-primary: #E6EAF2;
+    --text-secondary: #98A4BC;
+    --disabled-ink: #8390A8;
+    --field-edge: #72839F;
+    --hint-dot: #64D2FF;
+    --status-connected: #4ADE80;
+    --status-note-blue: #8BC4FF;
+    --warning-color: #D8AD65;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    background: #05070B;
+    color: var(--text-primary);
+    font-family: Roboto, Inter, "Segoe UI", Arial, sans-serif;
+    font-variant-numeric: tabular-nums;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 20px 16px 40px;
+  }
+
+  /* External Review Toolbar */
+  .review-toolbar {
+    width: 100%;
+    max-width: 1280px;
+    background: var(--slate-surface);
+    border: 1px solid var(--slate-border);
+    border-radius: 14px;
+    padding: 12px 16px;
+    margin-bottom: 18px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .toolbar-brand {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .toolbar-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text-primary);
+    letter-spacing: -0.2px;
+  }
+
+  .toolbar-subtitle {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .toolbar-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+
+  .tab-btn {
+    background: var(--control-surface);
+    color: var(--text-secondary);
+    border: 1px solid var(--slate-border);
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 12.5px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+
+  .tab-btn:hover {
+    color: var(--text-primary);
+    border-color: var(--field-edge);
+  }
+
+  .tab-btn.active {
+    background: var(--selected-bg);
+    color: var(--on-selected-blue);
+    border-color: var(--selected-border);
+    font-weight: 600;
+  }
+
+  .view-toggle-btn {
+    background: var(--oled-bg);
+    color: var(--accent-blue);
+    border: 1px solid var(--selected-border);
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+  }
+
+  .view-toggle-btn.active {
+    background: var(--accent-blue);
+    color: var(--on-accent);
+    border-color: var(--accent-blue);
+  }
+
+  /* Stage Layout */
+  .stage-single {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: flex-start;
+    gap: 28px;
+    width: 100%;
+    max-width: 1120px;
+  }
+
+  .stage-grid {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 24px;
+    width: 100%;
+    max-width: 2100px;
+  }
+
+  .phone-column {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .phone-state-badge {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--on-selected-blue);
+    background: var(--selected-bg);
+    border: 1px solid var(--selected-border);
+    padding: 4px 12px;
+    border-radius: 999px;
+  }
+
+  /* Side Inspector Panel (outside phone frame) */
+  .inspector-card {
+    width: 340px;
+    background: var(--slate-surface);
+    border: 1px solid var(--slate-border);
+    border-radius: 14px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .inspector-heading {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .inspector-body {
+    font-size: 13px;
+    line-height: 19px;
+    color: var(--text-secondary);
+  }
+
+  .inspector-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 12.5px;
+    line-height: 18px;
+    color: var(--text-secondary);
+  }
+
+  .inspector-list li {
+    padding-left: 14px;
+    position: relative;
+  }
+
+  .inspector-list li::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 7px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent-blue);
+  }
+
+  .inspector-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 4px;
+    border-top: 1px solid var(--slate-border);
+  }
+
+  .inspector-action-btn {
+    background: var(--control-surface);
+    color: var(--text-primary);
+    border: 1px solid var(--slate-border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 13px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    text-align: left;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .inspector-action-btn:hover {
+    border-color: var(--accent-blue);
+    background: var(--selected-bg);
+  }
+
+  .inspector-action-btn .pill {
+    font-size: 11px;
+    color: var(--accent-blue);
+    font-weight: 600;
+  }
+
+  .companion-strip {
+    background: var(--panel-surface);
+    border: 1px solid var(--slate-border);
+    border-radius: 12px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .companion-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    color: var(--text-secondary);
+  }
+
+  /* 393 x 852 Phone Frame */
+  .phone-bezel {
+    padding: 10px;
+    background: #020305;
+    border-radius: 42px;
+    border: 1.5px solid #242B3A;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75);
+    flex-shrink: 0;
+  }
+
+  .phone-screen {
+    width: 393px;
+    height: 852px;
+    background: var(--oled-bg);
+    border-radius: 32px;
+    overflow: hidden;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    user-select: none;
+  }
+
+  /* System Status Bar */
+  .android-statusbar {
+    height: 28px;
+    padding: 0 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    background: var(--oled-bg);
+    flex-shrink: 0;
+  }
+
+  .android-status-icons {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  /* TopStatusBar (48px) */
+  .top-status-bar {
+    height: 48px;
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--oled-bg);
+    flex-shrink: 0;
+  }
+
+  .host-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-left: 8px;
+    min-width: 0;
+  }
+
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--status-connected);
+    flex-shrink: 0;
+  }
+
+  .host-meta {
+    display: flex;
+    flex-direction: column;
+    line-height: 16px;
+  }
+
+  .host-name {
+    font-size: 13px;
+    line-height: 17px;
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  .host-state {
+    font-size: 12.5px;
+    line-height: 16px;
+    font-weight: 400;
+    color: var(--status-connected);
+  }
+
+  .top-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .top-chip-btn {
+    min-width: 48px;
+    height: 48px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: none;
+    background: transparent;
+    color: var(--text-primary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .top-chip-btn.selected {
+    background: var(--selected-bg);
+    color: var(--on-selected-blue);
+  }
+
+  .top-icon-btn {
+    width: 48px;
+    height: 48px;
+    border-radius: 8px;
+    border: none;
+    background: transparent;
+    color: var(--text-primary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  /* Touchpad Surface */
+  .touchpad {
+    flex: 1;
+    margin: 4px 8px 0 8px;
+    background: var(--pad-bg);
+    border-radius: 12px;
+    border: 1px solid #161C28;
+    position: relative;
+    overflow: hidden;
+    cursor: crosshair;
+  }
+
+  .touchpad-hint {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    opacity: 0.35;
+    gap: 6px;
+  }
+
+  .touchpad-hint-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-secondary);
+  }
+
+  .touchpad-hint-text {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .touchpad-ripple {
+    position: absolute;
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(92, 169, 255, 0.72);
+    background: rgba(92, 169, 255, 0.14);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .touchpad-ripple::after {
+    content: "";
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--accent-blue);
+  }
+
+  .touchpad-ripple-label {
+    position: absolute;
+    transform: translate(-50%, 28px);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--status-note-blue);
+    background: rgba(13, 17, 26, 0.9);
+    border: 1px solid var(--selected-border);
+    padding: 2px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
+  /* QuickPlaybackControls + Double Click Row */
+  .pad-bottom-row {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    pointer-events: none;
+  }
+
+  .quick-playback-pill {
+    height: 48px;
+    background: var(--panel-surface);
+    border: 1px solid var(--slate-border);
+    border-radius: 12px;
+    display: inline-flex;
+    align-items: center;
+    pointer-events: auto;
+    overflow: hidden;
+  }
+
+  .qp-btn {
+    width: 48px;
+    height: 48px;
+    border: none;
+    background: transparent;
+    color: var(--text-primary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 400;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .qp-btn:hover {
+    background: rgba(255, 255, 255, 0.04);
+  }
+
+  .qp-btn.muted-txt {
+    color: var(--text-primary);
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+
+  .qp-play-wrap {
+    width: 48px;
+    height: 48px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .qp-play-circle {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: var(--accent-blue);
+    color: var(--on-accent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .split-divider {
+    width: 1px;
+    height: 26px;
+    background: var(--slate-border);
+    flex-shrink: 0;
+  }
+
+  .qp-chevron-btn {
+    width: 40px;
+    height: 48px;
+    border: none;
+    background: transparent;
+    color: var(--text-primary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .qp-chevron-btn.active {
+    background: var(--selected-bg);
+    color: var(--on-selected-blue);
+  }
+
+  .double-click-btn {
+    height: 48px;
+    min-width: 48px;
+    padding: 0 12px;
+    background: var(--control-surface);
+    border: 1px solid var(--slate-border);
+    border-radius: 12px;
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+    cursor: pointer;
+    pointer-events: auto;
+    flex-shrink: 0;
+  }
+
+  .double-click-btn.compact {
+    width: 48px;
+    padding: 0;
+    font-weight: 600;
+  }
+
+  /* QuickControlsDock (108px total) */
+  .quick-controls-dock {
+    height: 108px;
+    background: var(--oled-bg);
+    padding: 4px 8px;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    grid-template-rows: repeat(2, 48px);
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .dock-tile {
+    height: 48px;
+    background: var(--button-surface);
+    border: none;
+    border-radius: 8px;
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    cursor: pointer;
+    position: relative;
+  }
+
+  .dock-tile:active {
+    background: var(--selected-bg);
+  }
+
+  .keyboard-hint-dot {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--hint-dot);
+  }
+
+  /* ChoiceMenu (Jump Target Selector Popover) */
+  .choice-menu {
+    position: absolute;
+    left: 28px;
+    right: 28px;
+    bottom: 64px;
+    background: var(--slate-variant);
+    border: 1px solid var(--slate-border);
+    border-radius: 12px;
+    padding: 8px 0;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.7);
+    z-index: 30;
+  }
+
+  .choice-menu.from-header {
+    left: 36px;
+    right: 36px;
+    top: 134px;
+    bottom: auto;
+  }
+
+  .choice-menu-header {
+    padding: 8px 16px 10px;
+    border-bottom: 1px solid var(--slate-border);
+  }
+
+  .choice-menu-title {
+    font-size: 17px;
+    line-height: 24px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .choice-menu-sub {
+    font-size: 12.5px;
+    line-height: 17px;
+    color: var(--text-secondary);
+    margin-top: 2px;
+  }
+
+  .choice-row {
+    min-height: 64px;
+    padding: 10px 16px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    cursor: pointer;
+    border-bottom: 1px solid rgba(48, 57, 75, 0.45);
+  }
+
+  .choice-row:last-child {
+    border-bottom: none;
+  }
+
+  .choice-row:hover {
+    background: rgba(255, 255, 255, 0.04);
+  }
+
+  .choice-row.is-current {
+    background: rgba(26, 53, 87, 0.65);
+  }
+
+  .choice-line1 {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .choice-app {
+    font-size: 15px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  .choice-row.is-unlocatable .choice-app {
+    color: var(--disabled-ink);
+  }
+
+  .choice-badge {
+    font-size: 11px;
+    line-height: 14px;
+    font-weight: 600;
+    color: var(--status-note-blue);
+    background: var(--selected-bg);
+    border: 1px solid var(--selected-border);
+    padding: 2px 7px;
+    border-radius: 6px;
+    white-space: nowrap;
+  }
+
+  .choice-line2 {
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .choice-line3 {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12.5px;
+    line-height: 17px;
+    color: #A9B6CA;
+    margin-top: 1px;
+  }
+
+  .choice-row.is-unlocatable .choice-line3 {
+    color: var(--warning-color);
+  }
+
+  /* Notice Toast */
+  .notice-toast {
+    position: absolute;
+    left: 16px;
+    right: 16px;
+    top: 86px;
+    background: var(--slate-variant);
+    border: 1px solid var(--selected-border);
+    border-radius: 10px;
+    padding: 10px 14px;
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--text-primary);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .notice-toast.hidden {
+    display: none;
+  }
+
+  /* WorkPanel: MediaSheet */
+  .work-panel {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: var(--slate-surface);
+    border-top: 1px solid var(--slate-border);
+    border-radius: 16px 16px 0 0;
+    padding: 0 16px 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    z-index: 20;
+    max-height: 596px;
+  }
+
+  .sheet-header {
+    min-height: 56px;
+    padding-top: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .sheet-title {
+    font-size: 24px;
+    line-height: 32px;
+    font-weight: 700;
+    letter-spacing: -0.3px;
+    color: var(--text-primary);
+  }
+
+  .sheet-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .header-jump-split {
+    height: 48px;
+    display: inline-flex;
+    align-items: center;
+    border-radius: 10px;
+    color: var(--accent-blue);
+  }
+
+  .header-jump-btn {
+    width: 48px;
+    height: 48px;
+    border: none;
+    background: transparent;
+    color: var(--accent-blue);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    border-radius: 8px;
+  }
+
+  .header-jump-chevron {
+    width: 38px;
+    height: 48px;
+    border: none;
+    background: transparent;
+    color: var(--accent-blue);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    border-radius: 8px;
+  }
+
+  .header-video-btn {
+    height: 48px;
+    padding: 0 10px;
+    border: none;
+    background: transparent;
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+
+  .header-close-btn {
+    width: 48px;
+    height: 48px;
+    border: none;
+    background: transparent;
+    color: var(--text-primary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+
+  /* Now Playing */
+  .now-playing {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .np-status {
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--text-secondary);
+  }
+
+  .np-title {
+    font-size: 17px;
+    line-height: 23px;
+    font-weight: 600;
+    color: var(--text-primary);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .np-artist {
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--text-secondary);
+  }
+
+  .np-progress-wrap {
+    margin-top: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .progress-track {
+    height: 4px;
+    border-radius: 999px;
+    background: var(--slate-border);
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent-blue);
+  }
+
+  .np-times {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12.5px;
+    line-height: 17px;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+
+  /* Transport Row */
+  .transport-row {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 6px;
+  }
+
+  .transport-btn {
+    height: 48px;
+    border: none;
+    border-radius: 12px;
+    background: var(--control-surface);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  .transport-btn.flat {
+    background: transparent;
+    color: var(--text-secondary);
+  }
+
+  .transport-btn.primary {
+    background: var(--accent-blue);
+    color: var(--on-accent);
+    border-radius: 14px;
+  }
+
+  .sheet-divider {
+    height: 1px;
+    background: var(--slate-border);
+    margin: 0;
+  }
+
+  /* Category Sections */
+  .cat-block {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .cat-label {
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    color: var(--text-secondary);
+  }
+
+  .chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .player-chip {
+    height: 48px;
+    padding: 0 16px;
+    border-radius: 8px;
+    border: 1px solid var(--slate-border);
+    background: var(--control-surface);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .player-chip.selected {
+    background: var(--selected-bg);
+    border-color: var(--selected-border);
+    color: var(--on-selected-blue);
+    font-weight: 600;
+  }
+
+  .helper-text {
+    font-size: 12.5px;
+    line-height: 17px;
+    color: var(--text-secondary);
+  }
+
+  /* Volume Header & Segmented Control */
+  .volume-header-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 48px;
+  }
+
+  .segmented-pill {
+    background: var(--oled-bg);
+    border-radius: 10px;
+    padding: 3px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    border: 1px solid #1C2331;
+  }
+
+  .seg-btn {
+    height: 40px;
+    padding: 0 12px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .seg-btn.active {
+    background: var(--selected-bg);
+    color: var(--on-selected-blue);
+    font-weight: 600;
+  }
+
+  .sys-vol-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+  }
+
+  .sys-vol-btn {
+    height: 48px;
+    border: none;
+    border-radius: 12px;
+    background: var(--control-surface);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    cursor: pointer;
+  }
+
+  /* Active Media Slider */
+  .slider-block {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .slider-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 16px;
+    line-height: 22px;
+  }
+
+  .slider-name {
+    color: var(--text-primary);
+  }
+
+  .slider-pct {
+    color: var(--accent-blue);
+    font-weight: 500;
+  }
+
+  .slider-block.disabled .slider-name,
+  .slider-block.disabled .slider-pct {
+    color: var(--disabled-ink);
+  }
+
+  .custom-slider-wrap {
+    height: 48px;
+    display: flex;
+    align-items: center;
+    position: relative;
+  }
+
+  .custom-range {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--slate-border);
+    outline: none;
+    cursor: pointer;
+  }
+
+  .custom-range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--accent-blue);
+    border: none;
+    cursor: pointer;
+  }
+
+  .custom-range::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--accent-blue);
+    border: none;
+    cursor: pointer;
+  }
+
+  .slider-block.disabled .custom-range {
+    pointer-events: none;
+    background: var(--slate-border) !important;
+  }
+
+  .slider-block.disabled .custom-range::-webkit-slider-thumb {
+    background: var(--disabled-ink);
+  }
+
+  .slider-block.disabled .custom-range::-moz-range-thumb {
+    background: var(--disabled-ink);
+  }
+
+  .fallback-btn {
+    margin-top: 6px;
+    height: 48px;
+    width: 100%;
+    border-radius: 12px;
+    background: var(--control-surface);
+    border: 1px solid var(--slate-border);
+    color: var(--accent-blue);
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .fallback-btn:hover {
+    border-color: var(--selected-border);
+    background: var(--selected-bg);
+    color: var(--on-selected-blue);
+  }
+
+  /* State 5: KeyboardSheet + Illustrative Native IME */
+  .keyboard-overlay-stack {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    flex-direction: column;
+    z-index: 20;
+  }
+
+  .keyboard-sheet {
+    background: var(--slate-surface);
+    border-top: 1px solid var(--slate-border);
+    border-radius: 16px 16px 0 0;
+    padding: 10px 12px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .kb-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .kb-checkbox-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-primary);
+    height: 48px;
+    padding: 0 4px;
+    cursor: pointer;
+  }
+
+  .kb-checkbox {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    background: var(--accent-blue);
+    color: var(--on-accent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .kb-shortcuts {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 4px;
+  }
+
+  .kb-shortcut-btn {
+    height: 48px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-primary);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    cursor: pointer;
+  }
+
+  .kb-shortcut-btn:hover {
+    background: var(--control-surface);
+  }
+
+  .kb-shortcut-lbl {
+    font-size: 10px;
+    line-height: 12px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .kb-input-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .kb-textfield {
+    flex: 1;
+    height: 48px;
+    background: var(--pad-bg);
+    border: 1.5px solid var(--accent-blue);
+    border-radius: 10px;
+    padding: 0 12px;
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 15px;
+    outline: none;
+  }
+
+  .kb-textfield::placeholder {
+    color: var(--text-secondary);
+  }
+
+  .kb-send-btn {
+    width: 48px;
+    height: 48px;
+    border-radius: 12px;
+    border: none;
+    background: var(--accent-blue);
+    color: var(--on-accent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .kb-hint-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    line-height: 14px;
+    color: var(--text-secondary);
+  }
+
+  /* Illustrative Native IME (Gboard placeholder) */
+  .ime-placeholder {
+    height: 248px;
+    background: #14171D;
+    border-top: 1px solid #242934;
+    padding: 8px 6px 12px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .ime-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 8px;
+    font-size: 11px;
+    color: #7D8799;
+    height: 24px;
+  }
+
+  .ime-row {
+    display: flex;
+    justify-content: center;
+    gap: 5px;
+    padding: 0 2px;
+  }
+
+  .ime-key {
+    flex: 1;
+    max-width: 34px;
+    height: 38px;
+    background: #282D38;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    color: #DCE2EE;
+  }
+
+  .ime-key.fn {
+    flex: 1.35;
+    max-width: 48px;
+    background: #1E222B;
+    font-size: 12px;
+    color: #98A4BC;
+  }
+
+  .ime-key.space {
+    flex: 4.5;
+    max-width: 175px;
+    font-size: 12px;
+    color: #98A4BC;
+  }
+
+  .ime-key.enter {
+    flex: 1.6;
+    max-width: 58px;
+    background: #2B4C7E;
+    color: #D6E8FF;
+    font-size: 12px;
+  }
+
+  .state-caption-below {
+    max-width: 393px;
+    font-size: 12.5px;
+    line-height: 18px;
+    color: var(--text-secondary);
+    background: var(--slate-surface);
+    border: 1px solid var(--slate-border);
+    border-radius: 10px;
+    padding: 10px 12px;
+  }
+
+  .hidden {
+    display: none !important;
+  }
+</style>
+</head>
+<body>
+
+  <header class="review-toolbar">
+    <div class="toolbar-brand">
+      <div class="toolbar-title">PcRemote — Phase 2 Media &amp; Interaction Polish Mockup</div>
+      <div class="toolbar-subtitle">393 × 852 OLED Design System · Interactive States 1–5 + Side-by-Side Comparison</div>
+    </div>
+    <div class="toolbar-tabs" role="tablist" aria-label="Mockup states">
+      <button class="tab-btn active" data-state="1">1 · Split Jump</button>
+      <button class="tab-btn" data-state="2">2 · Jump Selector</button>
+      <button class="tab-btn" data-state="3">3 · Active Media Vol</button>
+      <button class="tab-btn" data-state="4">4 · Vol Unavailable</button>
+      <button class="tab-btn" data-state="5">5 · Smart Keyboard</button>
+      <button class="view-toggle-btn" id="toggleAllBtn">All 5 Side-by-Side</button>
+    </div>
+  </header>
+
+  <main id="stageContainer" class="stage-single"></main>
+
+<script>
+(function () {
+  "use strict";
+
+  const ICONS = {
+    desktop: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>',
+    desktopSm: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>',
+    playCircle: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><polygon points="10,8.5 16,12 10,15.5" fill="currentColor" stroke="none"/></svg>',
+    settings: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+    pause: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4.2" height="14" rx="1"/><rect x="13.8" y="5" width="4.2" height="14" rx="1"/></svg>',
+    play: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="7,5 19,12 7,19"/></svg>',
+    prev: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="6" width="2.4" height="12" rx="1"/><polygon points="18,6 9,12 18,18"/></svg>',
+    next: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,6 15,12 6,18"/><rect x="16.6" y="6" width="2.4" height="12" rx="1"/></svg>',
+    fullscreen: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 9 4 4 9 4"/><polyline points="15 4 20 4 20 9"/><polyline points="20 15 20 20 15 20"/><polyline points="9 20 4 20 4 15"/></svg>',
+    jumpTarget: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>',
+    arrowUp: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg>',
+    arrowDown: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
+    chevLeft: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 6 9 12 15 18"/></svg>',
+    chevRight: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>',
+    volDown: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="none"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>',
+    volUp: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="none"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>',
+    volMute: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="none"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>',
+    keyboard: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="6" y1="9" x2="6.01" y2="9"/><line x1="10" y1="9" x2="10.01" y2="9"/><line x1="14" y1="9" x2="14.01" y2="9"/><line x1="18" y1="9" x2="18.01" y2="9"/><line x1="6" y1="13" x2="6.01" y2="13"/><line x1="18" y1="13" x2="18.01" y2="13"/><line x1="9" y1="13" x2="15" y2="13"/></svg>',
+    video: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><polygon points="10,8.5 15,11 10,13.5" fill="currentColor" stroke="none"/></svg>',
+    close: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>',
+    warning: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+    send: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M3 20v-6l11-2-11-2V4l19 8-19 8z"/></svg>',
+    check: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 12 10 17 19 7"/></svg>',
+    info: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="11" x2="12" y2="16"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
+    copy: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+    selectAll: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3 2"/><rect x="8" y="8" width="8" height="8" rx="1" fill="currentColor" stroke="none"/></svg>',
+    pcEdit: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+    esc: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>'
+  };
+
+  const SESSIONS = [
+    {
+      id: "brave.exe",
+      app: "Brave",
+      status: "Playing",
+      title: "Evening playlist – Lo-fi synthwave live mix",
+      displayName: "TCL TV",
+      underCursor: true,
+      canJump: true
+    },
+    {
+      id: "Spotify.exe",
+      app: "Spotify",
+      status: "Paused",
+      title: "Focus mix",
+      displayName: "TCL TV",
+      underCursor: false,
+      canJump: true
+    },
+    {
+      id: "chrome.exe",
+      app: "Chrome",
+      status: "Playing",
+      title: "Architecture walkthrough",
+      displayName: "Main",
+      underCursor: false,
+      canJump: true
+    },
+    {
+      id: "vlc.exe",
+      app: "VLC",
+      status: "Paused",
+      title: "Movie.mkv",
+      displayName: null,
+      underCursor: false,
+      canJump: false
+    }
+  ];
+
+  const state = {
+    activeTab: 1,
+    sideBySide: false,
+    // Per-interactive controls
+    s1TwoPlus: true,
+    s3VolMode: "ACTIVE_MEDIA", // "SYSTEM" | "ACTIVE_MEDIA"
+    s3BraveVol: 42,
+    s3PlayerChip: "Auto",
+    s3HeaderSelectorOpen: false,
+    s4VolMode: "ACTIVE_MEDIA", // "ACTIVE_MEDIA" | "SYSTEM"
+    s5KeyboardOpen: true
+  };
+
+  const STATE_META = {
+    1: {
+      badge: "State 1 · Touchpad & Split Jump",
+      title: "Touchpad + Jump Split Button (>= 2 Sessions)",
+      summary: "Primary Jump immediately routes to the automatic cursor-display target. The trailing upward chevron appears only when >= 2 eligible sessions exist, allowing Double click to compact cleanly to 2× at 393px.",
+      bullets: [
+        "5×48px + 1px divider + 40px chevron = 281px; + 8px gap + 48px (2×) = 337px <= 361px available.",
+        "When < 2 sessions exist, chevron hides completely (240px cluster) and full \"Double click\" label returns.",
+        "QuickControlsDock (Vol −, Vol +, Mute, Keyboard) stays completely untouched."
+      ]
+    },
+    2: {
+      badge: "State 2 · Expanded Jump Selector",
+      title: "Upward ChoiceMenu · Same-Display Disambiguation",
+      summary: "Tapping the ^ chevron opens an upward ChoiceMenu showing all eligible sessions, display names, current target badge, and same-display apps (Brave & Spotify both on TCL TV).",
+      bullets: [
+        "Selecting a row performs a one-shot jump (follow_cursor: false) without mutating pinnedSession.",
+        "Unlocatable windows stay listed with \"Window not located\" warning styling.",
+        "Click any session row inside the phone frame to preview the non-blocking Notice toast."
+      ]
+    },
+    3: {
+      badge: "State 3 · Media Panel (Active Media)",
+      title: "MediaSheet · System / Active Media Segmented Toggle",
+      summary: "Replaces stacked dual-volume controls with a single VOLUME section featuring a System | Active Media segmented pill. Exposed touchpad above MediaSheet stays >= 174px and fully live.",
+      bullets: [
+        "Header reserves Video and Close first; Jump uses icon-only split Jump | ^ when >= 2 sessions exist.",
+        "Active Media slider binds explicitly to \"Brave volume\" (42%) with follow_cursor = false.",
+        "Click System / Active Media, drag the slider, or tap ^ in the header to test interactively."
+      ]
+    },
+    4: {
+      badge: "State 4 · Active Media Unavailable",
+      title: "1 Session (Chevron Hidden) · Disabled Slider & Explicit Fallback",
+      summary: "When Active Media is saved but per-app volume is unavailable (VLC paused with no active stream), Active Media stays selected, the slider renders disabled with \"—\", and offers an explicit fallback button.",
+      bullets: [
+        "Only 1 eligible session (VLC · Paused) -> Jump chevron in header is completely hidden.",
+        "Reason text clearly explains why per-app audio is unavailable without silent mode switching.",
+        "Click \"Switch to System volume\" inside the phone frame to trigger the explicit fallback."
+      ]
+    },
+    5: {
+      badge: "State 5 · Smart Keyboard Coordination",
+      title: "Exposed Touchpad Tap -> Media Auto-Closes -> Keyboard Opens",
+      summary: "Tapping a PC text field on the exposed touchpad above MediaSheet atomically closes Media, opens Smart Keyboard + IME, and remembers restoreMediaSessionId (Brave).",
+      bullets: [
+        "Touchpad above MediaSheet remains live at all times (LocalBlocked is modal-only).",
+        "Closing or unfocusing the keyboard restores Brave's MediaSheet cleanly without reopen loops.",
+        "Click Close (×) inside KeyboardSheet or \"Simulate Dismiss / Unfocus\" to test Media restoration."
+      ]
+    }
+  };
+
+  function renderTopBar(mediaOpen) {
+    return `
+      <div class="android-statusbar">
+        <span>21:14</span>
+        <div class="android-status-icons">
+          <span>Wi-Fi</span>
+          <span>94%</span>
+        </div>
+      </div>
+      <div class="top-status-bar">
+        <div class="host-status">
+          <span class="status-dot"></span>
+          <div class="host-meta">
+            <div class="host-name">LIVINGROOM-PC</div>
+            <div class="host-state">Connected</div>
+          </div>
+        </div>
+        <div class="top-actions">
+          <button class="top-chip-btn" type="button" title="Displays">${ICONS.desktop}<span>3</span></button>
+          <button class="top-chip-btn ${mediaOpen ? "selected" : ""}" type="button" title="Media">${ICONS.playCircle}<span>Media</span></button>
+          <button class="top-icon-btn" type="button" title="Settings">${ICONS.settings}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderQuickDock() {
+    return `
+      <div class="quick-controls-dock">
+        <button class="dock-tile" type="button" title="Left">${ICONS.chevLeft}</button>
+        <button class="dock-tile" type="button" title="Right">${ICONS.chevRight}</button>
+        <button class="dock-tile" type="button" title="Up">${ICONS.arrowUp}</button>
+        <button class="dock-tile" type="button" title="Down">${ICONS.arrowDown}</button>
+        <button class="dock-tile" type="button">${ICONS.volDown}<span>Vol −</span></button>
+        <button class="dock-tile" type="button">${ICONS.volUp}<span>Vol +</span></button>
+        <button class="dock-tile" type="button">${ICONS.volMute}<span>Mute</span></button>
+        <button class="dock-tile" type="button" title="Keyboard">
+          ${ICONS.keyboard}
+          <span class="keyboard-hint-dot"></span>
+        </button>
+      </div>
+    `;
+  }
+
+  function renderQuickPlaybackRow(twoPlus, chevronActive, idPrefix) {
+    return `
+      <div class="pad-bottom-row">
+        <div class="quick-playback-pill">
+          <button class="qp-btn muted-txt" type="button">−15s</button>
+          <button class="qp-play-wrap" type="button" title="Pause">
+            <span class="qp-play-circle">${ICONS.pause}</span>
+          </button>
+          <button class="qp-btn muted-txt" type="button">+15s</button>
+          <button class="qp-btn" type="button" title="Fullscreen">${ICONS.fullscreen}</button>
+          <button class="qp-btn" type="button" data-action="auto-jump" data-prefix="${idPrefix}" title="Jump to automatic media target">${ICONS.jumpTarget}</button>
+          ${twoPlus ? `
+            <span class="split-divider"></span>
+            <button class="qp-chevron-btn ${chevronActive ? "active" : ""}" type="button" data-action="toggle-s2-hint" data-prefix="${idPrefix}" title="Choose media session to jump to">${ICONS.arrowUp}</button>
+          ` : ""}
+        </div>
+        <button class="double-click-btn ${twoPlus ? "compact" : ""}" type="button">
+          ${twoPlus ? "2×" : "Double click"}
+        </button>
+      </div>
+    `;
+  }
+
+  function renderChoiceMenu(fromHeader, idPrefix) {
+    return `
+      <div class="choice-menu ${fromHeader ? "from-header" : ""}" role="menu">
+        <div class="choice-menu-header">
+          <div class="choice-menu-title">Jump to media session</div>
+          <div class="choice-menu-sub">Moves cursor to its display and focuses the window.</div>
+        </div>
+        ${SESSIONS.map((s) => `
+          <div class="choice-row ${s.underCursor ? "is-current" : ""} ${!s.canJump ? "is-unlocatable" : ""}"
+               data-action="pick-session" data-id="${s.id}" data-prefix="${idPrefix}">
+            <div class="choice-line1">
+              <span class="choice-app">${s.app} · ${s.status}</span>
+              ${s.underCursor ? `<span class="choice-badge">Current target · Cursor</span>` : ""}
+            </div>
+            <div class="choice-line2">${s.title}</div>
+            <div class="choice-line3">
+              ${s.canJump ? ICONS.desktopSm : ICONS.warning}
+              <span>${s.canJump ? s.displayName : "Window not located"}</span>
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    `;
+  }
+
+  function renderMediaSheet(opts) {
+    const {
+      idPrefix,
+      twoPlus,
+      appName,
+      status,
+      title,
+      artist,
+      elapsed,
+      total,
+      progressPct,
+      isPlaying,
+      chips,
+      selectedChip,
+      volMode,
+      volAvailable,
+      sliderVal,
+      reasonText
+    } = opts;
+
+    const sliderGradient = volAvailable
+      ? `background: linear-gradient(to right, #5CA9FF 0%, #5CA9FF ${sliderVal}%, #30394B ${sliderVal}%, #30394B 100%);`
+      : "";
+
+    const volumeBody = volMode === "SYSTEM"
+      ? `
+        <div class="sys-vol-grid">
+          <button class="sys-vol-btn" type="button" data-action="sys-vol" data-prefix="${idPrefix}" data-cmd="Vol −">${ICONS.volDown}<span>Vol −</span></button>
+          <button class="sys-vol-btn" type="button" data-action="sys-vol" data-prefix="${idPrefix}" data-cmd="Mute">${ICONS.volMute}<span>Mute</span></button>
+          <button class="sys-vol-btn" type="button" data-action="sys-vol" data-prefix="${idPrefix}" data-cmd="Vol +">${ICONS.volUp}<span>Vol +</span></button>
+        </div>
+      `
+      : volAvailable
+        ? `
+          <div class="slider-block">
+            <div class="slider-label-row">
+              <span class="slider-name">${appName} volume</span>
+              <span class="slider-pct" id="${idPrefix}-pct">${sliderVal}%</span>
+            </div>
+            <div class="custom-slider-wrap">
+              <input type="range" min="0" max="100" value="${sliderVal}" class="custom-range"
+                     style="${sliderGradient}" data-action="app-slider" data-prefix="${idPrefix}">
+            </div>
+            <div class="helper-text">Changes all audio from ${appName} on the current output.</div>
+          </div>
+        `
+        : `
+          <div class="slider-block disabled">
+            <div class="slider-label-row">
+              <span class="slider-name">${appName} volume</span>
+              <span class="slider-pct">—</span>
+            </div>
+            <div class="custom-slider-wrap">
+              <input type="range" min="0" max="100" value="0" disabled class="custom-range">
+            </div>
+            <div class="helper-text">${reasonText}</div>
+            <button class="fallback-btn" type="button" data-action="fallback-sys" data-prefix="${idPrefix}">Switch to System volume</button>
+          </div>
+        `;
+
+    return `
+      <section class="work-panel" aria-label="Media panel">
+        <div class="sheet-header">
+          <div class="sheet-title">Media</div>
+          <div class="sheet-header-actions">
+            <div class="header-jump-split">
+              <button class="header-jump-btn" type="button" data-action="auto-jump" data-prefix="${idPrefix}" title="Jump to Media">${ICONS.jumpTarget}</button>
+              ${twoPlus ? `
+                <span class="split-divider"></span>
+                <button class="header-jump-chevron" type="button" data-action="toggle-header-menu" data-prefix="${idPrefix}" title="Choose media session to jump to">${ICONS.arrowUp}</button>
+              ` : ""}
+            </div>
+            <button class="header-video-btn" type="button">${ICONS.video}<span>Video</span></button>
+            <button class="header-close-btn" type="button" title="Close">${ICONS.close}</button>
+          </div>
+        </div>
+
+        <div class="now-playing">
+          <div class="np-status">${appName} · ${status}</div>
+          <div class="np-title">${title}</div>
+          <div class="np-artist">${artist}</div>
+          <div class="np-progress-wrap">
+            <div class="progress-track">
+              <div class="progress-fill" style="width: ${progressPct}%;"></div>
+            </div>
+            <div class="np-times">
+              <span>${elapsed}</span>
+              <span>${total}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="transport-row">
+          <button class="transport-btn flat" type="button" title="Previous">${ICONS.prev}</button>
+          <button class="transport-btn" type="button">−15s</button>
+          <button class="transport-btn primary" type="button" title="${isPlaying ? "Pause" : "Play"}">
+            ${isPlaying ? ICONS.pause : ICONS.play}
+          </button>
+          <button class="transport-btn" type="button">+15s</button>
+          <button class="transport-btn flat" type="button" title="Next">${ICONS.next}</button>
+        </div>
+
+        <div class="sheet-divider"></div>
+
+        <div class="cat-block">
+          <div class="cat-label">PLAYER</div>
+          <div class="chip-row">
+            ${chips.map((c) => `
+              <button class="player-chip ${c === selectedChip ? "selected" : ""}" type="button"
+                      data-action="pick-chip" data-chip="${c}" data-prefix="${idPrefix}">${c}</button>
+            `).join("")}
+          </div>
+          <div class="helper-text">Follows playback on the cursor’s display when available.</div>
+        </div>
+
+        <div class="sheet-divider"></div>
+
+        <div class="cat-block">
+          <div class="volume-header-row">
+            <div class="cat-label">VOLUME</div>
+            <div class="segmented-pill" role="tablist">
+              <button class="seg-btn ${volMode === "SYSTEM" ? "active" : ""}" type="button"
+                      data-action="set-vol-mode" data-mode="SYSTEM" data-prefix="${idPrefix}">System</button>
+              <button class="seg-btn ${volMode === "ACTIVE_MEDIA" ? "active" : ""}" type="button"
+                      data-action="set-vol-mode" data-mode="ACTIVE_MEDIA" data-prefix="${idPrefix}">Active Media</button>
+            </div>
+          </div>
+          ${volumeBody}
+        </div>
+      </section>
+    `;
+  }
+
+  function renderKeyboardOverlay(idPrefix) {
+    return `
+      <div class="keyboard-overlay-stack">
+        <section class="keyboard-sheet" aria-label="Smart Keyboard">
+          <div class="kb-header">
+            <div class="segmented-pill">
+              <button class="seg-btn active" type="button">Smart</button>
+              <button class="seg-btn" type="button">Live</button>
+            </div>
+            <div class="kb-checkbox-wrap">
+              <span class="kb-checkbox">${ICONS.check}</span>
+              <span>Auto Enter</span>
+            </div>
+            <button class="header-close-btn" type="button" data-action="dismiss-kb" data-prefix="${idPrefix}" title="Close keyboard">${ICONS.close}</button>
+          </div>
+          <div class="sheet-divider"></div>
+          <div class="kb-shortcuts">
+            <button class="kb-shortcut-btn" type="button">${ICONS.pcEdit}<span class="kb-shortcut-lbl">PC edit</span></button>
+            <button class="kb-shortcut-btn" type="button">${ICONS.chevLeft}<span class="kb-shortcut-lbl">Left</span></button>
+            <button class="kb-shortcut-btn" type="button">${ICONS.chevRight}<span class="kb-shortcut-lbl">Right</span></button>
+            <button class="kb-shortcut-btn" type="button">${ICONS.copy}<span class="kb-shortcut-lbl">Copy</span></button>
+            <button class="kb-shortcut-btn" type="button">${ICONS.selectAll}<span class="kb-shortcut-lbl">Select all</span></button>
+            <button class="kb-shortcut-btn" type="button">${ICONS.esc}<span class="kb-shortcut-lbl">Esc</span></button>
+          </div>
+          <div class="kb-input-row">
+            <input class="kb-textfield" type="text" placeholder="Type or dictate..." value="">
+            <button class="kb-send-btn" type="button" title="Send">${ICONS.send}</button>
+          </div>
+          <div class="kb-hint-row">
+            ${ICONS.info}
+            <span>Send text and press Enter on PC</span>
+          </div>
+        </section>
+
+        <div class="ime-placeholder" aria-label="Illustrative native IME">
+          <div class="ime-strip">
+            <span>Illustrative Native IME (Gboard)</span>
+            <span>EN</span>
+          </div>
+          <div class="ime-row">${["q","w","e","r","t","y","u","i","o","p"].map(k => `<div class="ime-key">${k}</div>`).join("")}</div>
+          <div class="ime-row">${["a","s","d","f","g","h","j","k","l"].map(k => `<div class="ime-key">${k}</div>`).join("")}</div>
+          <div class="ime-row">
+            <div class="ime-key fn">⇧</div>
+            ${["z","x","c","v","b","n","m"].map(k => `<div class="ime-key">${k}</div>`).join("")}
+            <div class="ime-key fn">⌫</div>
+          </div>
+          <div class="ime-row">
+            <div class="ime-key fn">?123</div>
+            <div class="ime-key">,</div>
+            <div class="ime-key space">English</div>
+            <div class="ime-key">.</div>
+            <div class="ime-key enter">Send</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function buildPhoneHtml(stateNum, idPrefix, interactiveOverrides) {
+    const ov = interactiveOverrides || {};
+    const mediaOpen = stateNum === 3 || stateNum === 4 || (stateNum === 5 && ov.kbOpen === false);
+    const showDock = stateNum === 1 || stateNum === 2;
+
+    let padInner = `<div class="touchpad-hint"><div class="touchpad-hint-dot"></div><div class="touchpad-hint-text">Touchpad · Drag to move · Tap to click</div></div>`;
+
+    if (stateNum === 1) {
+      const twoPlus = ov.s1TwoPlus !== undefined ? ov.s1TwoPlus : true;
+      padInner += renderQuickPlaybackRow(twoPlus, false, idPrefix);
+    } else if (stateNum === 2) {
+      padInner += renderQuickPlaybackRow(true, true, idPrefix);
+      padInner += renderChoiceMenu(false, idPrefix);
+    } else if (stateNum === 5 && ov.kbOpen !== false) {
+      padInner += `
+        <div class="touchpad-ripple" style="left: 56%; top: 94px;"></div>
+        <div class="touchpad-ripple-label" style="left: 56%; top: 94px;">Tap on PC search field</div>
+      `;
+    }
+
+    let overlayHtml = "";
+    if (stateNum === 3 || (stateNum === 5 && ov.kbOpen === false)) {
+      const volMode = stateNum === 3 ? (ov.s3VolMode || "ACTIVE_MEDIA") : state.s3VolMode;
+      const chip = stateNum === 3 ? (ov.s3Chip || "Auto") : state.s3PlayerChip;
+      const sliderVal = stateNum === 3 ? (ov.s3Slider !== undefined ? ov.s3Slider : 42) : state.s3BraveVol;
+      overlayHtml += renderMediaSheet({
+        idPrefix,
+        twoPlus: true,
+        appName: "Brave",
+        status: "Playing",
+        title: "Evening playlist – Lo-fi synthwave live mix",
+        artist: "Living room",
+        elapsed: "1:42",
+        total: "8:56",
+        progressPct: 19,
+        isPlaying: true,
+        chips: ["Auto", "Brave", "Spotify"],
+        selectedChip: chip,
+        volMode,
+        volAvailable: true,
+        sliderVal,
+        reasonText: ""
+      });
+      if (stateNum === 3 && ov.s3HeaderMenu) {
+        overlayHtml += renderChoiceMenu(true, idPrefix);
+      }
+    } else if (stateNum === 4) {
+      const volMode = ov.s4VolMode || "ACTIVE_MEDIA";
+      overlayHtml += renderMediaSheet({
+        idPrefix,
+        twoPlus: false,
+        appName: "VLC",
+        status: "Paused",
+        title: "Architecture_walkthrough_4k.mkv",
+        artist: "Local media",
+        elapsed: "14:20",
+        total: "42:10",
+        progressPct: 34,
+        isPlaying: false,
+        chips: ["Auto", "VLC"],
+        selectedChip: "Auto",
+        volMode,
+        volAvailable: false,
+        sliderVal: 0,
+        reasonText: "Per-app volume unavailable for VLC (no active audio stream on default output)."
+      });
+    } else if (stateNum === 5) {
+      overlayHtml += renderKeyboardOverlay(idPrefix);
+    }
+
+    return `
+      <div class="phone-bezel">
+        <div class="phone-screen" id="${idPrefix}-screen">
+          ${renderTopBar(mediaOpen)}
+          <div class="touchpad" data-action="pad-tap" data-prefix="${idPrefix}">
+            ${padInner}
+          </div>
+          ${showDock ? renderQuickDock() : ""}
+          ${overlayHtml}
+          <div class="notice-toast hidden" id="${idPrefix}-notice">
+            <span id="${idPrefix}-notice-text"></span>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function showNotice(prefix, text) {
+    const el = document.getElementById(`${prefix}-notice`);
+    const txt = document.getElementById(`${prefix}-notice-text`);
+    if (!el || !txt) return;
+    txt.textContent = text;
+    el.classList.remove("hidden");
+    clearTimeout(el._timer);
+    el._timer = setTimeout(() => {
+      el.classList.add("hidden");
+    }, 2600);
+  }
+
+  function renderSingleView() {
+    const n = state.activeTab;
+    const meta = STATE_META[n];
+    const prefix = `single-s${n}`;
+
+    const phoneHtml = buildPhoneHtml(n, prefix, {
+      s1TwoPlus: state.s1TwoPlus,
+      s3VolMode: state.s3VolMode,
+      s3Slider: state.s3BraveVol,
+      s3Chip: state.s3PlayerChip,
+      s3HeaderMenu: state.s3HeaderSelectorOpen,
+      s4VolMode: state.s4VolMode,
+      kbOpen: state.s5KeyboardOpen
+    });
+
+    let extraControls = "";
+    if (n === 1) {
+      extraControls = `
+        <div class="inspector-actions">
+          <button class="inspector-action-btn" type="button" id="btnToggleS1Mode">
+            <span>Session Count Mode</span>
+            <span class="pill">${state.s1TwoPlus ? ">= 2 sessions (Split + 2×)" : "< 2 sessions (No chevron + Double click)"}</span>
+          </button>
+        </div>
+        <div class="companion-strip">
+          <div class="companion-label">Companion Comparison · &lt; 2 Sessions (Chevron Hidden)</div>
+          <div style="position:relative; height:56px; background:var(--pad-bg); border-radius:10px; border:1px solid #161C28; overflow:hidden;">
+            ${renderQuickPlaybackRow(false, false, "companion")}
+          </div>
+        </div>
+      `;
+    } else if (n === 3) {
+      extraControls = `
+        <div class="inspector-actions">
+          <button class="inspector-action-btn" type="button" id="btnToggleS3Vol">
+            <span>Toggle Volume Mode</span>
+            <span class="pill">${state.s3VolMode === "ACTIVE_MEDIA" ? "Active Media" : "System"}</span>
+          </button>
+          <button class="inspector-action-btn" type="button" id="btnToggleS3Header">
+            <span>Toggle Header Jump Selector</span>
+            <span class="pill">${state.s3HeaderSelectorOpen ? "Open" : "Closed"}</span>
+          </button>
+        </div>
+      `;
+    } else if (n === 4) {
+      extraControls = `
+        <div class="inspector-actions">
+          <button class="inspector-action-btn" type="button" id="btnResetS4">
+            <span>Volume Mode</span>
+            <span class="pill">${state.s4VolMode === "ACTIVE_MEDIA" ? "Active Media (Unavailable)" : "System (Fallback Active)"}</span>
+          </button>
+        </div>
+      `;
+    } else if (n === 5) {
+      extraControls = `
+        <div class="inspector-actions">
+          <button class="inspector-action-btn" type="button" id="btnSimDismiss">
+            <span>${state.s5KeyboardOpen ? "Simulate Dismiss / Unfocus" : "Re-tap PC Text Field"}</span>
+            <span class="pill">${state.s5KeyboardOpen ? "Restore Media" : "Auto-Open Keyboard"}</span>
+          </button>
+        </div>
+      `;
+    }
+
+    const captionNote = n === 5
+      ? `<div class="state-caption-below">Closing or unfocusing the keyboard restores Brave's Media panel automatically while the session remains available.</div>`
+      : "";
+
+    const stage = document.getElementById("stageContainer");
+    stage.className = "stage-single";
+    stage.innerHTML = `
+      <div class="phone-column">
+        <span class="phone-state-badge">${meta.badge}</span>
+        ${phoneHtml}
+        ${captionNote}
+      </div>
+      <aside class="inspector-card">
+        <div class="inspector-heading">${meta.title}</div>
+        <p class="inspector-body">${meta.summary}</p>
+        <ul class="inspector-list">
+          ${meta.bullets.map(b => `<li>${b}</li>`).join("")}
+        </ul>
+        ${extraControls}
+      </aside>
+    `;
+
+    wireSingleControls();
+    wirePhoneInteractions(prefix, n);
+  }
+
+  function renderAllGrid() {
+    const stage = document.getElementById("stageContainer");
+    stage.className = "stage-grid";
+
+    const cards = [1, 2, 3, 4, 5].map((n) => {
+      const prefix = `grid-s${n}`;
+      const meta = STATE_META[n];
+      const phoneHtml = buildPhoneHtml(n, prefix, {
+        s1TwoPlus: true,
+        s3VolMode: "ACTIVE_MEDIA",
+        s3Slider: 42,
+        s3Chip: "Auto",
+        s3HeaderMenu: false,
+        s4VolMode: "ACTIVE_MEDIA",
+        kbOpen: true
+      });
+      const caption = n === 5
+        ? `<div class="state-caption-below">Closing or unfocusing the keyboard restores Brave's Media panel automatically while the session remains available.</div>`
+        : "";
+      return `
+        <div class="phone-column">
+          <span class="phone-state-badge">${meta.badge}</span>
+          ${phoneHtml}
+          ${caption}
+        </div>
+      `;
+    }).join("");
+
+    stage.innerHTML = cards;
+    [1, 2, 3, 4, 5].forEach((n) => wirePhoneInteractions(`grid-s${n}`, n));
+  }
+
+  function wireSingleControls() {
+    const b1 = document.getElementById("btnToggleS1Mode");
+    if (b1) {
+      b1.onclick = () => {
+        state.s1TwoPlus = !state.s1TwoPlus;
+        render();
+      };
+    }
+    const b3v = document.getElementById("btnToggleS3Vol");
+    if (b3v) {
+      b3v.onclick = () => {
+        state.s3VolMode = state.s3VolMode === "ACTIVE_MEDIA" ? "SYSTEM" : "ACTIVE_MEDIA";
+        render();
+      };
+    }
+    const b3h = document.getElementById("btnToggleS3Header");
+    if (b3h) {
+      b3h.onclick = () => {
+        state.s3HeaderSelectorOpen = !state.s3HeaderSelectorOpen;
+        render();
+      };
+    }
+    const b4 = document.getElementById("btnResetS4");
+    if (b4) {
+      b4.onclick = () => {
+        state.s4VolMode = state.s4VolMode === "ACTIVE_MEDIA" ? "SYSTEM" : "ACTIVE_MEDIA";
+        render();
+      };
+    }
+    const b5 = document.getElementById("btnSimDismiss");
+    if (b5) {
+      b5.onclick = () => {
+        state.s5KeyboardOpen = !state.s5KeyboardOpen;
+        render();
+        if (!state.s5KeyboardOpen) {
+          showNotice("single-s5", "Media panel restored (Brave · Playing)");
+        }
+      };
+    }
+  }
+
+  function wirePhoneInteractions(prefix, stateNum) {
+    const screen = document.getElementById(`${prefix}-screen`);
+    if (!screen) return;
+
+    screen.querySelectorAll('[data-action="auto-jump"]').forEach((btn) => {
+      btn.onclick = () => {
+        showNotice(prefix, stateNum === 4
+          ? "Jumped to VLC (cursor warped to display)"
+          : "Jumped to Brave on TCL TV (follow_cursor: true)");
+      };
+    });
+
+    screen.querySelectorAll('[data-action="toggle-header-menu"]').forEach((btn) => {
+      btn.onclick = () => {
+        if (!state.sideBySide && stateNum === 3) {
+          state.s3HeaderSelectorOpen = !state.s3HeaderSelectorOpen;
+          render();
+        } else {
+          showNotice(prefix, "Header chevron opens upward ChoiceMenu");
+        }
+      };
+    });
+
+    screen.querySelectorAll('[data-action="toggle-s2-hint"]').forEach((btn) => {
+      btn.onclick = () => {
+        if (!state.sideBySide && stateNum === 1) {
+          state.activeTab = 2;
+          render();
+        } else if (!state.sideBySide && stateNum === 2) {
+          state.activeTab = 1;
+          render();
+        }
+      };
+    });
+
+    screen.querySelectorAll('[data-action="pick-session"]').forEach((row) => {
+      row.onclick = () => {
+        const id = row.getAttribute("data-id");
+        const sess = SESSIONS.find((s) => s.id === id);
+        if (!sess) return;
+        if (!sess.canJump) {
+          showNotice(prefix, `Window not located for ${sess.app} (no substitute)`);
+        } else {
+          showNotice(prefix, `One-shot jump to ${sess.app} on ${sess.displayName} (pin unchanged)`);
+        }
+      };
+    });
+
+    screen.querySelectorAll('[data-action="set-vol-mode"]').forEach((btn) => {
+      btn.onclick = () => {
+        const mode = btn.getAttribute("data-mode");
+        if (!state.sideBySide && stateNum === 3) {
+          state.s3VolMode = mode;
+          render();
+        } else if (!state.sideBySide && stateNum === 4) {
+          state.s4VolMode = mode;
+          render();
+        }
+      };
+    });
+
+    screen.querySelectorAll('[data-action="fallback-sys"]').forEach((btn) => {
+      btn.onclick = () => {
+        if (!state.sideBySide && stateNum === 4) {
+          state.s4VolMode = "SYSTEM";
+          render();
+          showNotice(prefix, "Switched Media volume mode to System");
+        }
+      };
+    });
+
+    screen.querySelectorAll('[data-action="pick-chip"]').forEach((btn) => {
+      btn.onclick = () => {
+        if (!state.sideBySide && stateNum === 3) {
+          state.s3PlayerChip = btn.getAttribute("data-chip");
+          render();
+        }
+      };
+    });
+
+    screen.querySelectorAll('[data-action="app-slider"]').forEach((slider) => {
+      slider.oninput = (e) => {
+        const val = Number(e.target.value);
+        if (!state.sideBySide && stateNum === 3) {
+          state.s3BraveVol = val;
+        }
+        const pctEl = document.getElementById(`${prefix}-pct`);
+        if (pctEl) pctEl.textContent = `${val}%`;
+        e.target.style.background = `linear-gradient(to right, #5CA9FF 0%, #5CA9FF ${val}%, #30394B ${val}%, #30394B 100%)`;
+      };
+    });
+
+    screen.querySelectorAll('[data-action="sys-vol"]').forEach((btn) => {
+      btn.onclick = () => {
+        showNotice(prefix, `Sent System Media command: ${btn.getAttribute("data-cmd")}`);
+      };
+    });
+
+    screen.querySelectorAll('[data-action="dismiss-kb"]').forEach((btn) => {
+      btn.onclick = () => {
+        if (!state.sideBySide && stateNum === 5) {
+          state.s5KeyboardOpen = false;
+          render();
+          showNotice(prefix, "Media panel restored (Brave · Playing)");
+        }
+      };
+    });
+  }
+
+  function render() {
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      const s = Number(btn.getAttribute("data-state"));
+      btn.classList.toggle("active", !state.sideBySide && s === state.activeTab);
+    });
+    const toggleAllBtn = document.getElementById("toggleAllBtn");
+    toggleAllBtn.classList.toggle("active", state.sideBySide);
+
+    if (state.sideBySide) {
+      renderAllGrid();
+    } else {
+      renderSingleView();
+    }
+  }
+
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.sideBySide = false;
+      state.activeTab = Number(btn.getAttribute("data-state"));
+      render();
+    });
+  });
+
+  document.getElementById("toggleAllBtn").addEventListener("click", () => {
+    state.sideBySide = !state.sideBySide;
+    render();
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
