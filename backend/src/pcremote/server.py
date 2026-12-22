@@ -10,8 +10,9 @@ import json
 import logging
 import secrets
 import socket
+from collections.abc import Callable, Sequence
 from dataclasses import replace
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import urlsplit
 
 from websockets.asyncio.server import Server, ServerConnection, serve
@@ -139,6 +140,7 @@ class PcRemoteServer:
         self._levels: dict[type, dict[str, SetBrightnessMessage | SetAppVolumeMessage]] = {}
         self.locked_display: str | None = None  # id the cursor is locked to (this session)
         self._display_busy = asyncio.Lock()  # requests apply in arrival order (lock, unlock...)
+        self._display_label_cache: dict[tuple[int, int, int, int], tuple[str, str]] = {}
         self.focus: FocusWatcher | None = None
         if focus_probe_factory is not None and config.keyboard_popup_mode != "disabled":
             self.focus = FocusWatcher(focus_probe_factory, self._focus_changed,
@@ -491,16 +493,72 @@ class PcRemoteServer:
 
         state = await self.media.handle(msg, apply_fullscreen=fullscreen)
         if msg.action == "jump" and self.active is conn:
-            center = state.sessions[0].monitor_center if state and state.sessions else None
-            if center is not None:
+            match = state.sessions[0] if state and state.sessions else None
+            center = match.monitor_center if match is not None else None
+            if match is not None and center is not None:
                 async with self._display_busy:
                     reply = await self._display_reply(conn, center)
                 if reply and reply.result == "ok" and self.active is conn:
-                    await self._send_quietly(conn, reply)
+                    jump_detail = await self.media.activate_jump(match)
+                    if jump_detail is not None:
+                        reply = replace(reply, jump_detail=jump_detail)
+                    if self.active is conn:
+                        await self._send_quietly(conn, reply)
                     return
             state = MediaStateMessage(available=True, result="jump_failed")
         if state is not None and self.active is conn:
-            await self._send_quietly(conn, state)
+            if state.sessions:
+                state = await self._enrich_media_displays(state)
+            if self.active is conn:
+                await self._send_quietly(conn, state)
+
+    def _update_display_label_cache(self, displays: Sequence[DisplayInfo]) -> None:
+        cache: dict[tuple[int, int, int, int], tuple[str, str]] = {}
+        for d in displays:
+            label = (self.config.display_names.get(d.stable_key) if d.stable_key else None) or d.name
+            cache[display_rect(d)] = (d.id, label)
+        self._display_label_cache = cache
+
+    def _lookup_display_label(
+        self, rect: tuple[int, int, int, int] | None, center: tuple[int, int] | None,
+    ) -> tuple[str, str] | None:
+        if rect is not None and rect in self._display_label_cache:
+            return self._display_label_cache[rect]
+        if center is not None:
+            cx, cy = center
+            for (left, top, right, bottom), info in self._display_label_cache.items():
+                if left <= cx < right and top <= cy < bottom:
+                    return info
+        return None
+
+    async def _enrich_media_displays(self, state: MediaStateMessage) -> MediaStateMessage:
+        if self.displays is None:
+            return state
+        need_refresh = any(
+            (s.monitor_rect is not None or s.monitor_center is not None)
+            and self._lookup_display_label(s.monitor_rect, s.monitor_center) is None
+            for s in state.sessions
+        )
+        if need_refresh:
+            try:
+                async with asyncio.timeout(DISPLAY_QUERY_TIMEOUT_S):
+                    displays = await asyncio.to_thread(
+                        self.displays.list_displays, refresh_brightness=False,
+                    )
+                self._update_display_label_cache(displays)
+            except Exception:
+                log.debug("Could not refresh display label cache", exc_info=True)
+        updated = []
+        changed = False
+        for s in state.sessions:
+            info = self._lookup_display_label(s.monitor_rect, s.monitor_center)
+            if info is not None:
+                display_id, display_name = info
+                if s.display_id != display_id or s.display_name != display_name:
+                    s = replace(s, display_id=display_id, display_name=display_name)
+                    changed = True
+            updated.append(s)
+        return replace(state, sessions=tuple(updated)) if changed else state
 
     # -- displays: list, jump, lock, rename ----------------------------------------
 
@@ -557,6 +615,7 @@ class PcRemoteServer:
                 return None
         if self.locked_display is not None and find_display(displays, self.locked_display) is None:
             self._set_lock(None, None)  # the locked display went away: never trap the cursor
+        self._update_display_label_cache(displays)
         try:
             cursor = self.input.cursor_position()
         except Exception:
@@ -585,6 +644,7 @@ class PcRemoteServer:
             log.warning("Could not save display nickname: %s", exc)
             return "failed"
         self.config.display_names = names
+        self._display_label_cache.clear()
         return "ok"
 
     def _focus_display(self, msg: FocusDisplayMessage, displays: list[DisplayInfo]) -> str:

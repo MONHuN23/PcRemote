@@ -4,7 +4,9 @@ from __future__ import annotations
 import ctypes
 import ntpath
 import re
+import time
 import unicodedata
+from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass, replace
 from functools import cache
@@ -27,6 +29,7 @@ GWL_STYLE = -16
 WS_CAPTION = 0x00C00000
 WS_THICKFRAME = 0x00040000
 MONITOR_DEFAULTTONULL = 0
+SW_RESTORE = 9
 
 
 def _normalized(title: str) -> str:
@@ -107,6 +110,10 @@ class _WindowApi:
             (self.user32, "GetMonitorInfoW", [wintypes.HMONITOR, ctypes.POINTER(MONITORINFOEXW)], boolean),
             (self.user32, "SetForegroundWindow", [hwnd], boolean),
             (self.user32, "GetForegroundWindow", [], hwnd),
+            (self.user32, "ShowWindow", [hwnd, ctypes.c_int], boolean),
+            (self.user32, "BringWindowToTop", [hwnd], boolean),
+            (self.user32, "AttachThreadInput", [dword, dword, boolean], boolean),
+            (self.kernel32, "GetCurrentThreadId", [], dword),
             (self.kernel32, "OpenProcess", [dword, boolean, dword], wintypes.HANDLE),
             (self.kernel32, "QueryFullProcessImageNameW",
              [wintypes.HANDLE, dword, wintypes.LPWSTR, ctypes.POINTER(dword)], boolean),
@@ -193,22 +200,184 @@ def _find_window(session: MediaSession, executable: str | None, api: Any) -> Mat
     return matches[0] if completed and len(matches) == 1 else None
 
 
-def locate_media(session: MediaSession, *, api: Any = None) -> MediaSession:
-    """Resolve visible media on the worker, without expanding fullscreen key permissions."""
+@dataclass(frozen=True)
+class JumpCandidate:
+    hwnd: int
+    pid: int
+    title: str
+    is_browser: bool
+    is_minimized: bool
+    active_tab_matched: bool
+
+
+def _enum_app_windows(
+    session: MediaSession, executable: str | None, api: Any, *, include_minimized: bool = False,
+) -> tuple[bool, list[tuple[int, int, str, bool]]]:
+    package = session.id.split("#")[0].casefold() if "!" in session.id else None
+    if not executable and not package:
+        return True, []
+    user32 = api.user32
+    found: list[tuple[int, int, str, bool]] = []
+
+    @api.callback_type
+    def inspect(hwnd: int, _lparam: int) -> bool:
+        iconic = bool(user32.IsIconic(hwnd))
+        if (user32.IsWindowVisible(hwnd) and (include_minimized or not iconic)
+                and not user32.GetWindow(hwnd, GW_OWNER)):
+            pid = api.pid(hwnd)
+            if pid and ((executable and api.executable(pid) == executable)
+                        or (package and api.app_id(pid) == package)):
+                found.append((hwnd, pid, api.title(hwnd), iconic))
+        return True
+
+    completed = bool(user32.EnumWindows(inspect, 0))
+    return completed, found
+
+
+def find_jump_target(session: MediaSession, *, api: Any = None) -> JumpCandidate | None:
+    """Resolve a unique target window for explicit Jump (includes minimized windows)."""
     from .win32_audio import audio_executable
 
+    browser = session.app in BROWSER_EXES
+    executable = BROWSER_EXES.get(session.app) if browser else audio_executable(session)
     api = api if api is not None else _window_api()
-    window = _find_window(session, audio_executable(session), api)
-    if window is None:
+    completed, windows = _enum_app_windows(session, executable, api, include_minimized=True)
+    if not completed or not windows:
+        return None
+    if browser:
+        if not session.title.strip():
+            return None
+        matches = [w for w in windows if _title_matches(w[2], session.title)]
+        if len(matches) == 1:
+            hwnd, pid, title, iconic = matches[0]
+            return JumpCandidate(hwnd, pid, title, True, iconic, True)
+        return None
+    if len(windows) == 1:
+        hwnd, pid, title, iconic = windows[0]
+        return JumpCandidate(hwnd, pid, title, False, iconic, False)
+    # Multiple standalone windows (e.g. two VLC instances): tie-break by title substring.
+    norm_title = _normalized(session.title)
+    if not norm_title:
+        return None
+    narrowed = [w for w in windows if norm_title in _normalized(w[2])]
+    if len(narrowed) == 1:
+        hwnd, pid, title, iconic = narrowed[0]
+        return JumpCandidate(hwnd, pid, title, False, iconic, False)
+    return None
+
+
+def find_browser_windows(session: MediaSession, *, api: Any = None, limit: int = 4) -> list[int]:
+    """Return up to ``limit`` top-level visible/minimized windows for a browser session."""
+    executable = BROWSER_EXES.get(session.app)
+    if executable is None:
+        return []
+    api = api if api is not None else _window_api()
+    completed, windows = _enum_app_windows(session, executable, api, include_minimized=True)
+    if not completed:
+        return []
+    return [w[0] for w in windows[:limit]]
+
+
+def _wait_for_foreground(
+    user32: Any, hwnd: int, deadline: float, *, clock: Callable[[], float], sleep: Callable[[float], None],
+) -> bool:
+    while True:
+        if user32.GetForegroundWindow() == hwnd:
+            return True
+        if clock() >= deadline:
+            return False
+        sleep(0.015)
+
+
+def activate_window(
+    hwnd: int,
+    api: Any = None,
+    *,
+    alt_key_event: Callable[[bool], None] | None = None,
+    timeout_s: float = 0.35,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> bool:
+    """Restore (only if minimized) and foreground ``hwnd`` with escalating fallbacks.
+
+    1. ``SW_RESTORE`` only when ``IsIconic(hwnd)`` (never on maximized/fullscreen).
+    2. Direct ``SetForegroundWindow``.
+    3. ``AttachThreadInput`` bridge (always detached in ``finally``).
+    4. Guarded ``VK_MENU`` tap via ``alt_key_event(down)`` (always released in ``finally``).
+    """
+    api = api if api is not None else _window_api()
+    user32, kernel32 = api.user32, api.kernel32
+    end = clock() + timeout_s
+
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, SW_RESTORE)
+
+    # Step 1: Direct SetForegroundWindow.
+    try:
+        user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+    if _wait_for_foreground(user32, hwnd, min(end, clock() + 0.15), clock=clock, sleep=sleep):
+        return True
+
+    # Step 2: AttachThreadInput bridge.
+    fg_hwnd = user32.GetForegroundWindow()
+    if fg_hwnd:
+        fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None)
+        cur_tid = kernel32.GetCurrentThreadId()
+        if fg_tid and cur_tid and fg_tid != cur_tid:
+            attached = False
+            try:
+                attached = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+                user32.BringWindowToTop(hwnd)
+                user32.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+            finally:
+                if attached:
+                    user32.AttachThreadInput(cur_tid, fg_tid, False)
+            if _wait_for_foreground(user32, hwnd, min(end, clock() + 0.10), clock=clock, sleep=sleep):
+                return True
+
+    # Step 3: Guarded Alt (VK_MENU) tap fallback.
+    if alt_key_event is not None:
+        pressed = False
+        try:
+            alt_key_event(True)
+            pressed = True
+            user32.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+        finally:
+            if pressed:
+                alt_key_event(False)
+        if _wait_for_foreground(user32, hwnd, end, clock=clock, sleep=sleep):
+            return True
+
+    return _wait_for_foreground(user32, hwnd, end, clock=clock, sleep=sleep)
+
+
+def locate_media(session: MediaSession, *, api: Any = None) -> MediaSession:
+    """Resolve visible/minimized media on the worker without invoking UIA during polling."""
+    api = api if api is not None else _window_api()
+    candidate = find_jump_target(session, api=api)
+    hwnd: int | None = candidate.hwnd if candidate is not None else None
+    if hwnd is None and session.app in BROWSER_EXES:
+        # Single-browser-window fallback only: never guess when 2+ browser windows exist.
+        browser_hwnds = find_browser_windows(session, api=api, limit=2)
+        if len(browser_hwnds) == 1:
+            hwnd = browser_hwnds[0]
+    if hwnd is None:
         return session
     user32 = api.user32
-    monitor = user32.MonitorFromWindow(window.hwnd, MONITOR_DEFAULTTONULL)
+    monitor = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL)
     info = MONITORINFOEXW(cbSize=ctypes.sizeof(MONITORINFOEXW))
     if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
         return session
     rect = info.rcMonitor
+    rect_tuple = (rect.left, rect.top, rect.right, rect.bottom)
     cursor = wintypes.POINT()
     here = bool(user32.GetCursorPos(ctypes.byref(cursor))
                 and rect.left <= cursor.x < rect.right and rect.top <= cursor.y < rect.bottom)
     center = ((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
-    return replace(session, monitor_center=center, under_cursor=here)
+    return replace(session, monitor_center=center, monitor_rect=rect_tuple, under_cursor=here)

@@ -19,11 +19,29 @@ import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Any, Protocol
 
-from .protocol import FULLSCREEN_ACTIONS, MediaSession, MediaSessionMessage, MediaStateMessage
+from .protocol import (
+    FULLSCREEN_ACTIONS,
+    DisplaysMessage,
+    MediaSession,
+    MediaSessionMessage,
+    MediaStateMessage,
+)
+
+
+@dataclass(frozen=True)
+class JumpPlan:
+    """Resolved jump destination returned by the media worker before warping cursor."""
+
+    session: MediaSession
+    center: tuple[int, int]
+    hwnd: int | None = None
+    is_browser: bool = False
+    active_tab_matched: bool = False
+    browser_windows: tuple[int, ...] = ()
 
 log = logging.getLogger("pcremote.media")
 
@@ -234,6 +252,10 @@ class MediaController:
         clock: Callable[[], float] = time.monotonic,
         locate: Callable[[MediaSession], MediaSession] | None = None,
         find_video_window: Callable[[MediaSession], VideoWindow | None] | None = None,
+        find_jump_target: Callable[[MediaSession], Any | None] | None = None,
+        find_browser_windows: Callable[[MediaSession], list[int]] | None = None,
+        window_activator: Callable[[int], bool] | None = None,
+        tab_activator: Callable[[Sequence[int], str], int | None] | None = None,
     ) -> None:
         self._locate = locate
         self._factory = provider_factory
@@ -242,6 +264,10 @@ class MediaController:
         self._retry_after = retry_after
         self._clock = clock
         self._find_video_window = find_video_window
+        self._find_jump_target = find_jump_target
+        self._find_browser_windows = find_browser_windows
+        self._window_activator = window_activator
+        self._tab_activator = tab_activator
         self._provider: MediaProvider | None = None
         self._failed_at: float | None = None
         self._query_busy = False
@@ -376,6 +402,84 @@ class MediaController:
                                  can_target_fullscreen=self._find_video_window is not None,
                                  video_fullscreen=fullscreen)
 
+    async def activate_jump(self, session: MediaSession) -> str | None:
+        """Foreground the target window and activate a background tab on the media worker."""
+        if self._executor is None or (self._find_jump_target is None and self._window_activator is None):
+            return None
+
+        def run() -> str:
+            candidate = None
+            if self._find_jump_target is not None:
+                try:
+                    candidate = self._find_jump_target(session)
+                except Exception:
+                    log.debug("find_jump_target failed", exc_info=True)
+            if candidate is not None:
+                ok = True
+                if self._window_activator is not None:
+                    try:
+                        ok = bool(self._window_activator(candidate.hwnd))
+                    except Exception:
+                        log.debug("window_activator failed", exc_info=True)
+                        ok = False
+                if not ok:
+                    return "focus_denied"
+                if candidate.is_browser and not candidate.active_tab_matched and self._tab_activator is not None:
+                    try:
+                        activated = self._tab_activator((candidate.hwnd,), session.title)
+                        return "tab_activated" if activated is not None else "window_only"
+                    except Exception:
+                        log.debug("tab_activator failed", exc_info=True)
+                        return "window_only"
+                return "focused"
+
+            browser_windows: list[int] = []
+            if self._find_browser_windows is not None:
+                try:
+                    browser_windows = list(self._find_browser_windows(session))
+                except Exception:
+                    log.debug("find_browser_windows failed", exc_info=True)
+            if browser_windows:
+                if len(browser_windows) == 1:
+                    hwnd = browser_windows[0]
+                    if self._window_activator is not None:
+                        try:
+                            if not self._window_activator(hwnd):
+                                return "focus_denied"
+                        except Exception:
+                            log.debug("window_activator failed", exc_info=True)
+                            return "focus_denied"
+                    if self._tab_activator is not None:
+                        try:
+                            activated = self._tab_activator((hwnd,), session.title)
+                            return "tab_activated" if activated is not None else "window_only"
+                        except Exception:
+                            log.debug("tab_activator failed", exc_info=True)
+                    return "window_only"
+                if self._tab_activator is not None:
+                    try:
+                        activated = self._tab_activator(browser_windows, session.title)
+                    except Exception:
+                        log.debug("tab_activator failed", exc_info=True)
+                        activated = None
+                    if activated is not None:
+                        if self._window_activator is not None:
+                            try:
+                                if not self._window_activator(activated):
+                                    return "focus_denied"
+                            except Exception:
+                                log.debug("window_activator failed", exc_info=True)
+                                return "focus_denied"
+                        return "tab_activated"
+                return "window_only"
+            return "cursor_only"
+
+        try:
+            loop = asyncio.get_running_loop()
+            return await asyncio.wait_for(loop.run_in_executor(self._executor, run), self._timeout)
+        except (TimeoutError, RuntimeError):
+            return "cursor_only"
+
     def _work(self, msg: MediaSessionMessage) -> MediaStateMessage | VideoWindow:
         provider = self._ensure_provider()
         if msg.action in FULLSCREEN_ACTIONS:
@@ -396,10 +500,15 @@ class MediaController:
                                      result=None if msg.action == "query" else "unavailable")
         try:
             if msg.action == "jump":
-                # Never substitute another player if the chosen session vanished.
-                match = next((s for s in self._sessions(provider)
-                              if s.id == msg.session and s.status in ("playing", "paused")
-                              and s.monitor_center is not None), None)
+                eligible = [s for s in self._sessions(provider)
+                            if s.status in ("playing", "paused") and s.monitor_center is not None]
+                if msg.follow_cursor:
+                    under = [s for s in eligible if s.under_cursor]
+                    match = (pick_target(under, None) if under else
+                             next((s for s in eligible if s.id == msg.session), None))
+                else:
+                    # Never substitute another player if the chosen session vanished.
+                    match = next((s for s in eligible if s.id == msg.session), None)
                 if match is None:
                     return MediaStateMessage(available=True, result="jump_failed")
                 return MediaStateMessage(available=True, sessions=(match,), target=match.id)

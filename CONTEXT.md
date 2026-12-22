@@ -311,7 +311,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
 
    Automatic media routing prefers playing or paused sessions on the cursor monitor, then uses the existing playback/current-session order. Explicit selection wins. On `media_session` and `set_app_volume`, optional boolean `follow_cursor` (default false) asks Windows to recompute the target at command time. The supplied session remains the fallback for older servers. With multiple sources and targeted fullscreen support, Media uses targeted fullscreen automatically.
 
-   A playing or paused session may advertise `"can_jump":true` when Windows can identify its monitor. Send `{"type":"media_session","action":"jump","session":"chrome.exe"}`. The ID is required. Windows resolves it again and jumps to that display’s center, retaining a lock only on the destination. Success returns `displays` like `focus_display`. A stale or unresolved choice returns `media_state` with `result: "jump_failed"` without selecting a substitute.
+   A playing or paused session may advertise `"can_jump":true` when Windows can identify its monitor. Send `{"type":"media_session","action":"jump","session":"chrome.exe"}` (optionally with `"follow_cursor": true` from the primary Jump button). The ID is required. With `follow_cursor: false` (default), Windows resolves that exact ID again and jumps to that display’s center, retaining a lock only on the destination. With `follow_cursor: true`, Windows picks the best eligible locatable session (preferring the cursor's display) and falls back to `session` only if none is under the cursor. Windows also restores minimized windows, attempts foreground activation, and on explicit jump may activate a unique matching background browser tab. Success returns `displays` with optional `jump_detail`. A stale or unresolved choice returns `media_state` with `result: "jump_failed"` without selecting a substitute.
 
    * Controls an app's media session through Windows' System Media Transport Controls (the same list the Windows media flyout shows): the app itself plays/pauses/seeks, so a browser video stays in its tab, needs no fullscreen, no window focus and no keystrokes. A browser is **one** session that follows its most recently playing tab.
    * `action`: `"query" | "jump" | "play_pause" | "play" | "pause" | "next" | "previous" | "seek"`. When the server advertises `can_target_fullscreen: true`, `"toggle_fullscreen"` and `"exit_fullscreen"` are also available. They require an explicit session ID and use that exact player unless `follow_cursor` is true. Windows matches the selected media title and browser to a unique visible window, brings it forward on its current display, then sends F or Esc only while that same window is foreground. The pointer stays in place. A background tab, ambiguous title or denied activation can prevent the action.
@@ -430,6 +430,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * Optional `can_target_fullscreen: true` on snapshots advertises targeted fullscreen. An absent field means unavailable.
    * Optional `video_fullscreen` describes the snapshot's `target`. It is `true` for a matched borderless browser window covering its monitor and `false` for a matched window in normal view. Omitted means Windows could not determine the state or the server does not report it. Reading the state does not request focus.
    * The target session may include `app_volume` (0–100), the highest matching active mixer level. Zero is a valid level.
+   * Optional session location fields (omitted when absent/`false`): `under_cursor` (`true` when the session's window is on the display currently holding the cursor), `display_id` (matching `displays[].id`), and `display_name` (nickname if configured, otherwise EDID friendly name). `can_activate_tab` is intentionally not advertised on poll.
    * Older servers answer `media_session` with `error` `UNKNOWN_TYPE`; clients should treat that as "media control not supported" (the Android app shows an update hint instead of an error banner).
    ```json
    {
@@ -445,11 +446,12 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    }
    ```
 
-6. **Displays (`displays`)** *(reply to `get_displays`, `focus_display`, or `rename_display`)*
+6. **Displays (`displays`)** *(reply to `get_displays`, `focus_display`, `rename_display`, or media `jump`)*
    * `available`: `false` when the PC can't list displays (not Windows outside `--dry-run`, or the query failed); `displays` is then empty.
    * `displays`: active displays sorted left to right, then top to bottom: `id` (adapter LUID + target id, e.g. `"1a2b3-1102"`; stable while Windows runs, may change after a reboot; the GDI name `\\.\DISPLAYn` only when the display configuration API failed), `name` (EDID friendly name, e.g. `"TCL TV"`; `"Display n"` when the monitor reports none; duplicates get `" 2"`), `x`, `y`, `width`, `height` (physical pixels on the virtual desktop), `scale` (Windows scale, `1.5` = 150 %), `refresh_hz` (`null` if unknown), `primary`, `cursor` (the cursor is on it now).
    * `locked`: id of the display the cursor is locked to, or `null`.
    * `result`: `null` for `get_displays`; for `focus_display` `"ok" | "not_found" | "failed" | "unavailable"`.
+   * Optional `jump_detail` (only on `media_session` `jump` replies when `result == "ok"`, omitted otherwise): `"tab_activated" | "focused" | "window_only" | "focus_denied" | "cursor_only"`.
    * Each display may include `brightness` (0–100) when its physical monitor supports hardware brightness.
    * M5.4 adds optional per-display `nickname` (string or `null`) and `can_rename` (boolean, defaults to `false`). Clients show `nickname ?: name`. The monitor's own `name` stays in the reply for older clients.
    * For `rename_display`, `result` is `"ok" | "not_found" | "unsupported" | "failed"`. `unsupported` means the PC lacks a stable key for the display or cannot offer rename. `failed` includes config save failures.

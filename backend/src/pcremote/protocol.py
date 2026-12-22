@@ -37,6 +37,7 @@ MEDIA_RESULTS = frozenset({
     "fullscreen_failed", "fullscreen_busy", "fullscreen_unavailable",
 })
 DISPLAY_RESULTS = frozenset({"ok", "not_found", "failed", "unavailable", "unsupported"})
+JUMP_DETAILS = frozenset({"tab_activated", "focused", "window_only", "focus_denied", "cursor_only"})
 # Phone keyboard popup modes, least to most automatic (order matters: see focus_rules).
 KEYBOARD_POPUP_MODES = ("disabled", "manual", "smart")
 FOCUS_INTENT_OPEN = "open"  # the user clicked into the field (or Ctrl+L etc.): open the keyboard
@@ -268,6 +269,9 @@ class MediaSession:
     # Worker-local monitor data, never accepted from the phone.
     monitor_center: tuple[int, int] | None = None
     under_cursor: bool = False
+    display_id: str | None = None
+    display_name: str | None = None
+    monitor_rect: tuple[int, int, int, int] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -304,12 +308,13 @@ class DisplayInfo:
 
 @dataclass(frozen=True)
 class DisplaysMessage:
-    """Reply to ``get_displays`` / ``focus_display`` / ``rename_display``."""
+    """Reply to ``get_displays`` / ``focus_display`` / ``rename_display`` / media ``jump``."""
 
     available: bool
     displays: tuple[DisplayInfo, ...] = ()
     locked: str | None = None  # id of the display the cursor is locked to
     result: str | None = None  # command outcome; None for get_displays
+    jump_detail: str | None = None  # media jump outcome detail when result == "ok"
 
 
 ServerMessage = Union[
@@ -619,6 +624,9 @@ def _seconds(v: float | None) -> float | None:
 def _media_session_dict(s: MediaSession) -> dict[str, Any]:
     return {
         **({"can_jump": True} if s.can_jump else {}),
+        **({"under_cursor": True} if s.under_cursor else {}),
+        **({"display_id": s.display_id} if s.display_id is not None else {}),
+        **({"display_name": s.display_name} if s.display_name is not None else {}),
         **({"app_volume": s.app_volume} if s.app_volume is not None else {}),
         "id": s.id, "app": s.app, "title": s.title, "artist": s.artist,
         "status": s.status, "position": _seconds(s.position), "duration": _seconds(s.duration),
@@ -669,9 +677,12 @@ def serialize_server_message(msg: ServerMessage) -> str:
             media["video_fullscreen"] = msg.video_fullscreen
         return _dumps(media)
     if isinstance(msg, DisplaysMessage):
-        return _dumps({"type": "displays", "available": msg.available,
-                       "displays": [_display_dict(d) for d in msg.displays],
-                       "locked": msg.locked, "result": msg.result})
+        out = {"type": "displays", "available": msg.available,
+               "displays": [_display_dict(d) for d in msg.displays],
+               "locked": msg.locked, "result": msg.result}
+        if msg.jump_detail is not None:
+            out["jump_detail"] = msg.jump_detail
+        return _dumps(out)
     raise TypeError(f"Not a server message: {type(msg).__name__}")
 
 
@@ -771,10 +782,14 @@ def parse_server_message(raw: str) -> ServerMessage:
                 video_fullscreen=d.get("video_fullscreen"),
             )
         if t == "displays":
+            jump_detail = d.get("jump_detail")
+            if jump_detail is not None and jump_detail not in JUMP_DETAILS:
+                raise _invalid(f"Invalid jump_detail: {jump_detail!r}")
             return DisplaysMessage(
                 available=d["available"],
                 displays=tuple(DisplayInfo(**x) for x in d["displays"]),
                 locked=d["locked"], result=d["result"],
+                jump_detail=jump_detail,
             )
     except (KeyError, TypeError) as exc:
         raise _invalid(f"Bad server message: {exc}") from exc
