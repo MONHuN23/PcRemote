@@ -1,6 +1,6 @@
 # Frontend Touchpad & Quick Controls (`docs/frontend/touchpad.md`)
 
-> **Planned Modules:** `GestureProcessor.kt`, `TouchpadScreen.kt`, `QuickControlsDock.kt` | **Milestones:** `M3.3`, `M3.4`
+> **Modules:** `GestureProcessor.kt`, `TouchpadScreen.kt`, `QuickControlsDock.kt` | **Milestones:** `M3.3`, `M3.4`
 
 ---
 
@@ -29,16 +29,16 @@ Pure Kotlin class (zero Compose imports) converting raw Android pointer events i
 
 ## 2. Touchpad Surface (`ui/touchpad/TouchpadScreen.kt`)
 
-* Occupies ~80–85% of screen height above the Quick Controls dock.
+* Fills the space between the 48 dp header and the controls. At 360 × 800 dp with playback visible the pad is 584 dp tall. Opening Keyboard, Media or Displays removes the dock and playback row. The exposed pad stays usable.
 * Uses `Modifier.pointerInput` with `awaitPointerEventScope`, iterating `change.historical` first and calling `change.consume()`.
 * Applies `Modifier.systemGestureExclusion()` on side edges so near-edge pointer drags don't trigger Android's system Back gesture.
-* Shows compact top connection status badge (tap to open `ConnectionSheet` or minimal Settings).
+* Shows the PC name over its connection status. Tap either line to open **Connect to PC**.
 
 ---
 
 ## 3. Quick Controls Dock (`ui/controls/QuickControlsDock.kt`)
 
-Two compact, thumb-friendly rows (≥ 52×48 dp targets) sitting directly under the touchpad:
+The 108 dp dock uses two rows of 48 dp actions. Below 480 dp of height with at least 460 dp of width it becomes a 56 dp single row. Volume actions use text where it fits and accessible icons in tighter spaces. Offline, Keyboard still opens a local draft.
 * **Utility row:** `Browser Back` (`key: "browser_back"`), `Browser Forward` (`key: "browser_forward"`), `Scroll Up` (`scroll: dy=+1.0`), `Scroll Down` (`scroll: dy=-1.0`).
-* **Primary row:** `Volume Down` (`media: "volume_down"`), `Mute` (`media: "volume_mute"`), `Volume Up` (`media: "volume_up"`), `Keyboard` toggle button.
+* **Primary row:** `Volume Down` (`media: "volume_down"`), `Volume Up` (`media: "volume_up"`), `Mute` (`media: "volume_mute"`), `Keyboard` toggle button.
 * Holding `Volume Up/Down` or `Scroll Up/Down` triggers auto-repeat (`300 ms` initial delay, then `80 ms` interval) with subtle haptic feedback.

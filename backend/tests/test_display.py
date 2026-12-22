@@ -306,6 +306,38 @@ async def ask(ws: ClientConnection, **msg: Any) -> dict[str, Any]:
             return reply
 
 
+async def test_slow_brightness_coalesces_without_delaying_ping(make_server: ServerFactory) -> None:
+    started, release = threading.Event(), threading.Event()
+    writes = []
+
+    class SlowPanel(MockDisplayController):
+        def set_brightness(self, display_id: str, value: int) -> list[DisplayInfo]:
+            writes.append(value)
+            started.set()
+            release.wait(5)
+            return super().set_brightness(display_id, value)
+
+    srv = await make_server(SlowPanel())
+    async with await session(srv) as ws:
+        async def change(value: int) -> None:
+            await ws.send(json.dumps(dict(type="set_brightness", id="mock-main", brightness=value)))
+
+        try:
+            await change(1)
+            assert await asyncio.to_thread(started.wait, 2)
+            for value in range(2, 20):
+                await change(value)
+            await ws.send(json.dumps(dict(type="ping", ts=7)))
+            assert json.loads(await asyncio.wait_for(ws.recv(), 1))["type"] == "pong"
+        finally:
+            release.set()
+        for value in (1, 19):
+            reply = json.loads(await asyncio.wait_for(ws.recv(), 2))
+            assert reply["displays"][1]["brightness"] == value
+            assert "brightness" not in reply["displays"][2]
+        assert writes == [1, 19]
+
+
 async def test_get_displays_lists_and_marks_cursor(make_server: ServerFactory) -> None:
     srv = await make_server()
     mock(srv).cursor = (3000, 100)
@@ -492,7 +524,7 @@ async def test_no_provider_and_failing_provider(make_server: ServerFactory) -> N
         assert reply["result"] == "unavailable"
 
     class Broken:
-        def list_displays(self) -> list[DisplayInfo]:
+        def list_displays(self, *, refresh_brightness: bool = True) -> list[DisplayInfo]:
             raise OSError("driver hiccup")
 
     srv2 = await make_server(Broken())

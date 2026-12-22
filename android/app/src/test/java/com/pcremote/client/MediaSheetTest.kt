@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.protocol.ClientMessage
@@ -24,6 +25,7 @@ import com.pcremote.client.ui.media.MediaSheet
 import com.pcremote.client.ui.theme.PcRemoteTheme
 import com.pcremote.client.ui.touchpad.TouchpadScreen
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -43,6 +45,7 @@ class MediaSheetTest {
         canPlayPause = true, canSeek = true, canNext = false, canPrevious = true,
     )
 
+    private val jumps = mutableListOf<String>()
     private val keys = mutableListOf<KeyMessage>()
 
     @Test
@@ -72,6 +75,7 @@ class MediaSheetTest {
                     onCommand = { action, offset -> commands += action to offset; true },
                     onVideoKey = { keys += it; true },
                     onVolume = { volume += it; true },
+                    onJumpMedia = { jumps += it; true },
                     onSelectSession = { selected += it; true },
                     onClose = { closed += 1 },
                     liveClock = false,
@@ -81,9 +85,18 @@ class MediaSheetTest {
     }
 
     @Test
+    fun volumeNamesTheTargetApp() {
+        show(MediaUiState(available = true, loading = false, sessions = listOf(video.copy(appVolume = 0)), target = video.id))
+        composeRule.onNodeWithText("Chrome volume").assertExists()
+        composeRule.onNodeWithTag("slider_app_volume").assertExists()
+    }
+
+    @Test
     fun nowPlaying_showsTitleAndPosition_andButtonsSendCommands() {
         show(MediaUiState(available = true, loading = false, sessions = listOf(video), target = "chrome.exe"))
 
+        composeRule.onNodeWithTag("slider_app_volume").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Jump to Media").assertIsDisplayed()
         composeRule.onNodeWithTag("media_title").assertTextContains("Lofi beats to relax to")
         composeRule.onNodeWithTag("media_status").assertTextContains("Chrome · Playing")
         composeRule.onNodeWithTag("media_position").assertTextContains("1:05")
@@ -93,7 +106,7 @@ class MediaSheetTest {
         composeRule.onNodeWithTag("btn_media_fwd15").performClick()
         composeRule.onNodeWithTag("btn_media_previous").performClick()
         composeRule.onNodeWithTag("btn_media_next").assertIsNotEnabled().performClick()
-        composeRule.onNodeWithTag("btn_media_mute").performClick()
+        composeRule.onNodeWithTag("btn_media_mute").performScrollTo().assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("btn_close_media").performClick()
 
         assertEquals(
@@ -124,6 +137,7 @@ class MediaSheetTest {
                     onOpenConnectionSheet = {},
                     onOpenSettingsSheet = {},
                     onToggleKeyboard = {},
+                    onJumpMedia = { jumps += it; true },
                     onSendMessage = { padMessages += it; true },
                     onMediaCommand = { action, offset -> commands += action to offset; true },
                     onVideoKey = { keys += it; true },
@@ -137,6 +151,8 @@ class MediaSheetTest {
                 media = MediaUiState(available = true, loading = false, sessions = listOf(video), target = video.id),
             )
         }
+        composeRule.onNodeWithContentDescription("Jump to Media").performTouchInput { click() }
+        assertEquals(listOf(video.id), jumps)
         composeRule.onNodeWithTag("double_click").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Back 15 seconds").performTouchInput { click() }
         composeRule.onNodeWithContentDescription("Pause").performTouchInput { click() }
@@ -180,12 +196,23 @@ class MediaSheetTest {
     }
 
     @Test
+    fun jumpOffersPlayingAndPausedDestinations() {
+        val paused = video.copy(id = "vlc", app = "VLC", title = "Paused movie", status = "paused", canJump = true)
+        show(MediaUiState(available = true, loading = false,
+            sessions = listOf(video.copy(canJump = true), paused), target = video.id))
+        composeRule.onNodeWithContentDescription("Jump to Media").performClick()
+        assertTrue(jumps.isEmpty())
+        composeRule.onNodeWithText("Paused movie").performClick()
+        assertEquals(listOf(paused.id), jumps)
+    }
+
+    @Test
     fun severalSessions_showChips_andTappingOnePinsIt() {
         val spotify = MediaSessionInfo(id = "Spotify.exe", app = "Spotify", title = "Song", status = "paused")
         show(MediaUiState(available = true, loading = false, sessions = listOf(video, spotify), target = "chrome.exe"))
 
-        composeRule.onNodeWithTag("media_chip_Spotify.exe").performClick()
-        composeRule.onNodeWithTag("media_chip_auto").performClick()
+        composeRule.onNodeWithTag("media_chip_Spotify.exe").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("media_chip_auto").performScrollTo().assertIsDisplayed().performClick()
         assertEquals(listOf("Spotify.exe", null), selected)
     }
 

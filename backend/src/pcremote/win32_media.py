@@ -179,5 +179,10 @@ class WinRtMediaProvider:
         log.debug("seek %+.1fs: %.1f -> %.1f", offset, pos, target)
         return session.try_change_playback_position_async(int(target * TICKS_PER_SECOND))
 
+    def app_volume(self, session: MediaSession, value: int | None = None) -> int | None:
+        from .win32_audio import app_volume
+
+        return app_volume(session, value)
+
     def close(self) -> None:
         self._by_id = {}

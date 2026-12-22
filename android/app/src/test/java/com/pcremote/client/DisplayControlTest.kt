@@ -111,8 +111,8 @@ class DisplayControlTest {
         assertFalse(d.canRename)
         assertEquals(59.94, d.refreshHz!!, 0.001)
         assertTrue(d.cursor)
-        assertEquals("3840×2160 · 60 Hz · 200 %", displayDetails(d))
-        assertEquals("2560×1440 · 60 Hz", displayDetails(left))
+        assertEquals("3840 × 2160 · 60 Hz · 200%", displayDetails(d))
+        assertEquals("2560 × 1440 · 60 Hz", displayDetails(left))
     }
 
     // ---- ViewModel -------------------------------------------------------------------
@@ -311,5 +311,22 @@ class DisplayControlTest {
         assertEquals(64f, rects[2].height, 0.01f)
         assertEquals(1440f * scale, rects[0].height, 0.01f)
         assertTrue(layoutRects(emptyList(), 100f, 100f).isEmpty())
+    }
+
+    @Test
+    fun brightnessIsIndependentOfCursorAndRejectsRemovedTargets() {
+        val link = LoopbackMockTransport()
+        val vm = connectedViewModel(link)
+        link.simulateServerMessage(three.copy(displays = listOf(left.copy(brightness = 0), main, tv)))
+        runPending()
+        link.clearSentMessages()
+        vm.setBrightness(tv.id, 50)
+        vm.setBrightness(left.id, -1)
+        vm.setBrightness(left.id, 100)
+        link.simulateServerMessage(three.copy(displays = listOf(main, tv)))
+        runPending()
+        vm.setBrightness(left.id, 60)
+        assertEquals(listOf(com.pcremote.client.protocol.SetBrightnessMessage(left.id, 100)), link.getSentMessages())
+        assertTrue(vm.uiState.value.displays.displays.single { it.cursor }.id == main.id)
     }
 }

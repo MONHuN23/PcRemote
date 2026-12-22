@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -157,5 +158,22 @@ class QuickControlsDockTest {
         composeRule.mainClock.advanceTimeBy(600)
         composeRule.onNodeWithTag("btn_vol_up").performTouchInput { up() }
         assertEquals(1, count)
+    }
+
+    @Test
+    fun offlineLeavesOnlyLocalKeyboardEnabled() {
+        var opened = false
+        composeRule.setContent {
+            PcRemoteTheme {
+                QuickControlsDock(false, false, { error("Offline send") }, { opened = true },
+                    connected = false, keyboardHint = true)
+            }
+        }
+        for (tag in listOf("back", "forward", "scroll_up", "scroll_down", "vol_up", "vol_down", "mute")) {
+            composeRule.onNodeWithTag("btn_$tag").assertIsNotEnabled()
+        }
+        composeRule.onNodeWithTag("keyboard_hint_badge", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("btn_keyboard").performClick()
+        assertTrue(opened)
     }
 }

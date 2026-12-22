@@ -27,6 +27,8 @@ import com.pcremote.client.protocol.MoveMessage
 import com.pcremote.client.protocol.PingMessage
 import com.pcremote.client.protocol.PongMessage
 import com.pcremote.client.protocol.RenameDisplayMessage
+import com.pcremote.client.protocol.SetAppVolumeMessage
+import com.pcremote.client.protocol.SetBrightnessMessage
 import com.pcremote.client.protocol.ScrollMessage
 import com.pcremote.client.protocol.TextMessage
 import kotlinx.coroutines.CoroutineScope
@@ -95,16 +97,21 @@ class LiveBackendIntegrationTest {
             assertTrue(transport.send(MediaMessage(action = MediaAction.VOLUME_UP)))
 
             assertEquals(pin != null, (connected as ConnectionState.Connected).clipboardText)
-            if (pin != null) {
-                suspend fun transfer(message: ClientMessage): ClipboardResultMessage {
-                    val reply = async(start = CoroutineStart.UNDISPATCHED) {
-                        withTimeout(4000) { transport.incomingMessages.filterIsInstance<ClipboardResultMessage>().first() }
-                    }
-                    assertTrue(transport.send(message, connected.sessionId))
-                    return reply.await()
+            assertTrue(transport.send(KeyMessage("f"), connected.sessionId))
+            assertTrue(transport.send(KeyMessage("escape"), connected.sessionId))
+            suspend fun transfer(message: ClientMessage): ClipboardResultMessage {
+                val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(4000) { transport.incomingMessages.filterIsInstance<ClipboardResultMessage>().first() }
                 }
+                assertTrue(transport.send(message, connected.sessionId))
+                return reply.await()
+            }
+            if (pin != null) {
                 assertEquals(ClipboardResultMessage("r1", "ok"), transfer(ClipboardSetMessage("r1", "árvíz 🎬")))
                 assertEquals(ClipboardResultMessage("r2", "ok", "árvíz 🎬"), transfer(ClipboardGetMessage("r2")))
+            } else {
+                assertEquals(ClipboardResultMessage("r1", "disabled"), transfer(ClipboardSetMessage("r1", "test")))
+                assertEquals(ClipboardResultMessage("r2", "disabled"), transfer(ClipboardGetMessage("r2")))
             }
             for (key in listOf("c", "v", "x", "z")) {
                 assertTrue(transport.send(KeyMessage(key, listOf(KeyModifier.CTRL))))
@@ -135,6 +142,8 @@ class LiveBackendIntegrationTest {
             val state = stateDeferred.await()
             assertTrue("media control should be available in --dry-run", state.available)
             val demo = state.sessions.first { it.id == state.target }
+            assertTrue(demo.appVolume != null)
+            assertTrue(transport.send(SetAppVolumeMessage(demo.id, 23)))
             val seekDeferred = async(start = CoroutineStart.UNDISPATCHED) {
                 withTimeout(5_000L) {
                     transport.incomingMessages.filterIsInstance<MediaStateMessage>().first { it.result != null }
@@ -143,6 +152,7 @@ class LiveBackendIntegrationTest {
             assertTrue(transport.send(MediaSessionMessage(MediaSessionAction.SEEK, session = demo.id, offset = 15f)))
             val seeked = seekDeferred.await()
             assertEquals("ok", seeked.result)
+            assertEquals(23, seeked.sessions.first { it.id == demo.id }.appVolume)
             val after = seeked.sessions.first { it.id == demo.id }
             assertTrue(
                 "position should jump about +15 s (${demo.position} -> ${after.position})",
@@ -158,6 +168,13 @@ class LiveBackendIntegrationTest {
             assertTrue("display control should be available in --dry-run", list.available)
             assertEquals(3, list.displays.size)
             val tv = list.displays.first { it.name == "TCL TV" }
+            assertEquals(null, tv.brightness)
+            val monitor = list.displays.first { it.brightness != null }
+            val changed = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<DisplaysMessage>().first() }
+            }
+            assertTrue(transport.send(SetBrightnessMessage(monitor.id, 72)))
+            assertEquals(72, changed.await().displays.first { it.id == monitor.id }.brightness)
             val lockDeferred = async(start = CoroutineStart.UNDISPATCHED) {
                 withTimeout(5_000L) {
                     transport.incomingMessages.filterIsInstance<DisplaysMessage>().first { it.result != null }
@@ -177,6 +194,10 @@ class LiveBackendIntegrationTest {
                 return reply.await()
             }
 
+            assertTrue(demo.canJump)
+            val jumped = displayReply(MediaSessionMessage(MediaSessionAction.JUMP, session = demo.id))
+            assertEquals(tv.id, jumped.locked)
+            assertTrue(jumped.displays.single { it.id == tv.id }.cursor)
             assertTrue(tv.canRename)
             val renamed = displayReply(RenameDisplayMessage(tv.id, "Living room"))
             assertEquals("ok", renamed.result)

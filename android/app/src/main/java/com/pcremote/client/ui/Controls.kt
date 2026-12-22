@@ -1,0 +1,128 @@
+package com.pcremote.client.ui
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.pcremote.client.data.transport.ConnectionState
+import com.pcremote.client.ui.*
+import com.pcremote.client.ui.theme.*
+
+@Composable
+internal fun widths(style: TextStyle = Action): (String) -> Dp {
+    val measure = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return { with(density) { measure.measure(it, style, maxLines = 1).size.width.toDp() } }
+}
+
+@Composable
+internal fun ActionTile(
+    name: String, modifier: Modifier = Modifier, icon: ImageVector? = null,
+    label: String? = if (icon == null) name else null, enabled: Boolean = true,
+    chosen: Boolean? = null, primary: Boolean = false, flat: Boolean = false,
+    ink: Color = TextPrimary, padding: Dp = 12.dp, style: TextStyle = Action,
+    fill: Color = ButtonSurface, outlined: Boolean = false, shape: Shape = RoundedCornerShape(8.dp),
+    trailingIcon: Boolean = false,
+    click: () -> Unit,
+) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val focused by source.collectIsFocusedAsState()
+    val color by animateColorAsState(when {
+        !enabled -> SlateSurface
+        primary -> if (pressed) PressBlue else AccentBlue
+        chosen == true || pressed -> Selected
+        flat -> Color.Transparent
+        else -> fill
+    }, tween(100))
+    val foreground = when {
+        !enabled -> DisabledInk
+        primary -> OnAccent
+        chosen == true -> OnSelected
+        else -> ink
+    }
+    Row(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+        .background(color, shape)
+        .then(if (outlined) Modifier.border(1.dp, SlateBorder, shape) else Modifier)
+        .then(if (focused) Modifier.border(2.dp, if (primary) OnAccent else AccentBlue, shape) else Modifier)
+        .semantics {
+            if (name != label) contentDescription = name
+            if (chosen != null) selected = chosen
+        }.clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = click)
+        .padding(horizontal = if (label == null) 0.dp else padding),
+        Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+        if (icon != null && !trailingIcon) Icon(icon, null, Modifier.size(20.dp), foreground)
+        if (label != null) Text(label, color = foreground, style = style,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        if (icon != null && trailingIcon) Icon(icon, null, Modifier.size(20.dp), foreground)
+    }
+}
+
+@Composable
+internal fun Close(tag: String, onClose: () -> Unit) =
+    ActionTile("Close", Modifier.testTag(tag), Icons.Default.Close, flat = true, click = onClose)
+
+@Composable
+internal fun ChoiceMenu(open: Boolean, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val width = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp - 32.dp
+    DropdownMenu(open && !LocalBlocked.current, dismiss, Modifier.width(minOf(width, 320.dp)),
+        shape = RoundedCornerShape(12.dp), containerColor = SlateSurfaceVariant, tonalElevation = 0.dp,
+        content = content)
+}
+
+@Composable
+internal fun ChoiceRow(name: String, checked: Boolean, click: () -> Unit) {
+    DropdownMenuItem({ Text(name) }, click, Modifier.semantics { selected = checked },
+        trailingIcon = { if (checked) Icon(Icons.Default.Done, null) })
+}
+
+internal val ConnectionState.status get() = when (this) {
+    is ConnectionState.Connected -> "Connected"
+    ConnectionState.Connecting -> "Connecting"
+    is ConnectionState.Authenticating -> "Authenticating"
+    is ConnectionState.Reconnecting -> "Reconnecting"
+    is ConnectionState.PinRequired -> "PIN required"
+    ConnectionState.ReplacedElsewhere -> "Connected elsewhere"
+    ConnectionState.Disconnected -> "Disconnected"
+}
+
+internal val UiState.hostname get() = when (val c = connectionState) {
+    is ConnectionState.Connected -> c.hostname
+    is ConnectionState.Authenticating -> c.hostname
+    is ConnectionState.PinRequired -> c.hostname
+    else -> null
+} ?: currentHost
+
+@Composable
+internal fun ConnectionStatus(state: ConnectionState, label: String = state.status, singleLine: Boolean = false) {
+    val color = when (state) {
+        is ConnectionState.Connected -> StatusConnectedColor
+        ConnectionState.ReplacedElsewhere -> StatusErrorColor
+        ConnectionState.Disconnected -> TextSecondary
+        else -> StatusConnectingColor
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(8.dp).background(color, androidx.compose.foundation.shape.CircleShape))
+        Text(label, Modifier.padding(start = 4.dp), color = color, style = Detail,
+            maxLines = if (singleLine) 1 else Int.MAX_VALUE,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    }
+}

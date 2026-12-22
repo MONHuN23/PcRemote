@@ -1,6 +1,9 @@
 """Window smoke test: only where customtkinter and a display exist (CI runs it under xvfb)."""
 from __future__ import annotations
 
+import os
+import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -9,6 +12,7 @@ from pcremote.config import ServerConfig
 from pcremote.desktop import ServerStatus
 
 ctk = pytest.importorskip("customtkinter")
+tk = pytest.importorskip("tkinter")
 
 
 class FakeAutostart:
@@ -36,6 +40,7 @@ class FakeActions:
 
     def set_clipboard_enabled(self, enabled: bool) -> None:
         self.cfg.clipboard_enabled = enabled
+        self.calls.append(("transfer", enabled))
 
     def set_focus_detection(self, enabled: bool) -> None:
         self.calls.append(("focus", enabled))
@@ -45,18 +50,25 @@ class FakeActions:
 
 
 @pytest.fixture
-def root() -> Any:
+def root(monkeypatch: pytest.MonkeyPatch) -> Any:
+    from pcremote import gui_window
+
+    monkeypatch.setattr(gui_window.socket, "gethostname", lambda: "Living-room PC")
+    monkeypatch.setattr(gui_window, "local_ipv4_addresses", lambda: ["192.0.2.10"])
+    ctk.set_appearance_mode("dark")
     try:
         r = ctk.CTk()
     except Exception as exc:  # no display
         pytest.skip(f"no display: {exc}")
     r.withdraw()
     items: list[str] = []
+    r.writes = []
     r.clipboard_clear = items.clear
-    r.clipboard_append = items.append
+    r.clipboard_append = lambda text: (items.append(text), r.writes.append(text))
     r.clipboard_get = lambda: items[-1]
     yield r
-    r.destroy()
+    if not getattr(r, "destroyed_by_test", False):
+        r.destroy()
 
 
 def test_window_renders_states_and_actions(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -98,3 +110,278 @@ def test_window_renders_states_and_actions(root: Any, monkeypatch: pytest.Monkey
     assert ("auth", False) in actions.calls and win.pin.cget("text") == "Off"
     win.sw_start.toggle()  # registry refuses: switch flips back, error shown
     assert errors and win.sw_start.get() == 0
+
+
+def window(root: Any, cfg: ServerConfig | None = None, auto: bool = True,
+           icon: Any = None) -> Any:
+    from pcremote import gui_window
+
+    cfg = cfg or ServerConfig(pin="0123", dry_run=True)
+    actions = FakeActions(cfg)
+    if not auto:
+        actions.autostart = None
+    root.events = []
+    return gui_window.PcRemoteWindow(root, cfg, actions, lambda: root.events.append("hide"),
+                                     lambda: root.events.append("quit"), icon)
+
+
+@pytest.mark.parametrize("size", ["360x400", "480x720", "640x800", "900x720"])
+def test_layout_and_status(root: Any, monkeypatch: pytest.MonkeyPatch, size: str) -> None:
+    from pcremote import gui_window
+
+    monkeypatch.setattr(gui_window.socket, "gethostname", lambda: "W" * 64)
+    win = window(root)
+    assert win.headline.cget("text") == ServerStatus("starting").headline
+    root.geometry(size)
+    root.deiconify()
+    root.update()
+    assert win.hostname.cget("text") == "W" * 64
+    assert win.hostname.winfo_height() > win.f_body.metrics("linespace") * root._get_window_scaling()
+    canvas = win.scroll._parent_canvas
+    assert win.body.winfo_width() <= 601 * root._get_window_scaling()
+    assert win.quit.winfo_rooty() + win.quit.winfo_height() <= root.winfo_rooty() + root.winfo_height()
+    canvas.yview_moveto(.22)
+    for status, detail in (
+        (ServerStatus("starting"), "Starting the server…"),
+        (ServerStatus("stopped"), "Waiting for the server to restart."),
+        (ServerStatus("running", 9876), "Open PcRemote on your phone"),
+        (ServerStatus("running", 9876, "192.0.2.25"), "Connected from 192.0.2.25. Input is simulated."),
+        (ServerStatus("error", error="Port 5000 or 5001 is already in use."), "Close other copies"),
+        (ServerStatus("error", error="Failure " + "X" * 150), "Check the error above"),
+    ):
+        win.show_status(status)
+        root.update_idletasks()
+        assert win.headline.cget("text") == status.headline
+        assert win.subline.cget("text").startswith(detail)
+        assert win.dot.cget("fg_color") == gui_window.TONES[status.tone]
+        offset = canvas.canvasy(0)
+        win.show_status(status)
+        root.update_idletasks()
+        assert canvas.canvasy(0) == offset
+        for widget in [*win._wrap, win.copy_addr, win.copy_pin, win.new_pin,
+                       win.sw_clipboard, win.hide, win.quit]:
+            if widget.winfo_ismapped():
+                assert widget.winfo_x() >= 0
+                assert widget.winfo_x() + widget.winfo_width() <= widget.master.winfo_width() + 1
+                if widget in win._wrap:
+                    assert widget._label.winfo_reqwidth() <= widget.winfo_width() + 1
+    assert root.writes == []
+
+
+def test_small_work_area_scrolls_footer(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pcremote import gui_window
+
+    scale = root._get_window_scaling()
+    monkeypatch.setattr(gui_window, "_work_area", lambda _: (0, 0, int(370*scale), int(440*scale)))
+    win = window(root)
+    root.deiconify()
+    root.update()
+    assert win.footer.master is win.scroll and win.header.master is win.scroll
+    assert win.quit.grid_info()["row"] == 1
+    win.scroll._parent_canvas.yview_moveto(1)
+    root.update_idletasks()
+    assert root.winfo_rooty() <= win.quit.winfo_rooty() < root.winfo_rooty() + root.winfo_height()
+
+
+def test_endpoint_refresh_and_timers(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pcremote import gui_window
+
+    ips: list[str] = []
+    monkeypatch.setattr(gui_window, "local_ipv4_addresses", lambda: ips)
+    win = window(root)
+    assert "Port 9876" in win.more_ips.cget("text")
+    win.copy_addr.invoke()
+    assert win.address.cget("text") == "No network address"
+    assert win.copy_addr.cget("state") == "disabled"
+    ips.append("192.0.2.1")
+    win.refresh_addresses()
+    assert not win.more_ips.winfo_manager()
+    ips.extend(["192.0.2.2", "192.0.2.3"])
+    for _ in range(2):
+        win.refresh_addresses()
+        assert win.more_ips.cget("text") == "Also available on 192.0.2.2, 192.0.2.3"
+        ips.append("192.0.2.4")
+    assert root.writes == []
+    timers: dict[str, Any] = {}
+    original_after, cancel = root.after, root.after_cancel
+
+    def after(ms: int, callback: Any, *args: Any) -> Any:
+        if ms != 1200:
+            return original_after(ms, callback, *args)
+        name = f"copy-{len(root.writes)}"
+        timers[name] = callback
+        return name
+
+    monkeypatch.setattr(root, "after", after)
+    monkeypatch.setattr(root, "after_cancel", lambda t: timers.pop(t) if t in timers else cancel(t))
+    win.copy_addr.invoke()
+    win.copy_pin.invoke()
+    win.copy_addr.invoke()
+    assert set(timers) == {"copy-2", "copy-3"}
+    assert root.writes == ["192.0.2.1:9876", "0123", "192.0.2.1:9876"]
+    timers.pop("copy-3")()
+    assert win.copy_addr.cget("text") == "Copy address"
+    assert win.copy_pin.cget("text") == "Copied"
+    win.new_pin.invoke()
+    assert not timers and win.copy_pin.cget("text") == "Copy PIN"
+    win.copy_addr.invoke()
+    win.show_status(ServerStatus("running", 1789))
+    assert not timers and win.address.cget("text") == "192.0.2.1:1789"
+    win.copy_addr.invoke()
+    assert root.writes[-1] == "192.0.2.1:1789"
+    win.copy_pin.invoke()
+    root.destroy()
+    root.destroyed_by_test = True
+    assert not timers
+
+
+def test_keyboard_and_fallback(root: Any) -> None:
+    cfg = ServerConfig(pin="0123", auth_enabled=False, clipboard_enabled=True,
+                       keyboard_popup_mode="manual")
+    win = window(root, cfg, auto=False)
+    assert win.sw_start.detail.cget("text") == "Unavailable on this system."
+    assert win.sw_clipboard.get() == 0 and cfg.clipboard_enabled
+    assert win.sw_focus.get() == 1 and cfg.keyboard_popup_mode == "manual"
+    win.new_pin.invoke()
+    win.copy_pin.invoke()
+    assert win.actions.calls == [] and not root.writes
+    root.geometry("360x400")
+    root.deiconify()
+    root.update()
+    win.copy_addr._canvas.focus_force()
+    root.update()
+    for key, target in [("<Tab>", win.sw_focus), ("<Tab>", win.sw_pin),
+                        ("<Shift-Tab>", win.sw_focus), ("<Tab>", win.sw_pin)]:
+        root.focus_get().event_generate(key)
+        root.update()
+        assert root.focus_get() is target._canvas
+        assert target.winfo_rooty() >= win.scroll._parent_canvas.winfo_rooty()
+        assert target.winfo_rooty() + target.winfo_height() <= win.footer.winfo_rooty()
+    root.focus_get().event_generate("<space>")
+    assert win.sw_clipboard.get() == 1 and win.actions.calls == [("auth", True)]
+    for target, key in [(win.copy_addr, "<Return>"), (win.copy_pin, "<space>"),
+                        (win.hide, "<space>"), (win.quit, "<Return>")]:
+        target._canvas.focus_force()
+        root.update()
+        target._canvas.event_generate(key)
+    assert root.writes == ["192.0.2.10:9876", "0123"]
+    assert root.events == ["hide", "quit"]
+    win.set_tray_available(False)
+    assert win.hide.cget("text") == "Minimize"
+    assert "taskbar" in win.close_detail.cget("text")
+
+
+@pytest.mark.parametrize(("attr", "method"), [
+    ("sw_start", "set_autostart"), ("sw_focus", "set_focus_detection"),
+    ("sw_pin", "set_pin_required"), ("sw_clipboard", "set_clipboard_enabled"),
+])
+def test_switch_activation_and_rollback(root: Any, monkeypatch: pytest.MonkeyPatch,
+                                        attr: str, method: str) -> None:
+    from pcremote import gui_window
+
+    calls = []
+    deny = False
+
+    def apply(self: FakeActions, value: bool) -> None:
+        if deny:
+            raise OSError("permission denied")
+        calls.append(value)
+
+    monkeypatch.setattr(FakeActions, method, apply)
+    win = window(root)
+    root.deiconify()
+    root.update()
+    sw = getattr(win, attr)
+    before = bool(sw.get())
+    sw.title._label.event_generate("<Button-1>")
+    sw._canvas.focus_force()
+    root.update()
+    sw._canvas.event_generate("<space>")
+    assert calls == [not before, before]
+
+    errors = []
+    deny = True
+    monkeypatch.setattr(gui_window.messagebox, "showerror",
+                        lambda _, msg, parent: errors.append((parent, msg, sw.get())))
+    sw.toggle()
+    assert len(errors) == 1 and errors[0][0] is root and errors[0][2] == before
+    assert "permission denied" in errors[0][1]
+    assert root.focus_get() is sw._canvas
+    assert win.sw_clipboard.cget("state") == "normal"
+    win.show_status(ServerStatus("error", error="restart failed"))
+    assert win.headline.cget("text") == "restart failed" and len(errors) == 1
+
+
+def test_failed_copy_and_new_pin(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pcremote import gui_window
+
+    win = window(root)
+    errors = []
+    monkeypatch.setattr(gui_window.messagebox, "showerror",
+                        lambda _, msg, parent: errors.append((parent, msg)))
+
+    def busy(*args: Any) -> None:
+        raise tk.TclError("secret clipboard")
+
+    def denied() -> None:
+        raise ValueError("not saved")
+
+    monkeypatch.setattr(root, "clipboard_append", busy)
+    monkeypatch.setattr(win.actions, "regenerate_pin", denied)
+    win.copy_addr.invoke()
+    win.copy_pin.invoke()
+    win.new_pin.invoke()
+    assert win.pin.cget("text") == "0 1 2 3"
+    assert errors == [(root, "Could not copy the address\nTry again when the clipboard is available."),
+                      (root, "Could not copy the PIN\nTry again when the clipboard is available."),
+                      (root, "Could not save the new PIN\nnot saved")]
+
+
+if os.environ.get("PCREMOTE_CAPTURE_DIR") and sys.platform == "win32":
+    def test_synthetic_captures(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Opt-in evidence. Capture only the fake Tk window by HWND."""
+        from PIL import ImageGrab
+        from pcremote import gui_window
+        from pcremote.app_icon import make_icon
+
+        folder = Path(os.environ["PCREMOTE_CAPTURE_DIR"])
+        folder.mkdir(parents=True, exist_ok=True)
+        ips = ["192.0.2.10"]
+        monkeypatch.setattr(gui_window, "local_ipv4_addresses", lambda: ips)
+        win = window(root, icon=ctk.CTkImage(make_icon(128), size=(40, 40)))
+        root.deiconify()
+        root.update()
+
+        def save(name: str) -> None:
+            root.update()
+            handle = int(root.winfo_id())
+            assert handle
+            image = ImageGrab.grab(window=handle)
+            assert image.getbbox()
+            image.save(folder / name)
+            print(name, image.size, root._get_window_scaling(), win._area)
+
+        for size in ["360x400", "392x952", "480x720", "640x800"]:
+            root.geometry(size)
+            for name, status in [
+                ("starting", ServerStatus("starting")),
+                ("waiting", ServerStatus("running", 9876)),
+                ("connected", ServerStatus("running", 9876, "192.0.2.25")),
+                ("offline", ServerStatus("running", 9876)),
+                ("disabled", ServerStatus("running", 9876)),
+                ("failed", ServerStatus("error", error="Port 9876 or 9877 is already in use.")),
+                ("no-tray", ServerStatus("running", 9876)),
+            ]:
+                ips[:] = [] if name == "offline" else ["192.0.2.10"]
+                if win.cfg.auth_enabled == (name == "disabled"):
+                    win.sw_pin.toggle()
+                win.set_tray_available(name != "no-tray")
+                win.show_status(status)
+                win.refresh_addresses()
+                win.scroll._parent_canvas.yview_moveto(0)
+                save(f"{name}-{size}.png")
+        win.set_tray_available(True)
+        root.geometry("600x1100")
+        root.update()
+        win.fit_window()
+        save("desktop-window.png")

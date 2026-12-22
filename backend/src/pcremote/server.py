@@ -52,12 +52,15 @@ from .protocol import (
     KeyMessage,
     MediaMessage,
     MediaSessionMessage,
+    MediaStateMessage,
     MouseButtonMessage,
     MoveMessage,
     PingMessage,
     PongMessage,
     ProtocolError,
     RenameDisplayMessage,
+    SetAppVolumeMessage,
+    SetBrightnessMessage,
     ScrollMessage,
     ServerMessage,
     TextMessage,
@@ -133,6 +136,7 @@ class PcRemoteServer:
         self.media = media or MediaController(None)
         # No provider = multi-monitor control not offered ("available": false).
         self.displays = displays
+        self._levels: dict[type, dict[str, SetBrightnessMessage | SetAppVolumeMessage]] = {}
         self.locked_display: str | None = None  # id the cursor is locked to (this session)
         self._display_busy = asyncio.Lock()  # requests apply in arrival order (lock, unlock...)
         self.focus: FocusWatcher | None = None
@@ -317,6 +321,9 @@ class PcRemoteServer:
                         requests.add(msg.request_id)
                     self._spawn(self._clipboard_request(conn, msg))
                     continue
+                if isinstance(msg, (SetBrightnessMessage, SetAppVolumeMessage)):
+                    self._queue_level(conn, msg)
+                    continue
                 if isinstance(msg, MediaSessionMessage):
                     # Cross-process calls (up to seconds for a hung app): never block input.
                     self._spawn(self._media_request(conn, msg))
@@ -383,6 +390,7 @@ class PcRemoteServer:
     def _end_session(self) -> None:
         """Release held input and clear pointer state. Never raises."""
         self._clipboard_owner = None
+        self._levels.clear()
         try:
             self.input.release_all()
         except Exception:
@@ -427,6 +435,33 @@ class PcRemoteServer:
             return
         self._spawn(self._send_quietly(conn, FocusMessage(text_input, intent)))
 
+    def _queue_level(self, conn: ServerConnection, msg: SetBrightnessMessage | SetAppVolumeMessage) -> None:
+        # One drain per control, with one pending value per target. Bound bogus IDs too.
+        kind = type(msg)
+        key = msg.id if isinstance(msg, SetBrightnessMessage) else msg.session
+        pending = self._levels.get(kind)
+        if pending is None:
+            pending = self._levels[kind] = {}
+            self._spawn(self._drain_levels(conn, kind, pending))
+        if key in pending or len(pending) < 32:
+            pending[key] = msg
+
+    async def _drain_levels(
+        self, conn: ServerConnection, kind: type,
+        pending: dict[str, SetBrightnessMessage | SetAppVolumeMessage],
+    ) -> None:
+        while pending and self.active is conn:
+            msg = pending.pop(next(iter(pending)))
+            try:
+                if isinstance(msg, SetBrightnessMessage):
+                    await self._display_request(conn, msg)
+                else:
+                    await self.media.set_app_volume(msg.session, msg.app_volume, msg.follow_cursor)
+            except Exception:
+                log.debug("Slider write unavailable", exc_info=True)
+        if self._levels.get(kind) is pending:
+            del self._levels[kind]
+
     # -- media sessions (browser video etc.) -------------------------------------
 
     async def _media_request(self, conn: ServerConnection, msg: MediaSessionMessage) -> None:
@@ -455,13 +490,23 @@ class PcRemoteServer:
                 return "failed"
 
         state = await self.media.handle(msg, apply_fullscreen=fullscreen)
+        if msg.action == "jump" and self.active is conn:
+            center = state.sessions[0].monitor_center if state and state.sessions else None
+            if center is not None:
+                async with self._display_busy:
+                    reply = await self._display_reply(conn, center)
+                if reply and reply.result == "ok" and self.active is conn:
+                    await self._send_quietly(conn, reply)
+                    return
+            state = MediaStateMessage(available=True, result="jump_failed")
         if state is not None and self.active is conn:
             await self._send_quietly(conn, state)
 
     # -- displays: list, jump, lock, rename ----------------------------------------
 
     async def _display_request(
-        self, conn: ServerConnection, msg: GetDisplaysMessage | FocusDisplayMessage | RenameDisplayMessage,
+        self, conn: ServerConnection,
+        msg: GetDisplaysMessage | FocusDisplayMessage | RenameDisplayMessage | SetBrightnessMessage,
     ) -> None:
         async with self._display_busy:
             reply = await self._display_reply(conn, msg)
@@ -469,7 +514,8 @@ class PcRemoteServer:
             await self._send_quietly(conn, reply)
 
     async def _display_reply(
-        self, conn: ServerConnection, msg: GetDisplaysMessage | FocusDisplayMessage | RenameDisplayMessage,
+        self, conn: ServerConnection,
+        msg: GetDisplaysMessage | FocusDisplayMessage | RenameDisplayMessage | SetBrightnessMessage | tuple[int, int],
     ) -> DisplaysMessage | None:
         if self.active is not conn:
             return None
@@ -480,7 +526,12 @@ class PcRemoteServer:
             return DisplaysMessage(False, result=result)
         try:
             async with asyncio.timeout(DISPLAY_QUERY_TIMEOUT_S):
-                displays = await asyncio.to_thread(self.displays.list_displays)
+                if isinstance(msg, SetBrightnessMessage):
+                    displays = await asyncio.to_thread(self.displays.set_brightness, msg.id, msg.brightness)
+                else:
+                    displays = await asyncio.to_thread(
+                        self.displays.list_displays, refresh_brightness=isinstance(msg, GetDisplaysMessage),
+                    )
         except Exception as exc:  # incl. timeout: a stuck driver must not hang the session
             log.warning("listing displays failed: %r", exc)
             result = None if isinstance(msg, GetDisplaysMessage) else "failed"
@@ -488,6 +539,12 @@ class PcRemoteServer:
         if self.active is not conn:
             return None  # replaced while we listed: never lock the new session's cursor
         result: str | None = None
+        if isinstance(msg, tuple):
+            # A media jump supplies only a worker-resolved monitor centre.
+            target = display_at(displays, msg)
+            if target is None or display_center(target) != msg:
+                return DisplaysMessage(True, result="not_found")
+            msg = FocusDisplayMessage(target.id, lock=self.locked_display == target.id, jump=True)
         if isinstance(msg, FocusDisplayMessage):
             try:
                 result = self._focus_display(msg, displays)

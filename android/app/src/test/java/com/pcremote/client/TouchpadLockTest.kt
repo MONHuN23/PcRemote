@@ -63,7 +63,8 @@ class TouchpadLockTest {
         hint.assertTextEquals("Dragging · tap to drop")
         rule.onNodeWithTag("double_click").assertDoesNotExist()
         state = state.copy(isKeyboardSheetOpen = true)
-        hint.assertTextEquals("Touchpad")
+        hint.assertDoesNotExist()
+        rule.onNodeWithTag("touchpad_surface").assertExists()
         assertEquals(
             listOf(
                 ClickMessage(MouseButton.LEFT, 2),
@@ -87,14 +88,16 @@ class TouchpadLockTest {
         rule.mainClock.autoAdvance = true
         reject = true
         pad.performTouchInput { doubleClick() }
-        hint.assertTextEquals("Touchpad")
+        hint.assertDoesNotExist()
+        rule.onNodeWithTag("touchpad_surface").assertExists()
         assertEquals(0, failedReleases)
         reject = false
         pad.performTouchInput { doubleClick() }
         hint.assertTextEquals("Dragging · tap to drop")
         reject = true
         pad.performTouchInput { click() }
-        hint.assertTextEquals("Touchpad")
+        hint.assertDoesNotExist()
+        rule.onNodeWithTag("touchpad_surface").assertExists()
         assertEquals(1, failedReleases)
     }
 }

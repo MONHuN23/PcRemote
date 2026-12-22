@@ -1,41 +1,37 @@
 package com.pcremote.client
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
-import androidx.compose.ui.platform.LocalDensity
-import android.graphics.Color
 import android.content.ClipboardManager
-import androidx.compose.runtime.key
-import androidx.lifecycle.Lifecycle
-import com.pcremote.client.data.transport.ConnectionState
-import com.pcremote.client.ui.AndroidClipboard
+import android.graphics.Color
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pcremote.client.data.DataStoreSettingsStore
 import com.pcremote.client.data.UdpDiscoveryClient
+import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.OkHttpWebSocketTransport
-import com.pcremote.client.ui.RemoteViewModel
+import com.pcremote.client.protocol.MediaMessage
+import com.pcremote.client.ui.*
 import com.pcremote.client.ui.connection.ConnectionSheet
 import com.pcremote.client.ui.connection.SettingsSheet
 import com.pcremote.client.ui.display.DisplaySheet
-import com.pcremote.client.protocol.MediaMessage
 import com.pcremote.client.ui.keyboard.KeyboardSheet
 import com.pcremote.client.ui.media.MediaSheet
 import com.pcremote.client.ui.theme.PcRemoteTheme
@@ -43,6 +39,7 @@ import com.pcremote.client.ui.touchpad.TouchpadScreen
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
 
@@ -89,89 +86,114 @@ class MainActivity : ComponentActivity() {
         setContent {
             PcRemoteTheme {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-                LaunchedEffect(viewModel) {
-                    viewModel.videoFeedback.collect { message ->
-                        Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
+                val session = (uiState.connectionState as? ConnectionState.Connected)?.sessionId
+                val modal = uiState.isConnectionSheetOpen || uiState.isSettingsSheetOpen
+                val panel = uiState.isKeyboardSheetOpen || uiState.isMediaSheetOpen || uiState.isDisplaySheetOpen
+                var notice by remember(session) { mutableStateOf<String?>(null) }
+                var revision by remember(session) { mutableIntStateOf(0) }
+                val timeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
+                    4000L, containsText = true) ?: 4000L
+                fun show(message: String) {
+                    notice = message
+                    revision++
+                }
+                LaunchedEffect(session) { viewModel.videoFeedback.collect { show(it) } }
+                LaunchedEffect(uiState.errorMessage, modal, session) {
+                    if (!modal && session != null) uiState.errorMessage?.let { show(it); viewModel.clearError() }
+                }
+                LaunchedEffect(revision) {
+                    delay(timeout)
+                    notice = null
+                }
+                CompositionLocalProvider(LocalNotice provides notice, LocalBlocked provides modal) {
+                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .then(if (modal) Modifier.clearAndSetSemantics {} else Modifier)) {
+                        CardBackHandler(
+                            uiState, onKeyboardClose = { viewModel.setKeyboardSheetOpen(false) },
+                            onMediaClose = { viewModel.setMediaSheetOpen(false) },
+                            onDisplayClose = { viewModel.setDisplaySheetOpen(false) },
+                        )
+                        key(session) {
+                            TouchpadScreen(
+                                feedback = ::show,
+                                registerReset = { viewModel.resetPad = it },
+                                onDragLockChange = viewModel::dragLockChanged,
+                                onReleaseFailure = { viewModel.releaseFailed(session) },
+                                uiState = uiState,
+                                onOpenConnectionSheet = viewModel::openConnectionSheet,
+                                onOpenSettingsSheet = viewModel::openSettingsSheet,
+                                onMediaCommand = { action, offset -> viewModel.sendMediaCommand(action, offset, session) },
+                                onToggleKeyboard = viewModel::toggleKeyboardSheet,
+                                onSendMessage = { viewModel.sendTransportMessage(it, session) },
+                                onJumpMedia = { viewModel.jumpToMedia(it, session) },
+                                onVideoKey = { viewModel.sendVideoKey(it, session) },
+                                onToggleMedia = viewModel::toggleMediaSheet,
+                                onToggleDisplays = viewModel::toggleDisplaySheet,
+                            )
+
+                            if (uiState.isDisplaySheetOpen) {
+                                DisplaySheet(
+                                    connected = session != null,
+                                    onBrightness = viewModel::setBrightness,
+                                    state = uiState.displays,
+                                    hapticsEnabled = uiState.hapticsEnabled,
+                                    onJump = viewModel::jumpToDisplay,
+                                    onLock = viewModel::setDisplayLock,
+                                    onRename = viewModel::renameDisplay,
+                                    onClose = { viewModel.setDisplaySheetOpen(false) },
+                                    modifier = Modifier.align(Alignment.BottomCenter),
+                                )
+                            }
+
+                            if (uiState.isMediaSheetOpen) {
+                                MediaSheet(
+                                    onJumpMedia = { viewModel.jumpToMedia(it, session) },
+                                    connected = session != null,
+                                    onAppVolume = viewModel::setAppVolume,
+                                    media = uiState.media,
+                                    hapticsEnabled = uiState.hapticsEnabled,
+                                    onCommand = { action, offset -> viewModel.sendMediaCommand(action, offset, session) },
+                                    onVideoKey = { viewModel.sendVideoKey(it, session) },
+                                    focusVideoForFullscreen = uiState.focusVideoForFullscreen,
+                                    onVolume = { action -> viewModel.sendTransportMessage(MediaMessage(action), session) },
+                                    onSelectSession = viewModel::selectMediaSession,
+                                    onClose = { viewModel.setMediaSheetOpen(false) },
+                                    modifier = Modifier.align(Alignment.BottomCenter),
+                                )
+                            }
+                        }
+                        if (uiState.isKeyboardSheetOpen) key(uiState.currentHost, uiState.currentPort) {
+                            KeyboardSheet(
+                                hapticsEnabled = uiState.hapticsEnabled,
+                                sessionId = session,
+                                shortcuts = uiState.shortcuts,
+                                previewEpoch = uiState.previewEpoch,
+                                onSendMessage = {
+                                    viewModel.resetPad?.invoke(true)
+                                    viewModel.sendTransportMessage(it, session)
+                                },
+                                clipboardAvailable = uiState.clipboardAvailable,
+                                transferBusy = uiState.transferBusy,
+                                transferFeedback = uiState.transferFeedback,
+                                onTransfer = { viewModel.transfer(it, session, clipboard) },
+                                onDraftChange = { viewModel.protectDraft = it },
+                                onClose = { viewModel.setKeyboardSheetOpen(false) },
+                                modifier = Modifier.align(Alignment.BottomCenter),
+                                focusRequest = uiState.keyboardFocusRequest,
+                            )
+                        }
+
+                        if (!panel && !modal) notice?.let {
+                            Notice(it, Modifier.align(Alignment.TopCenter).padding(horizontal = 16.dp).padding(top = 56.dp))
+                        }
                     }
                 }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background),
-                ) {
-                    val session = (uiState.connectionState as? ConnectionState.Connected)?.sessionId
-                    CardBackHandler(
-                        uiState, onKeyboardClose = { viewModel.setKeyboardSheetOpen(false) },
-                        onMediaClose = { viewModel.setMediaSheetOpen(false) },
-                        onDisplayClose = { viewModel.setDisplaySheetOpen(false) },
-                    )
-                    key(session) {
-                        TouchpadScreen(
-                            registerReset = { viewModel.resetPad = it },
-                            onDragLockChange = viewModel::dragLockChanged,
-                            onReleaseFailure = { viewModel.releaseFailed(session) },
-                            uiState = uiState,
-                            onOpenConnectionSheet = viewModel::openConnectionSheet,
-                            onOpenSettingsSheet = viewModel::openSettingsSheet,
-                            onMediaCommand = { action, offset -> viewModel.sendMediaCommand(action, offset, session) },
-                            onToggleKeyboard = viewModel::toggleKeyboardSheet,
-                            onSendMessage = { viewModel.sendTransportMessage(it, session) },
-                            onVideoKey = { viewModel.sendVideoKey(it, session) },
-                            onToggleMedia = viewModel::toggleMediaSheet,
-                            onToggleDisplays = viewModel::toggleDisplaySheet,
-                        )
-
-                        if (uiState.isDisplaySheetOpen) {
-                            DisplaySheet(
-                                state = uiState.displays,
-                                hapticsEnabled = uiState.hapticsEnabled,
-                                onJump = viewModel::jumpToDisplay,
-                                onLock = viewModel::setDisplayLock,
-                                onRename = viewModel::renameDisplay,
-                                onClose = { viewModel.setDisplaySheetOpen(false) },
-                                modifier = Modifier.align(Alignment.BottomCenter),
-                            )
-                        }
-
-                        if (uiState.isMediaSheetOpen) {
-                            MediaSheet(
-                                media = uiState.media,
-                                hapticsEnabled = uiState.hapticsEnabled,
-                                onCommand = { action, offset -> viewModel.sendMediaCommand(action, offset, session) },
-                                onVideoKey = { viewModel.sendVideoKey(it, session) },
-                                focusVideoForFullscreen = uiState.focusVideoForFullscreen,
-                                onVolume = { action -> viewModel.sendTransportMessage(MediaMessage(action), session) },
-                                onSelectSession = viewModel::selectMediaSession,
-                                onClose = { viewModel.setMediaSheetOpen(false) },
-                                modifier = Modifier.align(Alignment.BottomCenter),
-                            )
-                        }
-                    }
-                    if (uiState.isKeyboardSheetOpen) key(uiState.currentHost, uiState.currentPort) {
-                        KeyboardSheet(
-                            hapticsEnabled = uiState.hapticsEnabled,
-                            sessionId = session,
-                            shortcuts = uiState.shortcuts,
-                            previewEpoch = uiState.previewEpoch,
-                            onSendMessage = {
-                                viewModel.resetPad?.invoke(true)
-                                viewModel.sendTransportMessage(it, session)
-                            },
-                            clipboardAvailable = uiState.clipboardAvailable,
-                            transferBusy = uiState.transferBusy,
-                            transferFeedback = uiState.transferFeedback,
-                            onTransfer = { viewModel.transfer(it, session, clipboard) },
-                            onDraftChange = { viewModel.protectDraft = it },
-                            onClose = { viewModel.setKeyboardSheetOpen(false) },
-                            modifier = Modifier.align(Alignment.BottomCenter),
-                            focusRequest = uiState.keyboardFocusRequest,
-                        )
-                    }
-
+                Box {
                     if (uiState.isConnectionSheetOpen) {
                         ConnectionSheet(
                             uiState = uiState,
+                            onReconnect = viewModel::reconnect,
                             onRescan = viewModel::discoverHosts,
                             onConnectToHost = viewModel::connectToHost,
                             onSubmitPin = viewModel::submitPin,

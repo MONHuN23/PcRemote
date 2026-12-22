@@ -53,9 +53,9 @@ def build_media_controller(cfg: ServerConfig) -> MediaController:
         factory = DemoMediaProvider
     elif sys.platform == "win32":
         from .win32_media import WinRtMediaProvider  # imports nothing from winrt until used
-        from .win32_video import find_video_window
+        from .win32_video import find_video_window, locate_media
 
-        return MediaController(WinRtMediaProvider, find_video_window=find_video_window)
+        return MediaController(WinRtMediaProvider, locate=locate_media, find_video_window=find_video_window)
     return MediaController(factory)
 
 

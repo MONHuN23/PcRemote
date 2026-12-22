@@ -1,47 +1,25 @@
 package com.pcremote.client.ui.connection
 
-import com.pcremote.client.data.KeyboardShortcut
-import com.pcremote.client.data.GesturePreferences
-import androidx.compose.foundation.layout.Box
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.TextButton
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import com.pcremote.client.data.ThreeSwipe
-import com.pcremote.client.data.ThreeTap
-import com.pcremote.client.data.TwoTap
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
+import com.pcremote.client.data.*
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.protocol.KeyboardPopupMode
-import com.pcremote.client.ui.UiState
+import com.pcremote.client.ui.*
+import com.pcremote.client.ui.theme.*
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSheet(
     uiState: UiState,
@@ -59,38 +37,13 @@ fun SettingsSheet(
     onDragLockChange: (Boolean) -> Unit = {},
     onFocusVideoForFullscreenChange: (Boolean) -> Unit = {},
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-    ) {
-        SettingsSheetContent(
-            uiState = uiState,
-            onSensitivityChange = onSensitivityChange,
-            onScrollSpeedChange = onScrollSpeedChange,
-            onNaturalScrollChange = onNaturalScrollChange,
-            onHapticsEnabledChange = onHapticsEnabledChange,
+    ModalPanel(onDismiss) {
+        SettingsSheetContent(uiState, onSensitivityChange, onScrollSpeedChange, onNaturalScrollChange,
+            onHapticsEnabledChange, onReconnect, { onDismiss(); onSwitchPc() },
             onKeyboardPopupModeChange = onKeyboardPopupModeChange,
-            onReconnect = {
-                onReconnect()
-                onDismiss()
-            },
-            onSwitchPc = {
-                onDismiss()
-                onSwitchPc()
-            },
-            onShortcutsChange = onShortcutsChange,
-            onGesturesChange = onGesturesChange,
-            onDragLockChange = onDragLockChange,
-            onFocusVideoForFullscreenChange = onFocusVideoForFullscreenChange,
-            onOpenDisplays = {
-                onDismiss()
-                onOpenDisplays()
-            },
-        )
+            onOpenDisplays = { onDismiss(); onOpenDisplays() }, onShortcutsChange = onShortcutsChange,
+            onGesturesChange = onGesturesChange, onDragLockChange = onDragLockChange,
+            onFocusVideoForFullscreenChange = onFocusVideoForFullscreenChange, close = onDismiss)
     }
 }
 
@@ -110,301 +63,136 @@ fun SettingsSheetContent(
     onGesturesChange: (GesturePreferences) -> Unit = {},
     onDragLockChange: (Boolean) -> Unit = {},
     onFocusVideoForFullscreenChange: (Boolean) -> Unit = {},
+    close: () -> Unit = {},
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 8.dp)
-            .navigationBarsPadding()
-            .testTag("settings_sheet"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(
-            text = "Touchpad Settings",
-            style = MaterialTheme.typography.titleLarge,
-        )
-
-        // Pointer Sensitivity
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "Pointer Sensitivity",
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-                Text(
-                    text = String.format(Locale.US, "%.2fx", uiState.sensitivity),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-            Slider(
-                value = uiState.sensitivity,
-                onValueChange = onSensitivityChange,
-                valueRange = 0.5f..2.5f,
-                modifier = Modifier.testTag("slider_sensitivity"),
-            )
-        }
-
-        // Scroll Speed
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "Scroll Speed",
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-                Text(
-                    text = String.format(Locale.US, "%.2fx", uiState.scrollSpeed),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-            Slider(
-                value = uiState.scrollSpeed,
-                onValueChange = onScrollSpeedChange,
-                valueRange = 0.5f..2.5f,
-                modifier = Modifier.testTag("slider_scroll_speed"),
-            )
-        }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-        // Natural Scrolling
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Natural Scrolling",
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-                Text(
-                    text = "Content tracks finger direction",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(
-                checked = uiState.naturalScroll,
-                onCheckedChange = onNaturalScrollChange,
-                modifier = Modifier.testTag("switch_natural_scroll"),
-            )
-        }
-
-        Text("Gestures", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "Tap to click, hold to drag, slide two fingers to scroll. Pinch or spread to zoom the page.",
-            style = MaterialTheme.typography.bodySmall,
-        )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Double tap to lock drag", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    if (!uiState.dragLockEnabled) "Classic clicks. Hold the second tap and move to drag." else "Lift to reposition. Tap to drop. Single clicks wait briefly.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            Switch(uiState.dragLockEnabled, onDragLockChange, Modifier.testTag("switch_drag_lock"))
-        }
-
-        val gestures = uiState.gestures
-        GesturePicker("Two-finger tap", gestures.twoTap, TwoTap.entries, { it.label }) {
-            onGesturesChange(gestures.copy(twoTap = it))
-        }
-        GesturePicker("Three-finger tap", gestures.threeTap, ThreeTap.entries, { it.label }) {
-            onGesturesChange(gestures.copy(threeTap = it))
-        }
-        GesturePicker("Three-finger swipe", gestures.swipe, ThreeSwipe.entries, { it.label }) {
-            onGesturesChange(gestures.copy(swipe = it))
-        }
-        Text("Tap fingers together and lift. Swipe left for the first action, right for the second.",
-            style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = { onGesturesChange(GesturePreferences()) }) { Text("Reset gestures") }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Focus video for fullscreen", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    "Bring the playing video’s window forward on its current screen.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(
-                checked = uiState.focusVideoForFullscreen,
-                onCheckedChange = onFocusVideoForFullscreenChange,
-                modifier = Modifier.testTag("focus_video_for_fullscreen"),
-            )
-        }
-
-        ShortcutSettings(uiState.shortcuts, onShortcutsChange)
-
-        // Haptic Feedback
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Haptic Feedback",
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-                Text(
-                    text = "Tactile ticks for taps, drags, and controls",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(
-                checked = uiState.hapticsEnabled,
-                onCheckedChange = onHapticsEnabledChange,
-                modifier = Modifier.testTag("switch_haptics"),
-            )
-        }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-        KeyboardPopupModeSelector(
-            mode = uiState.keyboardPopupMode,
-            onModeChange = onKeyboardPopupModeChange,
-        )
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-        if (uiState.connectionState is ConnectionState.Connected && uiState.displays.supported) {
-            DisplaysRow(uiState = uiState, onOpenDisplays = onOpenDisplays)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            OutlinedButton(
-                onClick = onReconnect,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("btn_reconnect"),
-            ) {
-                Text("Reconnect")
-            }
-            Button(
-                onClick = onSwitchPc,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("btn_switch_pc"),
-            ) {
-                Text("Switch PC")
-            }
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
+    var detail by rememberSaveable { mutableStateOf(false) }
+    val scroll = rememberScrollState()
+    if (detail) {
+        ShortcutSettings(uiState.shortcuts, { onShortcutsChange(it); detail = false }) { detail = false }
+        return
     }
-}
-
-/** Settings entry for the Displays card (also reachable from the top bar with 2+ screens). */
-@Composable
-private fun DisplaysRow(uiState: UiState, onOpenDisplays: () -> Unit) {
-    val displays = uiState.displays
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "Displays",
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                text = displays.lockedDisplay?.let { "Cursor locked to ${it.label}" }
-                    ?: if (displays.available && displays.displays.isNotEmpty()) {
-                        "${displays.displays.size} on the PC · jump or lock the cursor"
-                    } else {
-                        "Jump the cursor to a screen or lock it there"
-                    },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    Column(modifier.testTag("settings_sheet")) {
+        PanelHeader {
+            Text("Settings", Modifier.weight(1f), style = Title)
+            Close("close_settings", close)
         }
-        OutlinedButton(
-            onClick = onOpenDisplays,
-            modifier = Modifier.testTag("btn_open_displays"),
-        ) {
-            Text("Choose")
+        Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
+            Heading("Touchpad")
+            Level("Pointer sensitivity", "%.2f×".format(Locale.ROOT, uiState.sensitivity),
+                uiState.sensitivity, .5f..2.5f, "slider_sensitivity", onSensitivityChange)
+            Level("Scroll speed", "%.2f×".format(Locale.ROOT, uiState.scrollSpeed),
+                uiState.scrollSpeed, .5f..2.5f, "slider_scroll_speed", onScrollSpeedChange)
+            Toggle("Natural scrolling", "Content follows your fingers", "switch_natural_scroll",
+                uiState.naturalScroll, onNaturalScrollChange)
+            Toggle("Haptic feedback", "Vibrate for taps, drags and controls", "switch_haptics",
+                uiState.hapticsEnabled, onHapticsEnabledChange)
+            Heading("Gestures", divider = true)
+            val gestures = uiState.gestures
+            GesturePicker("Two-finger tap", gestures.twoTap, TwoTap.entries, { it.label }) {
+                onGesturesChange(gestures.copy(twoTap = it))
+            }
+            GesturePicker("Three-finger tap", gestures.threeTap, ThreeTap.entries, { it.label }) {
+                onGesturesChange(gestures.copy(threeTap = it))
+            }
+            GesturePicker("Three-finger swipe", gestures.swipe, ThreeSwipe.entries, { it.label }) {
+                onGesturesChange(gestures.copy(swipe = it))
+            }
+            Toggle("Double tap to lock drag", if (uiState.dragLockEnabled)
+                "Lift to reposition. Tap to drop. Single clicks wait briefly."
+                else "Lift to reposition. Tap to drop.", "switch_drag_lock",
+                uiState.dragLockEnabled, onDragLockChange)
+            Text("Tap to click. Hold to drag. Slide two fingers to scroll. Pinch or spread to zoom.",
+                color = TextSecondary, style = Detail)
+            ActionTile("Reset gestures", flat = true, ink = AccentBlue) { onGesturesChange(GesturePreferences()) }
+
+            Heading("Keyboard", divider = true)
+            val mode = uiState.keyboardPopupMode
+            val options = listOf(KeyboardPopupMode.DISABLED to "Off", KeyboardPopupMode.MANUAL to "Manual",
+                KeyboardPopupMode.SMART to "Smart")
+            val modeLabel = options.first { it.first == mode }.second
+            var modeOpen by remember { mutableStateOf(false) }
+            val description = when (mode) {
+                KeyboardPopupMode.DISABLED -> "No automatic opening or hints."
+                KeyboardPopupMode.MANUAL -> "Show a dot when a PC field is focused."
+                KeyboardPopupMode.SMART -> "Open on text-field clicks or Ctrl+T / Ctrl+L."
+            }
+            PreferenceRow("Auto keyboard", description, Modifier, detailTag = "popup_mode_description") {
+                Box {
+                    ActionTile("Auto keyboard, $modeLabel", Modifier.testTag("popup_mode_picker"),
+                        Icons.Default.ExpandMore, modeLabel, padding = 8.dp, trailingIcon = true) { modeOpen = true }
+                    ChoiceMenu(modeOpen, { modeOpen = false }) {
+                        options.forEach { (option, label) ->
+                            DropdownMenuItem({ Text(label) }, {
+                                modeOpen = false
+                                onKeyboardPopupModeChange(option)
+                            }, Modifier.testTag("popup_mode_${option.name.lowercase()}")
+                                .semantics { selected = option == mode },
+                                trailingIcon = { if (option == mode) Icon(Icons.Default.Done, null) })
+                        }
+                        Text("PC settings can limit this.", Modifier.padding(horizontal = 16.dp),
+                            color = TextSecondary, style = Detail)
+                    }
+                }
+            }
+            PreferenceRow("Keyboard shortcuts", "${uiState.shortcuts.size} of 5 pinned",
+                Modifier.clickable(role = Role.Button) { detail = true }) { Icon(Icons.Default.ChevronRight, null, tint = TextSecondary) }
+
+            Heading("Video and displays", divider = true)
+            Toggle("Focus video for fullscreen",
+                "Bring the selected video window forward for fullscreen.",
+                "focus_video_for_fullscreen", uiState.focusVideoForFullscreen, onFocusVideoForFullscreenChange)
+            if (uiState.connectionState is ConnectionState.Connected) {
+                if (uiState.focusVideoForFullscreen && !uiState.media.canTargetFullscreen)
+                    Text("Targeting unavailable on this PC.", color = TextSecondary, style = Detail)
+                if (uiState.displays.supported) {
+                    val summary = uiState.displays.lockedDisplay?.let { "Cursor locked to ${it.label}" }
+                        ?: "${uiState.displays.displays.size} displays"
+                    PreferenceRow("Displays", summary,
+                        Modifier.testTag("btn_open_displays").clickable(role = Role.Button, onClick = onOpenDisplays)) {
+                        Icon(Icons.Default.ChevronRight, null, tint = TextSecondary)
+                    }
+                }
+            }
+            Heading("Connection", divider = true)
+            PreferenceRow(if (uiState.currentHost == null) "Connect to PC" else "Switch PC",
+                uiState.hostname ?: uiState.connectionState.status,
+                Modifier.testTag("btn_switch_pc").clickable(role = Role.Button, onClick = onSwitchPc)) {
+                Icon(Icons.Default.ChevronRight, null, tint = TextSecondary)
+            }
         }
     }
 }
 
-private data class PopupModeOption(
-    val mode: KeyboardPopupMode,
-    val label: String,
-    val description: String,
-)
-
-private val POPUP_MODE_OPTIONS = listOf(
-    PopupModeOption(
-        KeyboardPopupMode.DISABLED,
-        "Off",
-        "Never opens by itself. The PC doesn't watch for text fields.",
-    ),
-    PopupModeOption(
-        KeyboardPopupMode.MANUAL,
-        "Manual",
-        "Never opens by itself; the Keyboard button shows a dot when a PC text field is focused.",
-    ),
-    PopupModeOption(
-        KeyboardPopupMode.SMART,
-        "Smart",
-        "Opens when you tap into a text field or press Ctrl+T / Ctrl+L. Buttons that only move " +
-            "focus (e.g. a sidebar menu) just show the dot.",
-    ),
-)
-
-/** Off / Manual / Smart choice for the automatic phone keyboard (M5.1). */
 @Composable
-private fun KeyboardPopupModeSelector(
-    mode: KeyboardPopupMode,
-    onModeChange: (KeyboardPopupMode) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text = "Auto Keyboard",
-            style = MaterialTheme.typography.bodyLarge,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (option in POPUP_MODE_OPTIONS) {
-                FilterChip(
-                    selected = option.mode == mode,
-                    onClick = { onModeChange(option.mode) },
-                    label = { Text(option.label) },
-                    modifier = Modifier.testTag("popup_mode_${option.mode.name.lowercase()}"),
-                )
-            }
+private fun Heading(label: String, divider: Boolean = false) {
+    if (divider) HorizontalDivider(Modifier.padding(vertical = 16.dp), color = SlateBorder)
+    Text(label.uppercase(Locale.ROOT), Modifier.padding(bottom = 8.dp), color = TextSecondary,
+        style = Category)
+}
+
+@Composable
+private fun Toggle(name: String, detail: String, tag: String, checked: Boolean, change: (Boolean) -> Unit) {
+    PreferenceRow(name, detail, Modifier.testTag(tag).toggleable(checked, role = Role.Switch, onValueChange = change)) {
+        Switch(checked, null, colors = SwitchDefaults.colors(
+            checkedThumbColor = OnAccent, checkedTrackColor = AccentBlue,
+            uncheckedThumbColor = TextSecondary, uncheckedTrackColor = ButtonSurface,
+            uncheckedBorderColor = ButtonSurface,
+        ))
+    }
+}
+
+@Composable
+private fun PreferenceRow(name: String, detail: String, modifier: Modifier,
+    detailTag: String? = null, end: @Composable () -> Unit) {
+    Row(modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 8.dp),
+        Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(name, style = Body)
+            if (detail.isNotEmpty()) Text(detail, Modifier.padding(top = 4.dp)
+                .then(if (detailTag == null) Modifier else Modifier.testTag(detailTag)),
+                color = TextSecondary, style = Detail)
         }
-        Text(
-            text = POPUP_MODE_OPTIONS.first { it.mode == mode }.description,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.testTag("popup_mode_description"),
-        )
+        end()
     }
 }
 
@@ -412,14 +200,13 @@ private fun KeyboardPopupModeSelector(
 private fun <T> GesturePicker(title: String, current: T, options: List<T>, label: (T) -> String, choose: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        TextButton(onClick = { open = true }) { Text("$title · ${label(current)}") }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            options.forEach { option ->
-                DropdownMenuItem(text = { Text(label(option)) }, onClick = {
-                    open = false
-                    choose(option)
-                })
-            }
+        PreferenceRow(title, label(current), Modifier.clickable(role = Role.Button) { open = true }) {
+            Icon(Icons.Default.ExpandMore, null, tint = TextSecondary)
+        }
+        ChoiceMenu(open, { open = false }) {
+            for (option in options) ChoiceRow(label(option), option == current) { open = false; choose(option) }
+            if (title == "Three-finger swipe") Text("Swipe left for the first action and right for the second.",
+                Modifier.padding(horizontal = 16.dp), color = TextSecondary, style = Detail)
         }
     }
 }

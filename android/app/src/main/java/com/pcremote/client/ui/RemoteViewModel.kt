@@ -30,6 +30,8 @@ import com.pcremote.client.protocol.MediaSessionMessage
 import com.pcremote.client.protocol.MediaStateMessage
 import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.protocol.RenameDisplayMessage
+import com.pcremote.client.protocol.SetAppVolumeMessage
+import com.pcremote.client.protocol.SetBrightnessMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -61,6 +63,8 @@ data class MediaUiState(
     /** Monotonic time (ms) the sessions were received: positions advance from here. */
     val receivedAtMs: Long = 0L,
 ) {
+    val multipleSources: Boolean get() = sessions.count { it.isPlaying || it.status == "paused" } > 1
+    val followCursor: Boolean get() = multipleSources && pinnedSession == null
     val targetSession: MediaSessionInfo? get() = sessions.firstOrNull { it.id == target }
 }
 
@@ -89,6 +93,7 @@ data class UiState(
     val currentPort: Int = ProtocolConstants.DEFAULT_WS_PORT,
     val discoveredHosts: List<DiscoveredHost> = emptyList(),
     val isScanning: Boolean = false,
+    val scanFailed: Boolean = false,
     val sensitivity: Float = 1.0f,
     val scrollSpeed: Float = 1.0f,
     val naturalScroll: Boolean = true,
@@ -232,7 +237,7 @@ class RemoteViewModel(
                         _uiState.update { it.copy(isConnectionSheetOpen = false) }
                         connectToHost(settings.lastHost, settings.lastPort, settings.savedPin)
                     } else {
-                        _uiState.update { it.copy(isConnectionSheetOpen = true) }
+                        _uiState.update { it.copy(isConnectionSheetOpen = true, isSettingsSheetOpen = false) }
                         discoverHosts()
                     }
                 }
@@ -272,6 +277,7 @@ class RemoteViewModel(
                         is ConnectionState.PinRequired -> state.copy(
                             connectionState = newState,
                             isConnectionSheetOpen = true,
+                            isSettingsSheetOpen = false,
                             errorMessage = newState.errorMessage,
                         )
 
@@ -441,7 +447,7 @@ class RemoteViewModel(
 
     fun discoverHosts() {
         discoverJob?.cancel()
-        _uiState.update { it.copy(isScanning = true) }
+        _uiState.update { it.copy(isScanning = true, scanFailed = false) }
         discoverJob = viewModelScope.launch {
             try {
                 val hosts = discoverHostsFn()
@@ -449,7 +455,7 @@ class RemoteViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
-                _uiState.update { it.copy(isScanning = false) }
+                _uiState.update { it.copy(isScanning = false, scanFailed = true) }
             }
         }
     }
@@ -487,7 +493,6 @@ class RemoteViewModel(
                 currentHost = trimmedHost,
                 currentPort = port,
                 errorMessage = null,
-                isConnectionSheetOpen = false,
             )
         }
 
@@ -496,7 +501,7 @@ class RemoteViewModel(
 
     fun submitPin(pin: String) {
         val cleanPin = pin.trim()
-        if (cleanPin.isEmpty()) {
+        if (cleanPin.length != 4 || cleanPin.any { it !in '0'..'9' }) {
             _uiState.update { it.copy(errorMessage = "Enter the 4-digit PIN") }
             return
         }
@@ -530,7 +535,7 @@ class RemoteViewModel(
 
     fun openConnectionSheet() {
         leaveContext()
-        _uiState.update { it.copy(isConnectionSheetOpen = true) }
+        _uiState.update { it.copy(isConnectionSheetOpen = true, isSettingsSheetOpen = false) }
         discoverHosts()
     }
 
@@ -540,7 +545,7 @@ class RemoteViewModel(
 
     fun openSettingsSheet() {
         leaveContext()
-        _uiState.update { it.copy(isSettingsSheetOpen = true) }
+        _uiState.update { it.copy(isSettingsSheetOpen = true, isConnectionSheetOpen = false) }
     }
 
     fun dismissSettingsSheet() {
@@ -606,7 +611,8 @@ class RemoteViewModel(
         val media = _uiState.value.media
         if (!media.supported) return false
         val session = media.pinnedSession ?: media.target
-        val message = MediaSessionMessage(action = action, session = session, offset = offsetSeconds)
+        val message = MediaSessionMessage(action = action, session = session, offset = offsetSeconds,
+            followCursor = media.followCursor)
         if (!sendTransportMessage(message, expectedSession)) return false
         if (action == MediaSessionAction.PLAY_PAUSE) {
             // Instant feedback; the PC's answer (a moment later) has the final word.
@@ -634,7 +640,8 @@ class RemoteViewModel(
             KeyMessage("escape") -> MediaSessionAction.EXIT_FULLSCREEN
             else -> null
         }
-        if (!state.focusVideoForFullscreen || action == null) return sendTransportMessage(message, expectedSession)
+        val contextual = state.media.multipleSources && state.media.canTargetFullscreen
+        if ((!state.focusVideoForFullscreen && !contextual) || action == null) return sendTransportMessage(message, expectedSession)
         if (expectedSession == null || (state.connectionState as? ConnectionState.Connected)?.sessionId != expectedSession) {
             return false
         }
@@ -647,7 +654,7 @@ class RemoteViewModel(
             )
             return false
         }
-        return sendTransportMessage(MediaSessionMessage(action, session = id), expectedSession)
+        return sendTransportMessage(MediaSessionMessage(action, session = id, followCursor = state.media.followCursor), expectedSession)
     }
 
     /** Pin a session (tap on its chip); null or the pinned one again = automatic choice. */
@@ -668,7 +675,28 @@ class RemoteViewModel(
         return true
     }
 
+    fun jumpToMedia(id: String, expectedSession: String?): Boolean {
+        val state = _uiState.value
+        if (expectedSession == null || (state.connectionState as? ConnectionState.Connected)?.sessionId != expectedSession) {
+            return false
+        }
+        val source = state.media.sessions.firstOrNull { it.id == id && (it.isPlaying || it.status == "paused") }
+        if (source == null || !state.media.supported || !state.media.available) {
+            _videoFeedback.tryEmit("The selected video is no longer available.")
+            return false
+        }
+        if (!source.canJump) {
+            _videoFeedback.tryEmit("Can’t locate ${source.app}. Show the playing tab or player window on the PC.")
+            return false
+        }
+        return sendTransportMessage(MediaSessionMessage(MediaSessionAction.JUMP, session = id), expectedSession)
+    }
+
     private fun onMediaState(msg: MediaStateMessage) {
+        if (msg.result == "jump_failed") {
+            _videoFeedback.tryEmit("Couldn’t locate that player. Make its window visible and try again.")
+            return
+        }
         if (msg.result?.startsWith("fullscreen_") == true) {
             val hint = when (msg.result) {
                 "fullscreen_ok" -> return
@@ -757,6 +785,32 @@ class RemoteViewModel(
         // Instant feedback; the PC's answer has the final word.
         _uiState.update { it.copy(displays = it.displays.copy(locked = if (lock) id else null)) }
         return true
+    }
+
+    fun setBrightness(id: String, value: Int) {
+        val state = _uiState.value.displays
+        if (state.supported && state.available && value in 0..100 &&
+            state.displays.any { it.id == id && it.brightness?.let { level -> level in 0..100 } == true }) {
+            if (sendTransportMessage(SetBrightnessMessage(id, value))) {
+                _uiState.update { state ->
+                    val displays = state.displays.displays.map { if (it.id == id) it.copy(brightness = value) else it }
+                    state.copy(displays = state.displays.copy(displays = displays))
+                }
+            }
+        }
+    }
+
+    fun setAppVolume(id: String, value: Int) {
+        val target = _uiState.value.media.targetSession
+        if (target?.id == id && target.appVolume?.let { it in 0..100 } == true &&
+            value in 0..100 && _uiState.value.media.available && _uiState.value.media.supported) {
+            if (sendTransportMessage(SetAppVolumeMessage(id, value, _uiState.value.media.followCursor))) {
+                _uiState.update { state ->
+                    val sessions = state.media.sessions.map { if (it.id == id) it.copy(appVolume = value) else it }
+                    state.copy(media = state.media.copy(sessions = sessions))
+                }
+            }
+        }
     }
 
     /** Update the nickname immediately, then replace it with the next list from the PC. */
@@ -894,7 +948,7 @@ class RemoteViewModel(
     ): Boolean {
         if (session != (_uiState.value.connectionState as? ConnectionState.Connected)?.sessionId) return false
         if (session == null || !transport.send(message, session)) {
-            _uiState.update { it.copy(errorMessage = "Disconnected · tap connection badge") }
+            _uiState.update { it.copy(errorMessage = "Disconnected · tap connection status") }
             return false
         }
         if (message is ClickMessage || message is KeyMessage) droppedAt = null

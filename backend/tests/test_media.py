@@ -396,6 +396,20 @@ async def test_server_without_media_answers_unavailable() -> None:
         await srv.stop()
 
 
+@pytest.mark.parametrize("caption,expected", [
+    ("Cat video -- Brave", True),
+    ("(12) Cat video - YouTube -- Brave", True),
+    ("(99+) Cat video -- Brave", True),
+    ("Other Cat video -- Brave", False),
+    ("Cat video sequel -- Brave", False),
+    ("Cat video -- Brave extra", False),
+])
+def test_brave_window_title(caption: str, expected: bool) -> None:
+    from pcremote.win32_video import _title_matches
+
+    assert _title_matches(caption, "Cat video") is expected
+
+
 def test_video_window_uses_browser_and_title_instead_of_foreground_or_z_order() -> None:
     windows = {
         1: ("Cat video - YouTube - Google Chrome", "notepad.exe"),
@@ -419,8 +433,22 @@ def test_video_window_uses_browser_and_title_instead_of_foreground_or_z_order() 
             GetForegroundWindow=lambda: 2,
         ),
     )
+    from pcremote.win32_video import locate_media
+
+    def monitor(handle: int, info: Any) -> bool:
+        info._obj.rcMonitor = RECT(-1920, 0, 0, 1080)
+        return True
+
+    api.user32.MonitorFromWindow = lambda hwnd, flags: 1
+    api.user32.GetMonitorInfoW = monitor
+    api.user32.GetCursorPos = lambda point: setattr(point._obj, "x", -1) or True
+    located = locate_media(CHROME, api=api)
+    assert located.under_cursor and located.monitor_center == (-960, 540)
     match = find_video_window(CHROME, api=api)
     assert match is not None and match.hwnd == 3 and not match.is_foreground()
+    windows[5] = ("Artist - Song", "spotify.exe")
+    assert locate_media(SPOTIFY, api=api).under_cursor
+    assert find_video_window(SPOTIFY, api=api) is None
     windows[4] = windows[3]
     assert find_video_window(CHROME, api=api) is None
     windows.pop(4)
@@ -490,7 +518,7 @@ async def test_server_fullscreen_requires_matching_session_and_confirmed_focus()
             srv,
             {"type": "media_session", "action": "query"},
             {"type": "media_session", "action": "toggle_fullscreen", "session": CHROME.id},
-            {"type": "media_session", "action": "exit_fullscreen", "session": CHROME.id},
+            {"type": "media_session", "action": "exit_fullscreen", "session": SPOTIFY.id, "follow_cursor": True},
             {"type": "media_session", "action": "toggle_fullscreen", "session": "stale.exe"},
             {"type": "media_session", "action": "exit_fullscreen", "session": SPOTIFY.id},
         )
@@ -739,3 +767,66 @@ async def test_build_media_controller_choices(monkeypatch: pytest.MonkeyPatch) -
     real = build_media_controller(ServerConfig())
     assert real.enabled  # winrt itself is only imported on the worker thread, lazily
     real.close()
+
+
+@pytest.mark.asyncio
+async def test_cursor_routing_rechecks_paused_source_for_each_action() -> None:
+    local = CHROME.id
+    volumes = []
+
+    class Mixer(FakeProvider):
+        def app_volume(self, session: MediaSession, value: int | None = None) -> int:
+            if value is not None:
+                volumes.append((session.id, value))
+            return 50
+
+    provider = Mixer([CHROME, replace(SPOTIFY, can_seek=True)])
+    controller = MediaController(lambda: provider, settle_delay=0,
+        locate=lambda s: replace(s, under_cursor=s.id == local),
+        find_video_window=lambda s: None)
+    try:
+        state = await controller.handle(MediaSessionMessage("query"))
+        assert state and state.target == CHROME.id
+        local = SPOTIFY.id
+        for action, offset in (("play_pause", 0.0), ("seek", 15.0)):
+            command = MediaSessionMessage(action, CHROME.id, offset, follow_cursor=True)
+            assert parse_client_message(serialize_client_message(command)) == command
+            await controller.handle(command)
+            assert provider.calls[-1][0] == SPOTIFY.id
+        await controller.set_app_volume(CHROME.id, 35, True)
+        assert volumes == [(SPOTIFY.id, 35)]
+        await controller.handle(MediaSessionMessage("pause", CHROME.id))
+        assert provider.calls[-1][0] == CHROME.id
+        provider.items = [CHROME]
+        state = await controller.handle(MediaSessionMessage("query"))
+        assert state and state.target == CHROME.id
+    finally:
+        controller.close()
+
+
+@pytest.mark.asyncio
+async def test_media_jump_rechecks_exact_paused_session_and_lock() -> None:
+    from pcremote.display_backend import MockDisplayController
+
+    with pytest.raises(ProtocolError):
+        parse_client_message('{"type":"media_session","action":"jump"}')
+    provider = FakeProvider([CHROME, replace(SPOTIFY, monitor_center=(-1280, 720))])
+    srv = await _server(MediaController(lambda: provider))
+    srv.displays = MockDisplayController()
+    try:
+        jump = {"type": "media_session", "action": "jump", "session": SPOTIFY.id}
+        snapshot, lock, moved, missing, unknown = await _session_frames(
+            srv, {"type": "media_session", "action": "query"},
+            {"type": "focus_display", "id": "mock-main", "lock": True, "jump": True},
+            jump, dict(jump, session="gone"), dict(jump, session=CHROME.id),
+        )
+        assert snapshot["sessions"][1]["can_jump"]
+        assert lock["locked"] == "mock-main"
+        assert moved["type"] == "displays" and moved["locked"] is None
+        assert missing["result"] == unknown["result"] == "jump_failed"
+        assert isinstance(srv.input, LoggingMockInputController)
+        assert [e for e in srv.input.events if e[0] == "warp"] == [
+            ("warp", 1280, 720), ("warp", -1280, 720)]
+        assert not provider.calls
+    finally:
+        await srv.stop()

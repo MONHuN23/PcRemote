@@ -19,6 +19,7 @@ def start_tray(
     on_quit: Callable[[], None],
     *,
     on_open: Callable[[], None] | None = None,
+    status_text: Callable[[], str] | None = None,
 ) -> Any | None:
     """Start a tray icon in a background thread; return it, or None (console fallback).
 
@@ -38,9 +39,13 @@ def start_tray(
     def current_pin() -> str | None:
         return pin() if callable(pin) else pin
 
-    def quit_clicked(icon: Any, _item: Any) -> None:
-        icon.stop()
+    def quit_clicked(_icon: Any, _item: Any) -> None:
+        # Both GUI and console runners own the icon and stop it in finally.
         on_quit()
+
+    def status_label(_item: Any) -> str:
+        text = status_text() if status_text else ("Connected" if is_connected() else "Waiting")
+        return f"Status: {text}"
 
     items = []
     if on_open is not None:
@@ -48,15 +53,14 @@ def start_tray(
         items.append(pystray.Menu.SEPARATOR)
     items += [
         pystray.MenuItem(f"PC: {hostname}", None, enabled=False),
-        pystray.MenuItem(lambda _i: "Status: connected" if is_connected() else "Status: waiting",
-                         None, enabled=False),
+        pystray.MenuItem(status_label, None, enabled=False),
         pystray.MenuItem(lambda _i: f"PIN: {current_pin()}", None, enabled=False,
                          visible=lambda _i: bool(current_pin())),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Quit", quit_clicked),
     ]
-    icon = pystray.Icon("pcremote", image, "PcRemote", pystray.Menu(*items))
     try:
+        icon = pystray.Icon("pcremote", image, "PcRemote", pystray.Menu(*items))
         icon.run_detached()
     except Exception as exc:  # no display / unsupported backend
         log.warning("tray unavailable (%s); continuing without it", exc)

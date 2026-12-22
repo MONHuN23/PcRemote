@@ -40,7 +40,7 @@ _NEEDS: dict[str, str] = {
 
 # Friendly names for common AppUserModelIDs / exe names (lower-case keys).
 _KNOWN_APPS: dict[str, str] = {
-    "chrome": "Chrome", "msedge": "Edge", "firefox": "Firefox",
+    "chrome": "Chrome", "chromehtml": "Chrome", "msedge": "Edge", "msedgehtm": "Edge", "firefox": "Firefox",
     "308046b0af4a39cb": "Firefox", "6f193ccc56814779": "Firefox",  # Firefox installs
     "opera": "Opera", "brave": "Brave", "bravehtml": "Brave", "vivaldi": "Vivaldi", "spotify": "Spotify",
     "vlc": "VLC", "zunevideo": "Movies & TV", "zunemusic": "Media Player",
@@ -51,6 +51,8 @@ class MediaProvider(Protocol):
     """Blocking access to the OS media sessions (always called from one thread)."""
 
     def sessions(self) -> list[MediaSession]: ...
+
+    def app_volume(self, session: MediaSession, value: int | None = None) -> int | None: ...
 
     def control(self, session_id: str, action: str, offset: float = 0.0) -> bool:
         """Send ``action`` to a session from the last ``sessions()``; True if accepted."""
@@ -92,7 +94,8 @@ def friendly_app_name(app_id: str) -> str:
 def pick_target(sessions: Sequence[MediaSession], requested: str | None) -> MediaSession | None:
     """Which session a command goes to.
 
-    The phone's explicit choice wins while it exists. Otherwise: the only
+    An explicit choice wins. Prefer local playing/paused sessions, then
+    all playing/paused sessions. Within that group prefer the only
     playing session; with several playing, Windows' current one (what the
     keyboard media keys control); else any playing one; else the current one;
     else the first.
@@ -101,6 +104,9 @@ def pick_target(sessions: Sequence[MediaSession], requested: str | None) -> Medi
         for s in sessions:
             if s.id == requested:
                 return s
+    active = [s for s in sessions if s.status in ("playing", "paused")]
+    local = [s for s in active if s.under_cursor]
+    sessions = local or active or sessions
     playing = [s for s in sessions if s.status == "playing"]
     if len(playing) == 1:
         return playing[0]
@@ -152,11 +158,17 @@ class DemoMediaProvider:
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
+        self._volume = 55
         self._episode = 1
         self._duration = 600.0
         self._pos = 42.0
         self._playing = True
         self._since = clock()
+
+    def app_volume(self, session: MediaSession, value: int | None = None) -> int | None:
+        if value is not None:
+            self._volume = value
+        return self._volume
 
     def _position(self) -> float:
         if self._playing:
@@ -174,6 +186,7 @@ class DemoMediaProvider:
             artist="Dry run (nothing is really playing)",
             status="playing" if self._playing else "paused",
             position=self._position(), duration=self._duration,
+            monitor_center=(4480, 1080),  # dry-run TV
             can_play_pause=True, can_seek=True, can_next=True,
             can_previous=self._episode > 1, current=True,
         )]
@@ -219,8 +232,10 @@ class MediaController:
         settle_delay: float = SETTLE_DELAY_S,
         retry_after: float = RETRY_UNAVAILABLE_S,
         clock: Callable[[], float] = time.monotonic,
+        locate: Callable[[MediaSession], MediaSession] | None = None,
         find_video_window: Callable[[MediaSession], VideoWindow | None] | None = None,
     ) -> None:
+        self._locate = locate
         self._factory = provider_factory
         self._timeout = timeout
         self._settle = settle_delay
@@ -239,6 +254,29 @@ class MediaController:
     @property
     def enabled(self) -> bool:
         return self._executor is not None
+
+    def _sessions(self, provider: MediaProvider) -> list[MediaSession]:
+        sessions = provider.sessions()
+        if self._locate:
+            for index, session in enumerate(sessions):
+                if session.status in ("playing", "paused"):
+                    try:
+                        sessions[index] = self._locate(session)
+                    except Exception:
+                        log.debug("Media monitor unavailable", exc_info=True)
+        return [replace(s, can_jump=True) if s.monitor_center is not None else s for s in sessions]
+
+    async def set_app_volume(self, session_id: str, value: int, follow_cursor: bool = False) -> None:
+        def apply() -> None:
+            provider = self._ensure_provider()
+            if provider is not None:
+                sessions = self._sessions(provider) if follow_cursor else provider.sessions()
+                target = pick_target(sessions, None if follow_cursor else session_id)
+                if target and (follow_cursor or target.id == session_id) and target.status in ("playing", "paused"):
+                    provider.app_volume(target, value)
+
+        if self._executor is not None:
+            await asyncio.get_running_loop().run_in_executor(self._executor, apply)
 
     def warm_up(self) -> None:
         """Connect to the OS media service in the background, so the first request is quick."""
@@ -317,9 +355,15 @@ class MediaController:
 
     def _snapshot(self, provider: MediaProvider, requested: str | None,
                   result: str | None) -> MediaStateMessage:
-        sessions = order_sessions(provider.sessions())
+        sessions = order_sessions(self._sessions(provider))
         target = pick_target(sessions, requested)
         fullscreen = None
+        if target is not None and target.status in ("playing", "paused"):
+            try:
+                volume = provider.app_volume(target)
+                sessions[sessions.index(target)] = replace(target, app_volume=volume)
+            except Exception:
+                log.debug("Could not read app volume", exc_info=True)
         if self._find_video_window is not None and target is not None and target.status in ("playing", "paused"):
             try:
                 window = self._find_video_window(target)
@@ -338,7 +382,8 @@ class MediaController:
             if provider is None or self._find_video_window is None:
                 return fullscreen_reply("unavailable")
             try:
-                target = next((s for s in provider.sessions() if s.id == msg.session), None)
+                target = (pick_target(self._sessions(provider), None) if msg.follow_cursor else
+                          next((s for s in provider.sessions() if s.id == msg.session), None))
                 if target is None or target.status not in ("playing", "paused"):
                     return fullscreen_reply("no_session")
                 window = self._find_video_window(target)
@@ -350,7 +395,15 @@ class MediaController:
             return MediaStateMessage(available=False,
                                      result=None if msg.action == "query" else "unavailable")
         try:
-            state = self._snapshot(provider, msg.session, None)
+            if msg.action == "jump":
+                # Never substitute another player if the chosen session vanished.
+                match = next((s for s in self._sessions(provider)
+                              if s.id == msg.session and s.status in ("playing", "paused")
+                              and s.monitor_center is not None), None)
+                if match is None:
+                    return MediaStateMessage(available=True, result="jump_failed")
+                return MediaStateMessage(available=True, sessions=(match,), target=match.id)
+            state = self._snapshot(provider, None if msg.follow_cursor else msg.session, None)
             if msg.action == "query":
                 return state
             target = next((s for s in state.sessions if s.id == state.target), None)

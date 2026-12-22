@@ -136,6 +136,9 @@ class KeyboardSheetTest {
         // Verify all shortcut pills
         transport.clearSentMessages()
         val expectedPills = listOf(
+            "key_paste" to KeyMessage("v", listOf(KeyModifier.CTRL)),
+            "key_cut" to KeyMessage("x", listOf(KeyModifier.CTRL)),
+            "key_undo" to KeyMessage("z", listOf(KeyModifier.CTRL)),
             "key_copy" to KeyMessage("c", listOf(KeyModifier.CTRL)),
             "key_select_all" to KeyMessage("a", listOf(KeyModifier.CTRL)),
             "key_escape" to KeyMessage("escape"),
@@ -282,7 +285,7 @@ class KeyboardSheetTest {
         live.performClick()
         composeRule.onNodeWithTag("key_select_all").performClick()
         assertEquals("", live.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
-        composeRule.onNodeWithTag("keyboard_mode_toggle").performClick()
+        composeRule.onNodeWithTag("keyboard_smart").performClick()
         smart.assertTextEquals("keep this")
         assertEquals(listOf(KeyboardShortcut.COPY.message, TextMessage("é😀"), KeyboardShortcut.SELECT_ALL.message), sent)
     }
@@ -404,8 +407,12 @@ class KeyboardSheetTest {
                 }
             }
         }
-        for (tag in listOf("keyboard_send_button", "pc_edit", "btn_close_keyboard")) {
+        composeRule.onNodeWithTag("btn_close_keyboard").assertIsDisplayed()
+        composeRule.onNodeWithTag("keyboard_send_enter_toggle").assertIsDisplayed()
+        for (tag in listOf("keyboard_send_button", "pc_edit")) {
             composeRule.onNodeWithTag(tag).performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("btn_close_keyboard").assertIsDisplayed()
+            composeRule.onNodeWithTag("keyboard_send_enter_toggle").assertIsDisplayed()
         }
     }
 

@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
@@ -96,16 +97,29 @@ class DisplaySheetTest {
     }
 
     private fun rowText(index: Int, text: String) =
-        composeRule.onNode(hasText(text) and hasAnyAncestor(hasTestTag("display_row_$index")))
+        composeRule.onNode(hasText(text) and hasAnyAncestor(hasTestTag("display_row_$index")), useUnmergedTree = true)
+
+    @Test
+    fun brightnessStaysInEachSupportedDisplayCard() {
+        show(state.copy(displays = listOf(left.copy(brightness = 40), main, tv.copy(brightness = 75))))
+        for (index in listOf(0, 2)) {
+            composeRule.onNode(hasTestTag("slider_brightness_$index") and
+                hasAnyAncestor(hasTestTag("display_row_$index"))).performScrollTo().assertIsDisplayed()
+        }
+        composeRule.onNodeWithTag("slider_brightness_1").assertDoesNotExist()
+        composeRule.onNodeWithTag("display_row_0").performScrollTo().performClick().assertIsSelected()
+        composeRule.onNodeWithTag("slider_brightness_2").assertExists()
+        assertEquals(0, jumps.size)
+    }
 
     @Test
     fun rowsShowNamesAndButtonsSendRequests() {
         show(state)
         composeRule.onNodeWithTag("display_status").assertTextContains("Cursor locked to TCL TV")
-        rowText(2, "3 · TCL TV").assertIsDisplayed()
-        rowText(2, "3840×2160 · 60 Hz · 200 %").assertIsDisplayed()
-        rowText(1, "2560×1440 · 144 Hz · 125 %").assertIsDisplayed()
-        composeRule.onNodeWithTag("display_map").assertIsDisplayed()
+        rowText(2, "3 · TCL TV").performScrollTo().assertIsDisplayed()
+        rowText(2, "3840 × 2160 · 60 Hz · 200%").performScrollTo().assertIsDisplayed()
+        rowText(1, "2560 × 1440 · 144 Hz · 125%").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("display_map").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("display_lock_2").assertIsOn()
         composeRule.onNodeWithTag("display_lock_0").assertIsOff()
         composeRule.onNodeWithTag("display_rename_0").assertDoesNotExist()
@@ -139,17 +153,17 @@ class DisplaySheetTest {
         composeRule.onNodeWithTag("display_status").assertTextContains("Cursor locked to TV")
         composeRule.onNodeWithTag("displays_chip_label", useUnmergedTree = true).assertTextContains("TV")
         composeRule.onNodeWithTag("display_map_2").assertTextContains("3")
-        rowText(2, "3 · TV").assertIsDisplayed()
-        rowText(2, "TCL TV · 3840×2160 · 60 Hz · 200 %").assertIsDisplayed()
+        rowText(2, "3 · TV").performScrollTo().assertIsDisplayed()
+        rowText(2, "TCL TV · 3840 × 2160 · 60 Hz · 200%").performScrollTo().assertIsDisplayed()
 
-        composeRule.onNodeWithTag("display_rename_2").performClick()
+        composeRule.onNodeWithTag("display_rename_2").performScrollTo().performClick()
         val field = composeRule.onNodeWithTag("display_nickname")
         field.assertTextContains("TV")
         field.performTextReplacement("  Living room  ")
         composeRule.onNodeWithText("Save").performClick()
         field.assertDoesNotExist()
 
-        composeRule.onNodeWithTag("display_rename_2").performClick()
+        composeRule.onNodeWithTag("display_rename_2").performScrollTo().performClick()
         composeRule.onNodeWithText("Use monitor name").performClick()
         field.assertDoesNotExist()
         assertEquals(listOf(tv.id to "Living room", tv.id to null), renames)
@@ -214,7 +228,12 @@ class DisplaySheetTest {
     /** Renders the card on the main screen to a PNG (CI uploads it with the test reports). */
     @Test
     fun displayCardScreenshot() {
-        show(state, withScreen = true)
+        show(state.copy(locked = null, displays = listOf(
+            DisplayInfo("main", "Main", 0, 0, 3840, 2160, 1.75, 60.0,
+                primary = true, canRename = true, brightness = 94),
+            DisplayInfo("bal", "Bal", 3840, 0, 1920, 1080, 1.0, 60.0, canRename = true),
+            tv.copy(x = 5760, scale = 3.5, canRename = true),
+        )), withScreen = true)
         try {
             composeRule.waitForIdle()
             val view = composeRule.activity.window.decorView
@@ -227,5 +246,18 @@ class DisplaySheetTest {
         } catch (e: Throwable) {
             assumeNoException("screenshot rendering not available here", e)
         }
+    }
+
+    @Test
+    fun invalidLevelHiddenAndCancelDoesNotMoveOrRename() {
+        show(state.copy(displays = listOf(tv.copy(canRename = true, brightness = 101))))
+        composeRule.onNodeWithTag("display_map").assertDoesNotExist()
+        composeRule.onNodeWithTag("slider_brightness_0").assertDoesNotExist()
+        composeRule.onNodeWithTag("display_rename_0").performClick()
+        composeRule.onNodeWithTag("display_nickname").performTextReplacement("Private")
+        composeRule.onNodeWithText("Cancel").performClick()
+        composeRule.onNodeWithTag("display_nickname").assertDoesNotExist()
+        assertEquals(emptyList<String>(), jumps)
+        assertEquals(emptyList<Pair<String, String?>>(), renames)
     }
 }

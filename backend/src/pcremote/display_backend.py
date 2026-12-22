@@ -3,7 +3,7 @@
 The Windows side (CCD + ``GetMonitorInfoW``) lives in ``win32_display.py``; this
 module holds the OS-independent parts so they are unit-tested on Linux:
 
-* the ``DisplayProvider`` seam (one blocking ``list_displays()`` call),
+* blocking display enumeration and brightness writes on workers,
 * pure geometry helpers (centre, rect, which display holds a point, clamping),
 * ``MockDisplayController``: a fixed 3-display mixed-DPI desk for tests and ``--dry-run``.
 
@@ -14,6 +14,7 @@ rectangle and no per-move display query.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Protocol
 
 from .protocol import DisplayInfo
@@ -24,7 +25,9 @@ Rect = tuple[int, int, int, int]  # left, top, right, bottom (right/bottom exclu
 class DisplayProvider(Protocol):
     """Blocking access to the active displays (called from a worker thread)."""
 
-    def list_displays(self) -> list[DisplayInfo]: ...
+    def list_displays(self, *, refresh_brightness: bool = True) -> list[DisplayInfo]: ...
+
+    def set_brightness(self, display_id: str, value: int) -> list[DisplayInfo]: ...
 
 
 # ---- pure helpers -------------------------------------------------------------
@@ -72,9 +75,9 @@ def sort_displays(displays: Sequence[DisplayInfo]) -> list[DisplayInfo]:
 # Two desk monitors (left 100 %, middle primary 125 %) and a 4K TV on the right at 200 %.
 MOCK_DISPLAYS: tuple[DisplayInfo, ...] = (
     DisplayInfo("mock-left", "DELL U2719D", -2560, 0, 2560, 1440, 1.0, 60.0,
-                can_rename=True, stable_key="mock:left"),
+                can_rename=True, brightness=40, stable_key="mock:left"),
     DisplayInfo("mock-main", "LG 27GL850", 0, 0, 2560, 1440, 1.25, 144.0, primary=True,
-                can_rename=True, stable_key="mock:main"),
+                can_rename=True, brightness=65, stable_key="mock:main"),
     DisplayInfo("mock-tv", "TCL TV", 2560, 0, 3840, 2160, 2.0, 60.0,
                 can_rename=True, stable_key="mock:tv"),
 )
@@ -87,6 +90,12 @@ class MockDisplayController:
         self.displays = list(displays)
         self.calls = 0
 
-    def list_displays(self) -> list[DisplayInfo]:
+    def set_brightness(self, display_id: str, value: int) -> list[DisplayInfo]:
+        for i, display in enumerate(self.displays):
+            if display.id == display_id and display.brightness is not None:
+                self.displays[i] = replace(display, brightness=value)
+        return list(self.displays)
+
+    def list_displays(self, *, refresh_brightness: bool = True) -> list[DisplayInfo]:
         self.calls += 1
         return list(self.displays)

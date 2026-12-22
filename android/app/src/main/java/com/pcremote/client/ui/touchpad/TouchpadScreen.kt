@@ -2,83 +2,42 @@ package com.pcremote.client.ui.touchpad
 
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.key
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import com.pcremote.client.protocol.ClickMessage
-import com.pcremote.client.protocol.MouseButton
-import com.pcremote.client.protocol.MouseButtonMessage
-import com.pcremote.client.protocol.MouseAction
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.DesktopWindows
-import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.DesktopWindows
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pcremote.client.data.transport.ConnectionState
+import com.pcremote.client.protocol.ClickMessage
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.MediaSessionAction
-import com.pcremote.client.ui.DisplayUiState
-import com.pcremote.client.ui.UiState
+import com.pcremote.client.protocol.MouseAction
+import com.pcremote.client.protocol.MouseButton
+import com.pcremote.client.protocol.MouseButtonMessage
+import com.pcremote.client.ui.*
 import com.pcremote.client.ui.controls.QuickControlsDock
 import com.pcremote.client.ui.media.QuickPlaybackControls
-import com.pcremote.client.ui.theme.AccentBlue
-import com.pcremote.client.ui.theme.StatusConnectedColor
-import com.pcremote.client.ui.theme.StatusConnectingColor
-import com.pcremote.client.ui.theme.StatusDisconnectedColor
-import com.pcremote.client.ui.theme.StatusErrorColor
+import com.pcremote.client.ui.theme.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -94,11 +53,13 @@ fun TouchpadScreen(
     modifier: Modifier = Modifier,
     onMediaCommand: (MediaSessionAction, Float) -> Boolean = { _, _ -> false },
     onVideoKey: (KeyMessage) -> Boolean = { onSendMessage(it) },
+    onJumpMedia: (String) -> Boolean = { false },
     onToggleMedia: () -> Unit = {},
     onToggleDisplays: () -> Unit = {},
     registerReset: (((Boolean) -> Unit)?) -> Unit = {},
     onDragLockChange: (Boolean) -> Unit = {},
     onReleaseFailure: () -> Unit = {},
+    feedback: (String) -> Unit = {},
     uptimeMs: () -> Long = SystemClock::uptimeMillis,
 ) {
     val context = LocalContext.current
@@ -120,7 +81,7 @@ fun TouchpadScreen(
     val mediaCommand by rememberUpdatedState(onMediaCommand)
     var seekPending by remember(session, overlays) { mutableStateOf(false) }
     fun unavailable() {
-        android.widget.Toast.makeText(context, "Seek unavailable for this player", android.widget.Toast.LENGTH_SHORT).show()
+        feedback("Seek unavailable for this player")
     }
     fun sendSeek(seconds: Float): Boolean {
         val sent = mediaCommand(MediaSessionAction.SEEK, seconds)
@@ -197,142 +158,138 @@ fun TouchpadScreen(
     }
     BackHandler(enabled = isDraggingVisual) { reset() }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .testTag("touchpad_screen"),
-    ) {
-        TopStatusBar(
-            connectionState = uiState.connectionState,
-            currentHost = uiState.currentHost,
-            onOpenConnectionSheet = onOpenConnectionSheet,
-            onOpenSettingsSheet = onOpenSettingsSheet,
-            isMediaOpen = uiState.isMediaSheetOpen,
-            onToggleMedia = onToggleMedia,
-            displays = uiState.displays,
-            isDisplaysOpen = uiState.isDisplaySheetOpen,
-            onToggleDisplays = onToggleDisplays,
-        )
-
-        // Touchpad surface (~80-85% of available height above QuickControlsDock)
-        val borderColor = if (isDraggingVisual) {
-            AccentBlue
-        } else {
-            MaterialTheme.colorScheme.outlineVariant
-        }
-
-        Surface(
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val single = dockHeight(maxWidth, maxHeight) == 56.dp
+        Column(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp)
-                .systemGestureExclusion()
-                .testTag("touchpad_surface"),
-            shape = RoundedCornerShape(22.dp),
-            color = Color(0xFF0D111A),
-            border = BorderStroke(if (locked) 3.dp else 1.dp, borderColor),
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .testTag("touchpad_screen"),
         ) {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                Box(
-                    Modifier.fillMaxSize()
-                        .semantics { if (locked) stateDescription = "Dragging · tap to drop" }
-                        .pointerInput(gestureProcessor, uiState.scrollSpeed, uiState.naturalScroll) {
-                            coroutineScope {
-                                var scheduled: Long? = null
-                                try {
-                                    awaitPointerEventScope {
-                                        while (true) {
-                                            val changes = awaitPointerEvent(PointerEventPass.Main).changes
-                                            if (changes.isEmpty()) continue
-                                            if (changes.any { it.isConsumed } ||
-                                                (activePointers.isEmpty() && changes.any { it.previousPressed })
-                                            ) {
+            TopStatusBar(
+                connectionState = uiState.connectionState,
+                currentHost = uiState.hostname,
+                onOpenConnectionSheet = onOpenConnectionSheet,
+                onOpenSettingsSheet = onOpenSettingsSheet,
+                isMediaOpen = uiState.isMediaSheetOpen,
+                onToggleMedia = onToggleMedia,
+                displays = uiState.displays,
+                isDisplaysOpen = uiState.isDisplaySheetOpen,
+                onToggleDisplays = onToggleDisplays,
+            )
+
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp).padding(top = 4.dp)
+                    .semantics { contentDescription = "Touchpad" }
+                    .systemGestureExclusion()
+                    .testTag("touchpad_surface"),
+                shape = RoundedCornerShape(12.dp),
+                color = Pad,
+                border = if (isDraggingVisual) BorderStroke(if (locked) 3.dp else 2.dp, AccentBlue) else null,
+            ) {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    Box(
+                        Modifier.fillMaxSize()
+                            .semantics { if (locked) stateDescription = "Dragging · tap to drop" }
+                            .pointerInput(gestureProcessor, uiState.scrollSpeed, uiState.naturalScroll) {
+                                coroutineScope {
+                                    var scheduled: Long? = null
+                                    try {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val changes = awaitPointerEvent(PointerEventPass.Main).changes
+                                                if (changes.isEmpty()) continue
+                                                if (changes.any { it.isConsumed } ||
+                                                    (activePointers.isEmpty() && changes.any { it.previousPressed })
+                                                ) {
+                                                    changes.forEach { it.consume() }
+                                                    reset()
+                                                    continue
+                                                }
+                                                activePointers.clear()
+                                                for (change in changes) {
+                                                    if (change.pressed) activePointers[change.id.value] = change.position
+                                                }
+                                                val samples = buildChronologicalTouchSamples(changes)
                                                 changes.forEach { it.consume() }
-                                                reset()
-                                                continue
-                                            }
-                                            activePointers.clear()
-                                            for (change in changes) {
-                                                if (change.pressed) activePointers[change.id.value] = change.position
-                                            }
-                                            val samples = buildChronologicalTouchSamples(changes)
-                                            changes.forEach { it.consume() }
-                                            dispatchEvents(
-                                                gestureProcessor.processFrame(
-                                                    samples, uiState.scrollSpeed, uiState.naturalScroll,
-                                                ),
-                                            )
-                                            val deadline = gestureProcessor.nextDeadlineMs
-                                            if (scheduled == deadline && deadlineJob?.isActive == true) continue
-                                            deadlineJob?.cancel()
-                                            scheduled = deadline
-                                            if (deadline != null) {
-                                                deadlineJob = launch {
-                                                    delay((deadline - uptimeMs()).coerceAtLeast(0))
-                                                    if (gestureProcessor.nextDeadlineMs == deadline) {
-                                                        dispatchEvents(gestureProcessor.onLongPressTick(deadline))
+                                                dispatchEvents(
+                                                    gestureProcessor.processFrame(
+                                                        samples, uiState.scrollSpeed, uiState.naturalScroll,
+                                                    ),
+                                                )
+                                                val deadline = gestureProcessor.nextDeadlineMs
+                                                if (scheduled == deadline && deadlineJob?.isActive == true) continue
+                                                deadlineJob?.cancel()
+                                                scheduled = deadline
+                                                if (deadline != null) {
+                                                    deadlineJob = launch {
+                                                        delay((deadline - uptimeMs()).coerceAtLeast(0))
+                                                        if (gestureProcessor.nextDeadlineMs == deadline) {
+                                                            dispatchEvents(gestureProcessor.onLongPressTick(deadline))
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
+                                    } finally {
+                                        reset()
                                     }
-                                } finally {
-                                    reset()
                                 }
-                            }
-                        },
-                )
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    for (pos in activePointers.values) {
-                        val radius = 54.dp.toPx()
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    AccentBlue.copy(alpha = 0.24f),
-                                    AccentBlue.copy(alpha = 0.08f),
-                                    Color.Transparent,
-                                ),
+                            },
+                    )
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        for (pos in activePointers.values) {
+                            drawCircle(AccentBlue.copy(alpha = .16f), 24.dp.toPx(), pos)
+                            drawCircle(
+                                color = AccentBlue.copy(alpha = 0.45f),
+                                radius = 6.dp.toPx(),
                                 center = pos,
-                                radius = radius,
-                            ),
-                            radius = radius,
-                            center = pos,
-                        )
-                        drawCircle(
-                            color = AccentBlue.copy(alpha = 0.45f),
-                            radius = 6.dp.toPx(),
-                            center = pos,
-                        )
+                            )
+                        }
                     }
-                }
 
-                val failure = uiState.errorMessage?.takeIf { it.startsWith("Disconnected") }
-                Text(
-                    text = when {
+                    val hint = when {
                         locked -> "Dragging · tap to drop"
                         isDraggingVisual -> "Dragging"
-                        else -> failure ?: "Touchpad"
-                    },
-                    style = if (locked) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                        alpha = if (isDraggingVisual || failure != null) 1f else 0.25f,
-                    ),
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .testTag("touchpad_hint"),
-                )
-                if (!isDraggingVisual) {
-                    val playback = uiState.media.targetSession?.takeIf {
-                        session != null && overlays.none { open -> open } &&
-                            uiState.media.supported && uiState.media.available &&
-                            (it.isPlaying || it.status == "paused") && (it.canPlayPause || it.canSeek)
+                        uiState.isSettingsSheetOpen || uiState.isConnectionSheetOpen -> null
+                        session != null -> null
+                        uiState.connectionState == ConnectionState.Disconnected -> "Disconnected · tap connection status"
+                        else -> uiState.connectionState.status
                     }
-                    if (playback != null) {
-                        Box(Modifier.align(Alignment.BottomStart).padding(8.dp)) {
-                            key(playback.id) {
+                    if (hint != null) Text(hint, Modifier.align(Alignment.Center).testTag("touchpad_hint")
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                        color = if (isDraggingVisual) TextPrimary else TextSecondary, style = Section)
+                }
+            }
+
+            if (!isDraggingVisual && session != null && overlays.none { it }) {
+                val playback = uiState.media.targetSession?.takeIf {
+                    uiState.media.supported && uiState.media.available &&
+                        (it.isPlaying || it.status == "paused")
+                }
+                if (playback != null || uiState.dragLockEnabled) {
+                    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(top = 8.dp)) {
+                        val seek = widths(Detail)
+                        val seekWidth = maxOf(48.dp, seek("−15s") + 4.dp, seek("+15s") + 4.dp)
+                        val doubleWidth = widths(Detail)("Double click") + 24.dp
+                        val glyph = 144.dp + seekWidth * 2 + 56.dp > maxWidth
+                        val cluster = if (glyph) 240.dp else 144.dp + seekWidth * 2
+                        val doubleText = maxOf(48.dp, doubleWidth) + 8.dp +
+                            (if (playback == null) 0.dp else cluster) <= maxWidth
+                        val stack = playback != null && uiState.dragLockEnabled && cluster + 56.dp > maxWidth
+                        val play: @Composable () -> Unit = {
+                            if (playback != null) key(playback.id) {
                                 QuickPlaybackControls(
-                                    target = playback,
+                                    target = playback, glyph = glyph, seekWidth = seekWidth, wrap = maxWidth < 240.dp,
+                                    sessions = uiState.media.sessions,
+                                    onJump = { id ->
+                                        if (reset(true) && onJumpMedia(id)) {
+                                            dispatchEvents(listOf(GestureEvent.Haptic(HapticCue.TAP_LIGHT)))
+                                        }
+                                    },
                                     fullscreen = uiState.media.videoFullscreen,
                                     onCommand = { action, offset ->
                                         if (reset(true)) {
@@ -349,35 +306,47 @@ fun TouchpadScreen(
                                 )
                             }
                         }
-                    }
-                    if (uiState.dragLockEnabled) {
-                        val stack = playback != null && (maxWidth < 332.dp || LocalDensity.current.fontScale > 1.2f)
-                        FilledTonalButton(
-                            onClick = {
-                                if (reset()) dispatchEvents(
-                                    listOf(
+                        val doubleClick: @Composable () -> Unit = {
+                            if (uiState.dragLockEnabled) {
+                                ActionTile("Double click", Modifier.testTag("double_click"),
+                                    label = if (doubleText) "Double click" else "2×", style = Detail,
+                                    fill = SlateSurfaceVariant, padding = if (doubleText) 12.dp else 4.dp,
+                                    shape = RoundedCornerShape(12.dp)) {
+                                    if (reset()) dispatchEvents(listOf(
                                         GestureEvent.Message(ClickMessage(MouseButton.LEFT, 2)),
-                                        GestureEvent.Haptic(HapticCue.TAP_LIGHT),
-                                    ),
-                                )
-                            },
-                            modifier = Modifier.align(Alignment.BottomEnd)
-                                .padding(end = 8.dp, bottom = if (stack) 60.dp else 8.dp)
-                                .testTag("double_click"),
-                        ) { Text("Double click") }
+                                        GestureEvent.Haptic(HapticCue.TAP_LIGHT)))
+                                }
+                            }
+                        }
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr,
+                        ) {
+                            if (stack) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                play()
+                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { doubleClick() }
+                            } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                play()
+                                Spacer(Modifier.weight(1f))
+                                doubleClick()
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        key(gestureProcessor) {
-            QuickControlsDock(
-                hapticsEnabled = uiState.hapticsEnabled,
-                isKeyboardOpen = uiState.isKeyboardSheetOpen,
-                keyboardHint = uiState.showKeyboardHint,
-                onSendMessage = { message -> reset(true) && send(message) },
-                onToggleKeyboard = { if (reset()) onToggleKeyboard() },
-            )
+            if (!uiState.isKeyboardSheetOpen && !uiState.isMediaSheetOpen && !uiState.isDisplaySheetOpen) {
+            key(gestureProcessor) {
+                QuickControlsDock(
+                    connected = session != null,
+                    single = single,
+                    hapticsEnabled = uiState.hapticsEnabled,
+                    isKeyboardOpen = uiState.isKeyboardSheetOpen,
+                    keyboardHint = uiState.showKeyboardHint,
+                    onSendMessage = { message -> reset(true) && send(message) },
+                    onToggleKeyboard = { if (reset()) onToggleKeyboard() },
+                )
+            }
+        }
         }
     }
 }
@@ -394,212 +363,54 @@ private fun TopStatusBar(
     isDisplaysOpen: Boolean = false,
     onToggleDisplays: () -> Unit = {},
 ) {
-    val (dotColor, statusLabel, hostLabel) = when (connectionState) {
-        is ConnectionState.Connected -> Triple(
-            StatusConnectedColor,
-            "Connected",
-            connectionState.hostname ?: currentHost,
-        )
-        is ConnectionState.Connecting -> Triple(
-            StatusConnectingColor,
-            "Connecting...",
-            currentHost,
-        )
-        is ConnectionState.Authenticating -> Triple(
-            StatusConnectingColor,
-            "Authenticating...",
-            connectionState.hostname ?: currentHost,
-        )
-        is ConnectionState.Reconnecting -> Triple(
-            StatusConnectingColor,
-            "Reconnecting...",
-            currentHost,
-        )
-        is ConnectionState.PinRequired -> Triple(
-            StatusConnectingColor,
-            "PIN Required",
-            connectionState.hostname ?: currentHost,
-        )
-        is ConnectionState.ReplacedElsewhere -> Triple(
-            StatusErrorColor,
-            "Replaced Elsewhere",
-            currentHost,
-        )
-        is ConnectionState.Disconnected -> Triple(
-            StatusDisconnectedColor,
-            "Disconnected",
-            currentHost,
-        )
-    }
-
-    BoxWithConstraints(Modifier.fillMaxWidth().statusBarsPadding()) {
-        val compact = maxWidth < 390.dp || LocalDensity.current.fontScale > 1.2f
-        val showHost = !compact && (!displays.hasChoice || maxWidth >= 480.dp)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Surface(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    .clip(RoundedCornerShape(50))
-                    .clickable(role = Role.Button, onClick = onOpenConnectionSheet)
-                    .testTag("connection_status_badge"),
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(dotColor),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = statusLabel,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (showHost && !hostLabel.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "• $hostLabel",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+    val display = connectionState is ConnectionState.Connected && (displays.hasChoice || displays.locked != null)
+    val measure = widths(Detail)
+    val lock = displays.lockedDisplay
+    Row(Modifier.height(48.dp).fillMaxWidth().padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().testTag("connection_status_badge")
+            .clickable(role = Role.Button, onClick = onOpenConnectionSheet)
+            .semantics {
+                contentDescription = listOfNotNull(connectionState.status, currentHost).joinToString(", ")
+            }.padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
+            val text = connectionState.status
+            val showHost = currentHost != null && LocalDensity.current.fontScale <= 1.3f
+            if (showHost || measure(text) + 12.dp <= maxWidth) {
+                Column {
+                    if (showHost) Text(currentHost.orEmpty(), style = Compact, color = TextPrimary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    ConnectionStatus(connectionState, singleLine = true)
                 }
-            }
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            // Displays: only when the PC has 2+ screens (desk monitors + TV). Shows the lock.
-            if (connectionState is ConnectionState.Connected && (displays.hasChoice || displays.locked != null)) {
-                DisplaysChip(displays = displays, isOpen = isDisplaysOpen, onClick = onToggleDisplays)
-                Spacer(modifier = Modifier.width(6.dp))
-            }
-
-            // Media: play/pause and +/-15 s for the video playing on the PC (no fullscreen needed).
-            Surface(
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    .clip(RoundedCornerShape(50))
-                    .clickable(role = Role.Button, onClick = onToggleMedia)
-                    .testTag("btn_media"),
-                shape = RoundedCornerShape(50),
-                color = if (isMediaOpen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                border = BorderStroke(
-                    1.dp,
-                    if (isMediaOpen) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant
-                    },
-                ),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayCircle,
-                        contentDescription = if (compact) "Media" else null,
-                        modifier = Modifier.size(18.dp),
-                        tint = if (isMediaOpen) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                    )
-                    if (!compact) Spacer(modifier = Modifier.width(6.dp))
-                    if (!compact) Text(
-                        text = "Media",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (isMediaOpen) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                    )
-                }
-            }
-
-            IconButton(
-                onClick = onOpenSettingsSheet,
-                modifier = Modifier.testTag("btn_settings"),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Settings,
-                    contentDescription = "Settings",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            } else Icon(when (connectionState) {
+                is ConnectionState.Connected -> Icons.Default.CheckCircle
+                is ConnectionState.PinRequired -> Icons.Default.Lock
+                ConnectionState.ReplacedElsewhere -> Icons.Default.DevicesOther
+                ConnectionState.Disconnected -> Icons.Default.LinkOff
+                else -> Icons.Default.Sync
+            }, null, Modifier.size(20.dp), tint = TextPrimary)
+        }
+        if (display) {
+            val lockedLabel = lock?.label?.takeIf { LocalDensity.current.fontScale <= 1.3f }
+            if (lockedLabel == null) {
+                ActionTile(lock?.let { "Cursor locked to ${it.label}" } ?: "Displays",
+                    Modifier.testTag("btn_displays"),
+                    if (lock != null) Icons.Default.Lock else Icons.Outlined.DesktopWindows,
+                    ink = if (lock != null) AccentBlue else TextPrimary,
+                    chosen = isDisplaysOpen, flat = true, click = onToggleDisplays)
+            } else Row(Modifier.height(48.dp).widthIn(min = 48.dp, max = 96.dp).testTag("btn_displays")
+                .background(if (isDisplaysOpen) Selected else Color.Transparent, RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button, onClick = onToggleDisplays)
+                .semantics { selected = isDisplaysOpen }.padding(horizontal = 4.dp),
+                Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+                Icon(Icons.Default.Lock, "Cursor locked to $lockedLabel", Modifier.size(20.dp), tint = AccentBlue)
+                Text(lockedLabel, Modifier.testTag("displays_chip_label"), color = AccentBlue,
+                    style = Compact, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-    }
-}
-
-@Composable
-private fun DisplaysChip(displays: DisplayUiState, isOpen: Boolean, onClick: () -> Unit) {
-    val locked = displays.lockedDisplay
-    val content = if (isOpen) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else if (locked != null) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
-    Surface(
-        modifier = Modifier
-            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(RoundedCornerShape(50))
-            .clickable(role = Role.Button, onClick = onClick)
-            .testTag("btn_displays"),
-        shape = RoundedCornerShape(50),
-        color = if (isOpen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            1.dp,
-            if (isOpen || locked != null) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            },
-        ),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = if (locked != null) Icons.Default.Lock else Icons.Default.DesktopWindows,
-                contentDescription = if (locked != null) "Cursor locked to ${locked.label}" else "Displays",
-                modifier = Modifier.size(18.dp),
-                tint = content,
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = locked?.label ?: displays.displays.size.toString(),
-                style = MaterialTheme.typography.labelLarge,
-                color = content,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .widthIn(max = 72.dp)
-                    .testTag("displays_chip_label"),
-            )
-        }
+        ActionTile("Media", Modifier.testTag("btn_media"), Icons.Default.OndemandVideo,
+            chosen = isMediaOpen, flat = true, click = onToggleMedia)
+        ActionTile("Settings", Modifier.testTag("btn_settings"), Icons.Outlined.Settings,
+            flat = true, click = onOpenSettingsSheet)
     }
 }
 

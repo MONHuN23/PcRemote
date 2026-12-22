@@ -41,6 +41,19 @@ import org.junit.Test
 
 class ProtocolTest {
     @Test
+    fun sliderCommandsRoundTrip() {
+        for ((wire, command) in listOf(
+            """{"type":"set_brightness","id":"desk","brightness":0}""" to
+                com.pcremote.client.protocol.SetBrightnessMessage("desk", 0),
+            """{"type":"set_app_volume","session":"chrome.exe","app_volume":100}""" to
+                com.pcremote.client.protocol.SetAppVolumeMessage("chrome.exe", 100),
+        )) {
+            assertEquals(command, ProtocolJson.decodeFromString(ClientMessage.serializer(), wire))
+            assertEquals(wire, ProtocolJson.encodeToString(ClientMessage.serializer(), command))
+        }
+    }
+
+    @Test
     fun clipboardTextLimitsAndWire() {
         val max = "🎬".repeat(4096)
         assertEquals(max, normalizedClipboardText(max))

@@ -2,7 +2,7 @@
 
 **Single roadmap · v0.2.0 baseline.** Read [AGENTS.md](AGENTS.md) for engineering constraints and [CONTEXT.md](CONTEXT.md) §6 for the v1 protocol. Update this plan and §10 after each milestone. Earlier plans and audit details remain in Git at `423727b`.
 
-**Next work** — Physical phone and TV acceptance remain open. UI polish is implemented.
+**Next work** — Physical phone, PC and TV acceptance. The M7.7 and M7.8 automated gates passed.
 
 ## Completed baseline
 
@@ -89,6 +89,39 @@
 - [x] Show one touchpad fullscreen button using the PC's observed state for the selected video window. A missing state shows a generic toggle.
 - [x] Android passed 127 tests with one opt-in loopback skipped. Windows passed 604 tests with six skips, including a separate successful run of the registry test. Both packages built.
 - [ ] Physical acceptance (user) — enter and exit fullscreen from the phone and directly on the PC. Check the icon in each state and ensure a maximized browser still offers Enter fullscreen.
+
+### Contextual sliders
+
+- [x] Add optional per-monitor brightness and per-app volume, worker-side coalescing, drag throttling and dry-run loopback coverage.
+- [ ] Verify on the phone that panel brightness changes, unsupported TVs hide the slider, browser volume leaves system volume unchanged and the touchpad stays responsive during adjustments.
+
+### Cursor-aware media
+
+- [x] Route automatic playback, seek, targeted fullscreen and app volume to playing or paused media on the cursor display. Keep explicit choices and single-source controls.
+- [x] Add Jump to Media on the touchpad and Media panel with a source chooser and session revalidation.
+- [ ] User verification on the phone and multi-display PC.
+
+### M7.7 — UI and UX refinement
+
+The [audit, complete inventory and design tokens](docs/ux-audit.md), [Android specification](docs/ux-android.md) and [Windows specification](docs/ux-windows.md) describe this milestone. Earlier entries record previous releases. Retain the current input and wire behavior including the two sections immediately above.
+
+Keep the touchpad as home. Give the thumb one stable row for playback, Jump to Media and Double click, one shared style for the three working panels, and a single place to manage PC connections. Use one Settings detail view for shortcut ordering. Make the desktop pairing window usable at TV scale. Retain the native keyboard, direct shortcuts, all existing commands, authentication and optional capabilities.
+
+**Parallel ownership.** Start both bundles from the same working baseline including the current slider and cursor-aware changes. Freeze the shared tokens, action names, availability rules and §6 payloads before splitting. Neither bundle waits on the other or edits shared documents. Each owner updates its platform guide and tests with its UI. No protocol, settings schema, build, dependency or input-engine changes.
+
+- [x] **Bundle A · Android** — 145 passed and one opt-in skip. The three reproduced failures were fixed by scrolling to Media body controls before tapping and asserting that the pinned keyboard actions remain visible in landscape. The focused rerun passed all 24 cases. Debug APK built.
+- [x] **Bundle B · Windows** — 635 passed with five conditional skips in the core run, and all 13 fake-service Tk widget cases passed separately. The Windows executable built.
+- [x] **Automated integration gate** — Both isolated dry-run WebSocket loopbacks passed with their expected mock input, discovery, media and display events. PIN mode exercised clipboard transfer and no-PIN mode exercised its unavailability.
+- [ ] **Hardware gate (user)** — Record the device matrices and §E workflows, including the earlier outstanding hardware checks.
+
+### M7.8 — Targeted UI/UX refinement
+
+The approved HTML mockups, full preview and Main controls close-up specify the presentation. Render live state and preserve the v1 wire contract.
+
+- [x] **Android** — Implemented the five approved views and compared the 393 dp synthetic renders. Main uses 48 dp targets and scales the pad with the available height. Settings and Connect to PC retain native sheet behavior. Monitor geometry, media capabilities and connection details follow live state.
+- [x] **Windows** — Restored separate status, pairing and settings cards with the fixed footer and scrolling fallback. Compared the 392 × 952 logical-unit connected render. The native caption, app icon and run-state information remain visible in the companion.
+- [x] **Release automation** — Android 145 passed with one opt-in skip. Windows core 636 passed with four conditional skips. All 13 widget checks passed across the final run and a targeted rerun after an intermittent Tcl initialization skip. The opt-in capture also passed. Both PIN and no-PIN dry-run loopbacks passed. Built `android/app/build/outputs/apk/debug/app-debug.apk` and `dist/m7.8/PcRemote.exe`.
+- [ ] **Physical acceptance (user)** — Verify on the phone and Windows displays using the workflows in §E.
 
 ## E. Release checks
 

@@ -10,7 +10,7 @@
   rectangle (physical pixels under Per-Monitor DPI Awareness V2), primary flag
   and scale, matched to the CCD path by GDI device name.
 
-Read-only: nothing here changes the display setup (that is M5.3). Strings are
+Brightness uses DXVA2 without changing display topology. Strings are
 read from ``c_uint16`` arrays (not ``c_wchar``, which is 4 bytes on Linux) so the
 struct sizes are checked on every platform.
 """
@@ -27,6 +27,7 @@ from typing import Any
 
 from .display_backend import Rect, sort_displays
 from .protocol import DisplayInfo
+from .win32_brightness import brightness
 
 log = logging.getLogger("pcremote.display")
 
@@ -183,6 +184,7 @@ class MonitorRecord:
     rect: Rect
     primary: bool = False
     scale: float = 1.0
+    handle: int = 0
 
 
 def luid_value(luid: LUID) -> int:
@@ -287,7 +289,7 @@ def load_display_libs() -> tuple[Any, Any]:
 
 
 class Win32DisplayProvider:
-    """``DisplayProvider`` for Windows (read-only CCD + monitor queries)."""
+    """Windows CCD topology and per-panel DXVA2 brightness."""
 
     def __init__(self, *, user32: Any = None, shcore: Any = None) -> None:
         if user32 is None:
@@ -299,15 +301,36 @@ class Win32DisplayProvider:
             init_dpi_awareness(user32)  # physical pixels, same as the input layer
         self.user32 = user32
         self.shcore = shcore
+        self._brightness: dict[str, int | None] = {}
 
-    def list_displays(self) -> list[DisplayInfo]:
+    def list_displays(self, *, refresh_brightness: bool = True) -> list[DisplayInfo]:
+        return self._displays(refresh_brightness=refresh_brightness)
+
+    def set_brightness(self, display_id: str, value: int) -> list[DisplayInfo]:
+        return self._displays(display_id, value)
+
+    def _displays(
+        self, target: str | None = None, value: int | None = None, *, refresh_brightness: bool = True,
+    ) -> list[DisplayInfo]:
         monitors = self.monitors()
         try:
             paths = self.paths()
         except OSError as exc:
             log.warning("display names unavailable (CCD failed: %s); using Display 1/2/3", exc)
             paths = []
-        return build_displays(paths, monitors)
+        displays = build_displays(paths, monitors)
+        counts = Counter((d.x, d.y) for d in displays)
+        handles = {m.rect[:2]: m.handle for m in monitors}
+        for i, display in enumerate(displays):
+            pos = display.x, display.y
+            handle = handles.get(pos)
+            if handle and counts[pos] == 1:
+                level = self._brightness.get(display.id)
+                if refresh_brightness and (target is None or display.id == target):
+                    level = brightness(handle, value)
+                displays[i] = replace(display, brightness=level)
+        self._brightness = {d.id: d.brightness for d in displays}
+        return displays
 
     # -- CCD -----------------------------------------------------------------------
 
@@ -387,7 +410,7 @@ class Win32DisplayProvider:
                 continue
             r = info.rcMonitor
             out.append(MonitorRecord(wstr(info.szDevice), (r.left, r.top, r.right, r.bottom),
-                                     bool(info.dwFlags & MONITORINFOF_PRIMARY), self._scale(hmon)))
+                                     bool(info.dwFlags & MONITORINFOF_PRIMARY), self._scale(hmon), hmon))
         return out
 
     def _scale(self, hmon: int) -> float:

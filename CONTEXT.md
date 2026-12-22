@@ -308,11 +308,16 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    ```
 
 10. **Media Session Control (`media_session`)** *(added after v0.1.2; optional, backward compatible)*
+
+   Automatic media routing prefers playing or paused sessions on the cursor monitor, then uses the existing playback/current-session order. Explicit selection wins. On `media_session` and `set_app_volume`, optional boolean `follow_cursor` (default false) asks Windows to recompute the target at command time. The supplied session remains the fallback for older servers. With multiple sources and targeted fullscreen support, Media uses targeted fullscreen automatically.
+
+   A playing or paused session may advertise `"can_jump":true` when Windows can identify its monitor. Send `{"type":"media_session","action":"jump","session":"chrome.exe"}`. The ID is required. Windows resolves it again and jumps to that display’s center, retaining a lock only on the destination. Success returns `displays` like `focus_display`. A stale or unresolved choice returns `media_state` with `result: "jump_failed"` without selecting a substitute.
+
    * Controls an app's media session through Windows' System Media Transport Controls (the same list the Windows media flyout shows): the app itself plays/pauses/seeks, so a browser video stays in its tab, needs no fullscreen, no window focus and no keystrokes. A browser is **one** session that follows its most recently playing tab.
-   * `action`: `"query" | "play_pause" | "play" | "pause" | "next" | "previous" | "seek"`. When the server advertises `can_target_fullscreen: true`, `"toggle_fullscreen"` and `"exit_fullscreen"` are also available. They require an explicit session ID and never fall back to another player. With the phone setting enabled, Windows matches the selected media title and browser to a unique visible window, brings it forward on its current display, then sends F or Esc only while that same window is foreground. The pointer stays in place. A background tab, ambiguous title or denied activation can prevent the action.
-   * `session`: optional string (`1..256` chars), an `id` from the last `media_state`; `null`/missing lets the server pick: the only playing session, with several playing Windows' current one, else the current/first one.
+   * `action`: `"query" | "jump" | "play_pause" | "play" | "pause" | "next" | "previous" | "seek"`. When the server advertises `can_target_fullscreen: true`, `"toggle_fullscreen"` and `"exit_fullscreen"` are also available. They require an explicit session ID and use that exact player unless `follow_cursor` is true. Windows matches the selected media title and browser to a unique visible window, brings it forward on its current display, then sends F or Esc only while that same window is foreground. The pointer stays in place. A background tab, ambiguous title or denied activation can prevent the action.
+   * `session`: optional string (`1..256` chars), an `id` from the last `media_state`; `null`/missing uses automatic routing as described above.
    * `offset`: `float` seconds, required for `seek` (relative jump, non-zero, `|offset| <= 3600`; `-15` = back 15 s), ignored otherwise.
-   * The server always answers with `media_state` (§6.5 item 5), after a command ~0.35 s later so the new state is visible. A `query` arriving while another is still running is dropped. Android polls `query` (~1.5 s) while connected in the foreground to keep touchpad playback controls and the Media card current.
+   * Except for successful jumps, the server answers with `media_state` (§6.5 item 5), after a command ~0.35 s later so the new state is visible. A `query` arriving while another is still running is dropped. Android polls `query` (~1.5 s) while connected in the foreground to keep touchpad playback controls and the Media card current.
    ```json
    {
      "type": "media_session",
@@ -355,6 +360,20 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
      "name": "TV"
    }
    ```
+
+14. **Display brightness (`set_brightness`)** — optional v1 extension
+
+   `{"type":"set_brightness","id":"1a2b3-1102","brightness":65}`
+
+   Use a display ID (1–128 characters) from the last `displays` with a numeric `brightness`. A write returns a refreshed `displays` snapshot. An unsupported or failed panel omits the field. Missing targets are never redirected.
+
+15. **App volume (`set_app_volume`)** — optional v1 extension
+
+   `{"type":"set_app_volume","session":"chrome.exe","app_volume":35}`
+
+   Send the exact target session ID (1–256 characters) from `media_state` only when it advertises `app_volume`. This changes all matching active audio sessions on the default multimedia output. Without `follow_cursor`, a stale ID is ignored. The next normal media poll reports the level. There is no separate acknowledgement.
+
+   Both levels are integer percentages from 0 to 100 inclusive. Invalid commands return `INVALID_PAYLOAD`. Intermediate writes may be coalesced by control and target. Missing or null levels hide the corresponding control on older or unsupported systems.
 
 ### 6.5 Server -> Client Status & Error Messages
 
@@ -410,6 +429,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * `result`: `null` for `query`; for playback commands `"ok" | "failed" | "no_session" | "unsupported" | "unavailable"`. Targeted fullscreen replies use `"fullscreen_ok" | "fullscreen_no_session" | "fullscreen_window_not_found" | "fullscreen_focus_denied" | "fullscreen_failed" | "fullscreen_busy" | "fullscreen_unavailable"` and contain no session snapshot. Success means the key was sent.
    * Optional `can_target_fullscreen: true` on snapshots advertises targeted fullscreen. An absent field means unavailable.
    * Optional `video_fullscreen` describes the snapshot's `target`. It is `true` for a matched borderless browser window covering its monitor and `false` for a matched window in normal view. Omitted means Windows could not determine the state or the server does not report it. Reading the state does not request focus.
+   * The target session may include `app_volume` (0–100), the highest matching active mixer level. Zero is a valid level.
    * Older servers answer `media_session` with `error` `UNKNOWN_TYPE`; clients should treat that as "media control not supported" (the Android app shows an update hint instead of an error banner).
    ```json
    {
@@ -430,6 +450,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * `displays`: active displays sorted left to right, then top to bottom: `id` (adapter LUID + target id, e.g. `"1a2b3-1102"`; stable while Windows runs, may change after a reboot; the GDI name `\\.\DISPLAYn` only when the display configuration API failed), `name` (EDID friendly name, e.g. `"TCL TV"`; `"Display n"` when the monitor reports none; duplicates get `" 2"`), `x`, `y`, `width`, `height` (physical pixels on the virtual desktop), `scale` (Windows scale, `1.5` = 150 %), `refresh_hz` (`null` if unknown), `primary`, `cursor` (the cursor is on it now).
    * `locked`: id of the display the cursor is locked to, or `null`.
    * `result`: `null` for `get_displays`; for `focus_display` `"ok" | "not_found" | "failed" | "unavailable"`.
+   * Each display may include `brightness` (0–100) when its physical monitor supports hardware brightness.
    * M5.4 adds optional per-display `nickname` (string or `null`) and `can_rename` (boolean, defaults to `false`). Clients show `nickname ?: name`. The monitor's own `name` stays in the reply for older clients.
    * For `rename_display`, `result` is `"ok" | "not_found" | "unsupported" | "failed"`. `unsupported` means the PC lacks a stable key for the display or cannot offer rename. `failed` includes config save failures.
    * Older servers answer `get_displays` / `focus_display` with `error` `UNKNOWN_TYPE`; clients treat that as "not supported" (no error banner).
@@ -533,6 +554,16 @@ PcRemote/
 ---
 
 ## 10. Current Project Status
+
+**M7.8 — Targeted UI/UX refinement.** Android now uses the approved touchpad playback row, flat Settings, compact connection card, display cards with inline brightness and separated Media sections. The Windows companion uses distinct status, pairing and settings cards. Compared five 393 dp Android renders and the 392 × 952 logical-unit Windows capture. The Android controls use 48 dp minimum targets, and both apps retain their native sheet or window behavior.
+
+Android passed 145 with one opt-in skip. Windows passed 636 core cases with four conditional skips, all 13 widget cases across the final run and targeted rerun, and the optional synthetic capture. Both isolated dry-run loopbacks passed. The debug APK and Windows executable built. Physical acceptance remains pending with the user.
+
+**M7.7 — Automated baseline verified.** Updated Android tests to scroll to the Media player picker and Mute and to check the pinned keyboard actions directly in landscape. The focused run passed 24 cases. Android passed 145 with one opt-in skip, and Windows passed 635 core cases with five conditional skips plus all 13 widget cases. Both application packages and PIN and no-PIN loopbacks passed before M7.8 started.
+
+**Cursor-aware media and Jump to Media.** Automatic controls prioritize the cursor display. Both Android control surfaces offer jumps to located players. The first gate passed 314 focused backend and 132 Android tests. The final gate passed 315 focused backend and 134 Android tests including isolated dry-run WebSocket integration. The Windows executable and debug APK built. Physical checks remain with the user.
+
+**Contextual sliders.** Protocol v1 now includes optional display brightness and app volume. Dry-run simulates two adjustable monitors, one unsupported TV and a demo app mixer. Physical brightness writes and listening checks remain hands-on release checks.
 
 **M7.6 — State-aware fullscreen shortcut.** The touchpad has one fullscreen button and labeled −15s/+15s seek controls. The backend reports the selected browser window's observed fullscreen state when it can match the video to a window. An unknown state uses the generic toggle. Android passed 127 tests with one opt-in loopback skipped. Windows passed 604 tests with six skips. Both packages built. Phone and TV acceptance remain with the user.
 

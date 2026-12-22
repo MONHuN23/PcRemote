@@ -1,32 +1,58 @@
 package com.pcremote.client.ui.theme
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 
 val OledBackground = Color(0xFF090B10)
 val SlateSurface = Color(0xFF11151E)
 val SlateSurfaceVariant = Color(0xFF1A202E)
-val SlateBorder = Color(0xFF273145)
+val ButtonSurface = Color(0xFF273145)
+val SlateBorder = Color(0xFF30394B)
 val AccentBlue = Color(0xFF5CA9FF)
 val TextPrimary = Color(0xFFE6EAF2)
 val TextSecondary = Color(0xFF98A4BC)
 
 val StatusConnectedColor = Color(0xFF4ADE80)
 val StatusConnectingColor = Color(0xFFFBBF24)
-val StatusErrorColor = Color(0xFFFF6B7A)
-val StatusDisconnectedColor = Color(0xFF64748B)
+val StatusErrorColor = Color(0xFFFB7185)
+val StatusDisconnectedColor = TextSecondary
+val Pad = Color(0xFF0D111A)
+val FieldEdge = Color(0xFF72839F)
+val DisabledInk = Color(0xFF8390A8)
+val Selected = Color(0xFF1A3557)
+val OnSelected = TextPrimary
+val OnAccent = Color(0xFF06162A)
+val PressBlue = Color(0xFF4898ED)
+val HintDot = Color(0xFF64D2FF)
+
+private fun type(size: Int, line: Int, weight: FontWeight = FontWeight.Normal) =
+    TextStyle(fontSize = size.sp, lineHeight = line.sp, fontWeight = weight, fontFeatureSettings = "tnum")
+
+val Title = type(24, 32, FontWeight.Bold).copy(letterSpacing = (-0.3).sp)
+val Section = type(17, 24, FontWeight.SemiBold)
+val Body = type(16, 22)
+val Action = Body
+val Detail = type(13, 18)
+val Compact = type(13, 18, FontWeight.Medium)
+val Category = type(12, 16, FontWeight.SemiBold)
 
 private val PcRemoteDarkColorScheme = darkColorScheme(
     primary = AccentBlue,
-    onPrimary = Color(0xFF06162A),
-    primaryContainer = Color(0xFF1A3557),
-    onPrimaryContainer = Color(0xFFD6E8FF),
+    onPrimary = OnAccent,
+    primaryContainer = Selected,
+    onPrimaryContainer = OnSelected,
     secondary = Color(0xFF8AA4C8),
     onSecondary = Color(0xFF0D1726),
-    secondaryContainer = Color(0xFF1E2738),
-    onSecondaryContainer = Color(0xFFD8E3F4),
+    secondaryContainer = Selected,
+    onSecondaryContainer = TextPrimary,
     tertiary = Color(0xFF64D2FF),
     onTertiary = Color(0xFF061D29),
     background = OledBackground,
@@ -36,14 +62,16 @@ private val PcRemoteDarkColorScheme = darkColorScheme(
     surfaceVariant = SlateSurfaceVariant,
     onSurfaceVariant = TextSecondary,
     surfaceContainerLowest = OledBackground,
-    surfaceContainerLow = Color(0xFF0D1017),
+    surfaceContainerLow = Pad,
     surfaceContainer = SlateSurface,
     surfaceContainerHigh = SlateSurfaceVariant,
-    surfaceContainerHighest = Color(0xFF222A3C),
-    outline = SlateBorder,
-    outlineVariant = Color(0xFF1D2433),
+    surfaceContainerHighest = ButtonSurface,
+    outline = FieldEdge,
+    outlineVariant = SlateBorder,
     error = StatusErrorColor,
     onError = Color(0xFF2C060B),
+    errorContainer = SlateSurfaceVariant,
+    onErrorContainer = StatusErrorColor,
 )
 
 @Composable
@@ -52,6 +80,9 @@ fun PcRemoteTheme(
 ) {
     MaterialTheme(
         colorScheme = PcRemoteDarkColorScheme,
-        content = content,
-    )
+        typography = Typography(titleLarge = Title, titleMedium = Section, bodyLarge = Body,
+            bodyMedium = Body, bodySmall = Detail, labelLarge = Action, labelMedium = Compact),
+    ) {
+        CompositionLocalProvider(LocalContentColor provides TextPrimary, content = content)
+    }
 }

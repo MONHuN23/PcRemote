@@ -1,90 +1,51 @@
 package com.pcremote.client.ui.keyboard
 
-import com.pcremote.client.data.KeyboardShortcut
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Done
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.runtime.key
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.background
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.password
-import androidx.compose.ui.semantics.editableText
-import androidx.compose.ui.semantics.inputText
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.lifecycle.compose.LifecycleEventEffect
-import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.pcremote.client.data.KeyboardShortcut
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.KeyMessage
-import com.pcremote.client.protocol.KeyModifier
 import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.protocol.TextMessage
+import com.pcremote.client.ui.*
+import com.pcremote.client.ui.theme.*
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -187,13 +148,18 @@ fun KeyboardSheet(
     val keyboardController = LocalSoftwareKeyboardController.current
     // focusRequest changes when the PC focuses a text field again: bring the soft
     // keyboard back even if the user had swiped it away while the sheet stayed open.
-    LaunchedEffect(isLiveMode, focusRequest) {
+    val blocked = LocalBlocked.current
+    LaunchedEffect(isLiveMode, focusRequest, blocked) {
+        if (blocked) {
+            keyboardController?.hide()
+            return@LaunchedEffect
+        }
         runCatching { focusRequester.requestFocus() }
         keyboardController?.show()
     }
 
     fun emitWithHaptic(message: ClientMessage, withHaptic: Boolean = true): Boolean {
-        if (!currentOnSendMessage(message)) {
+        if (blocked || !currentOnSendMessage(message)) {
             notice = "Disconnected · reconnect to send"
             preview = ""
             live = LiveInput()
@@ -231,79 +197,49 @@ fun KeyboardSheet(
         }
     }
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .imePadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 8.dp, vertical = 6.dp)
-            .testTag("keyboard_sheet"),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        tonalElevation = 6.dp,
-        shadowElevation = 8.dp,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            // Top bar: Mode toggle + Send+Enter chip + Close
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // Off (default) = compose a message, then Send. On = every key goes
-                    // to the PC instantly.
-                    FilterChip(
-                        selected = isLiveMode,
-                        onClick = {
-                            isLiveMode = !isLiveMode
-                            notice = null
-                        },
-                        label = { Text("Live") },
-                        leadingIcon = if (isLiveMode) CheckIcon else null,
-                        modifier = Modifier.weight(1f, fill = false).heightIn(min = 48.dp).testTag("keyboard_mode_toggle"),
-                    )
-
-                    if (isLiveMode) {
-                        KeyPill(if (hidden) "Show" else "Hide", "hide_preview") {
-                            preview = ""
-                            hidden = !hidden
-                        }
-                    } else if (!isLiveMode) {
-                        // On-off switch (not an action): when on, Send also presses Enter.
-                        FilterChip(
-                            selected = sendWithEnter,
-                            onClick = { sendWithEnter = !sendWithEnter },
-                            label = { Text("+ Enter") },
-                            leadingIcon = if (sendWithEnter) CheckIcon else null,
-                            modifier = Modifier.weight(1f, fill = false).heightIn(min = 48.dp).testTag("keyboard_send_enter_toggle"),
-                        )
+    BoxWithConstraints(modifier) {
+        val width = minOf(maxWidth, 560.dp) - if (maxWidth < 360.dp) 24.dp else 32.dp
+        val measure = widths()
+        val modes = maxOf(48.dp, measure("Smart") + 16.dp) + maxOf(48.dp, measure("Live") + 16.dp) + 56.dp
+        val overflow = modes + measure("+ Enter") + 56.dp > width
+        val option: @Composable () -> Unit = {
+            if (isLiveMode) {
+                ActionTile(if (hidden) "Show" else "Hide", Modifier.testTag("hide_preview"), padding = 8.dp) {
+                    preview = ""
+                    hidden = !hidden
+                }
+            } else {
+                ActionTile("+ Enter", Modifier.testTag("keyboard_send_enter_toggle"),
+                    if (sendWithEnter) Icons.Default.Done else null, "+ Enter", chosen = sendWithEnter,
+                    padding = 8.dp) { sendWithEnter = !sendWithEnter }
+            }
+        }
+        WorkPanel(Modifier.testTag("keyboard_sheet"), keyboard = true, header = {
+            if (modes > width) {
+                var open by remember { mutableStateOf(false) }
+                Box(Modifier.weight(1f)) {
+                    ActionTile(if (isLiveMode) "Live" else "Smart") { open = true }
+                    ChoiceMenu(open, { open = false }) {
+                        ChoiceRow("Smart", !isLiveMode) { isLiveMode = false; open = false }
+                        ChoiceRow("Live", isLiveMode) { isLiveMode = true; open = false }
                     }
                 }
-
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier.size(48.dp).testTag("btn_close_keyboard"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Close keyboard",
-                    )
+            } else {
+                ActionTile("Smart", Modifier.testTag("keyboard_smart"), chosen = !isLiveMode, padding = 8.dp) {
+                    isLiveMode = false
+                    notice = null
                 }
+                ActionTile("Live", Modifier.testTag("keyboard_mode_toggle"), chosen = isLiveMode, padding = 8.dp) {
+                    isLiveMode = true
+                    notice = null
+                }
+                Spacer(Modifier.weight(1f))
             }
-
-            key(sessionId, lifecycleEpoch, isLiveMode) {
+            if (!overflow) option()
+            Close("btn_close_keyboard", onClose)
+        }) {
+            if (overflow) option()
+            key(sessionId, lifecycleEpoch, isLiveMode, blocked) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     EditMenu(
                         clipboardAvailable, transferBusy,
@@ -317,7 +253,7 @@ fun KeyboardSheet(
                             onTransfer(it)
                         },
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(4.dp))
                     BoxWithConstraints(Modifier.weight(1f).testTag("keyboard_shortcut_strip")) {
                         val measurer = rememberTextMeasurer()
                         val style = MaterialTheme.typography.labelMedium
@@ -344,7 +280,10 @@ fun KeyboardSheet(
             }
             val feedback = notice ?: transferFeedback
             if (feedback != null || transferBusy) {
-                Text(feedback ?: "Transferring…", style = MaterialTheme.typography.bodySmall)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (transferBusy) CircularProgressIndicator(Modifier.size(16.dp))
+                    Text(feedback ?: "Transferring…", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = Detail)
+                }
             }
 
             // Text input row
@@ -356,6 +295,7 @@ fun KeyboardSheet(
                 ) {
                     OutlinedTextField(
                         value = smartText,
+                        enabled = !blocked,
                         onValueChange = {
                             smartText = it
                             notice = null
@@ -376,28 +316,9 @@ fun KeyboardSheet(
                             onSend = { submitSmartText() },
                         ),
                     )
-                    Surface(
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(role = Role.Button, onClick = { submitSmartText() })
-                            .testTag("keyboard_send_button"),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Send,
-                                contentDescription = "Send text",
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
+                    ActionTile("Send text", Modifier.size(56.dp).testTag("keyboard_send_button"),
+                        Icons.AutoMirrored.Filled.Send, enabled = sendWithEnter || smartText.isNotEmpty(),
+                        primary = true, click = ::submitSmartText)
                 }
                 Text(
                     text = if (sendWithEnter) {
@@ -414,6 +335,7 @@ fun KeyboardSheet(
                 val label = if (hidden) "Live typing · preview hidden" else "Typed here"
                 BasicTextField(
                         value = live.field,
+                        enabled = !blocked,
                         cursorBrush = SolidColor(Color.Transparent),
                         visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
                         onValueChange = { updated ->
@@ -451,7 +373,7 @@ fun KeyboardSheet(
                             onDone = { emitWithHaptic(KeyMessage(key = "enter")) },
                         ),
                         decorationBox = { inner ->
-                            Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(10.dp)) {
+                            Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(12.dp)) {
                                 // Keep the native editor attached for composing spans and deletion.
                                 Box(Modifier.size(1.dp).alpha(0f)) { inner() }
                                 Column(Modifier.clearAndSetSemantics {}) {
@@ -471,47 +393,16 @@ fun KeyboardSheet(
     }
 }
 
-private val CheckIcon: @Composable () -> Unit = {
-    Icon(
-        imageVector = Icons.Default.Done,
-        contentDescription = null,
-        modifier = Modifier.size(18.dp),
-    )
-}
-
 @Composable
-internal fun KeyPill(
-    label: String,
-    testTag: String,
-    onClick: () -> Unit,
-) {
-    val shape = RoundedCornerShape(10.dp)
-    Surface(
-        modifier = Modifier
-            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(shape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .testTag(testTag),
-        shape = shape,
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Text(
-            text = label,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-        )
-    }
-}
+internal fun KeyPill(label: String, testTag: String, onClick: () -> Unit) =
+    ActionTile(label, Modifier.testTag(testTag), style = Compact, click = onClick)
 
 @Composable
 private fun ShortcutPill(
     shortcut: KeyboardShortcut,
     onTrigger: (isRepeat: Boolean) -> Boolean,
 ) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(12.dp)
     val currentOnTrigger by rememberUpdatedState(onTrigger)
     var isPressed by remember { mutableStateOf(false) }
 
@@ -580,10 +471,7 @@ private fun ShortcutPill(
         } else {
             MaterialTheme.colorScheme.onSurface
         },
-        border = BorderStroke(
-            1.dp,
-            if (isPressed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-        ),
+
     ) {
         Text(
             text = shortcut.label,

@@ -83,6 +83,9 @@ enum class MediaAction {
 /** Actions for [MediaSessionMessage] (a browser tab's video, Spotify, ... via Windows media sessions). */
 @Serializable
 enum class MediaSessionAction {
+    @SerialName("jump")
+    JUMP,
+
     @SerialName("query")
     QUERY,
 
@@ -258,12 +261,15 @@ data class PingMessage(
  * [offset] is the relative jump in seconds for [MediaSessionAction.SEEK].
  * The server answers with a [MediaStateMessage].
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 @SerialName("media_session")
 data class MediaSessionMessage(
     val action: MediaSessionAction,
     val session: String? = null,
     val offset: Float = 0f,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("follow_cursor") val followCursor: Boolean = false,
 ) : ClientMessage
 
 /** Ask for the PC's displays (monitors / TV); the server answers with [DisplaysMessage]. */
@@ -291,6 +297,20 @@ data class FocusDisplayMessage(
 data class RenameDisplayMessage(
     val id: String,
     val name: String?,
+) : ClientMessage
+
+@Serializable
+@SerialName("set_brightness")
+data class SetBrightnessMessage(val id: String, val brightness: Int) : ClientMessage
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@SerialName("set_app_volume")
+data class SetAppVolumeMessage(
+    val session: String,
+    @SerialName("app_volume") val appVolume: Int,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("follow_cursor") val followCursor: Boolean = false,
 ) : ClientMessage
 
 @Serializable
@@ -399,6 +419,8 @@ data class MediaSessionInfo(
     val canPrevious: Boolean = false,
     /** Windows' own current session (what the keyboard media keys control). */
     val current: Boolean = false,
+    @SerialName("app_volume") val appVolume: Int? = null,
+    @SerialName("can_jump") val canJump: Boolean = false,
 ) {
     val isPlaying: Boolean get() = status == "playing"
 }
@@ -441,6 +463,7 @@ data class DisplayInfo(
     val nickname: String? = null,
     @SerialName("can_rename")
     val canRename: Boolean = false,
+    val brightness: Int? = null,
 ) {
     val label: String get() = nickname ?: name
 }

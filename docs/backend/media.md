@@ -29,18 +29,22 @@ flyout shows). Every app that plays media registers one: Chrome, Edge, Firefox, 
 
 ## 2. Which Session Gets the Command (`pick_target`)
 
-1. The `session` id the phone sent (the user picked a chip), while it still exists.
-2. Otherwise the **only playing** session.
-3. Several playing: Windows' **current** session (what the keyboard media keys control), if it plays;
-   else the first playing one.
-4. Nothing playing: the current session, else the first one.
+1. A session pinned in Media takes priority while it exists.
+2. In automatic mode, prefer playing or paused sessions on the cursor’s monitor.
+3. If none match, consider all playing and paused sessions across displays.
+4. Within the chosen group, prefer playing sessions, breaking ties with Windows’ current session and then list order.
 
-The Android app always sends the id of the session it shows, so a command never lands on another app.
-Sessions are ordered playing first, then current.
+With multiple sources, Android includes `follow_cursor: true` in automatic commands so Windows checks the cursor again after the last poll. A single player remains controllable across displays. The app volume slider follows the same selection. System volume remains global.
+
+### Jump to Media
+
+The crosshair button in the quick bar and Media jumps directly for one source. With several, choose a player by app and title. Windows checks the selected session again, then centers the pointer on its display. Jump keeps a lock on that display and releases a lock elsewhere. It leaves playback, focus and explicit session selection unchanged.
+
+The crosshair remains visible during playback and pause. If Windows cannot locate the chosen source, tapping it explains how to make the player visible. Browser matching requires a unique visible window showing the media title. Standalone players need one visible window matching the app. A hidden tab, minimized window or ambiguous match may still support playback through Windows without providing a jump destination.
 
 ### Targeted fullscreen
 
-The phone can opt in to targeting **Toggle fullscreen** and **Exit fullscreen** at the selected media session. `win32_video.py` matches the session title to a visible, non-minimized window belonging to the reported browser. The video tab needs to be selected in that window. The resolver runs on the media worker. The server verifies that the phone still owns the session and that Windows foregrounded the matched window before sending F or Esc. A missing match, duplicate match or refused activation returns a status for the phone to show. The window stays on its current display and the pointer stays in place.
+Multiple sources automatically enable targeted fullscreen on supported PCs. With one source the phone can opt in to targeting **Toggle fullscreen** and **Exit fullscreen** at the selected media session. `win32_video.py` matches the session title to a visible, non-minimized window belonging to the reported browser. The video tab needs to be selected in that window. The resolver runs on the media worker. The server verifies that the phone still owns the session and that Windows foregrounded the matched window before sending F or Esc. A missing match, duplicate match or refused activation returns a status for the phone to show. The window stays on its current display and the pointer stays in place.
 
 Media snapshots can report `video_fullscreen` for their target. The backend checks the matched window's frame and its bounds against that window's own display. A read performs no activation. If the window cannot be matched or measured, the snapshot omits fullscreen state. [Chromium fullscreen window behavior](https://chromium.googlesource.com/chromium/src/+/lkgr/ui/views/win/fullscreen_handler.cc)
 
@@ -81,6 +85,10 @@ Media snapshots can report `video_fullscreen` for their target. The backend chec
 | `WinRtMediaProvider` | `win32_media.py` | Windows implementation |
 | `build_media_controller(cfg)` | `__main__.py` | Picks demo / WinRT / none |
 | `PcRemoteServer(..., media=MediaController)` | `server.py` | Default: unavailable controller |
+
+## App mixer
+
+`MediaController.set_app_volume` resolves the exact playing or paused session on its existing MTA worker. `MediaProvider.app_volume(session, value=None)` reads or writes a percentage. `win32_audio.py` uses Core Audio via ctypes, with no additional dependencies. It matches packaged process AppUserModelIDs or known executable names, including browser aliases and duplicate SMTC IDs. It reads the highest active matching level and sets every active match on the default multimedia endpoint. Browser tabs and profiles sharing the executable share this control. Separate output devices, inaccessible processes and inactive streams may have no slider. System volume and mute are independent.
 
 ## 6. Known Limits
 

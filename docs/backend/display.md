@@ -1,7 +1,7 @@
 # Displays: List, Cursor Jump, Cursor Lock & Nicknames (M5.2, M5.4)
 
 > **Modules:** `display_backend.py`, `win32_display.py`, `input_backend.py` / `win32_input.py`, `server.py`, `config.py`, `__main__.py`.
-> **Wire:** [CONTEXT.md](../../CONTEXT.md) §6.4 items 11–13 and §6.5 item 6.
+> **Wire:** [CONTEXT.md](../../CONTEXT.md) §6.4 items 11–14 and §6.5 item 6.
 
 ## What it does
 
@@ -15,14 +15,19 @@ On a PC with several screens (Boss: two desk monitors + the TV) the phone can:
 
 ```python
 class DisplayProvider(Protocol):
-    def list_displays(self) -> list[DisplayInfo]: ...  # blocking, called on a worker thread
+    def list_displays(self, *, refresh_brightness: bool = True) -> list[DisplayInfo]: ...
+    def set_brightness(self, display_id: str, value: int) -> list[DisplayInfo]: ...
 ```
 
 * `Win32DisplayProvider` (Windows) and `MockDisplayController` (`--dry-run` and tests: `DELL U2719D` at `-2560`, `LG 27GL850` primary at `0` (125 %), `TCL TV` 3840x2160 at `+2560` (200 %)).
 * Pure helpers: `display_rect`, `display_center`, `display_at(displays, point)`, `clamp_point`, `find_display`, `sort_displays` (left to right, then top to bottom: the order the phone shows).
 * `DisplayInfo` lives in `protocol.py` (`id, name, x, y, width, height, scale, refresh_hz, primary, cursor`); coordinates are **physical pixels** on the virtual desktop (Per-Monitor DPI Awareness V2 is set once at startup, same as the input layer).
 
-## Windows (`win32_display.py`, read-only, pure `ctypes`)
+## Hardware brightness
+
+`win32_brightness.py` opens one physical monitor per unambiguous desktop using DXVA2, normalizes its native min/max range and releases the handle in a finally block. Clones, unsupported panels and failed probes have no slider. Listing refreshes levels. Focus and rename reuse cached levels. Writes re-enumerate the requested ID and operate only on that panel. The server runs blocking calls on workers and keeps the latest pending value per display.
+
+## Windows (`win32_display.py`, pure `ctypes`)
 
 1. CCD: `GetDisplayConfigBufferSizes` + `QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS)` (retried on `ERROR_INSUFFICIENT_BUFFER` when the topology changes between the calls), then per path `DisplayConfigGetDeviceInfo` with `GET_TARGET_NAME` (friendly name) and `GET_SOURCE_NAME` (GDI name `\\.\DISPLAY3`). Refresh rate = target `refreshRate` numerator / denominator.
 2. `EnumDisplayMonitors` + `GetMonitorInfoW` (`MONITORINFOEXW`: `rcMonitor`, primary flag, `szDevice`) + `GetDpiForMonitor(MDT_EFFECTIVE_DPI)` / 96.

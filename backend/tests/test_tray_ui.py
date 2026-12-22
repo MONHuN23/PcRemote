@@ -1,0 +1,148 @@
+"""Tray and queue tests using only fake UI, icon, clocks and server."""
+from __future__ import annotations
+
+import queue
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import Mock, call
+
+import pytest
+
+from pcremote import app_icon, gui, tray
+from pcremote.config import ServerConfig
+from pcremote.desktop import ServerStatus
+from pcremote.input_backend import LoggingMockInputController
+
+
+@pytest.mark.parametrize("with_window", [False, True])
+def test_menu(monkeypatch: pytest.MonkeyPatch, with_window: bool) -> None:
+    def menu(*items: Any) -> tuple[Any, ...]:
+        return items
+
+    menu.SEPARATOR = object()
+    icon = Mock()
+    factory = Mock(return_value=icon)
+    monkeypatch.setitem(sys.modules, "pystray", SimpleNamespace(
+        Menu=menu, Icon=factory, MenuItem=lambda label, action, **opts:
+        SimpleNamespace(label=label, action=action, **opts)))
+    monkeypatch.setattr(tray, "make_icon", lambda size: "image")
+    pin = "0021"
+    status = ServerStatus("starting")
+    opened, quit_app = Mock(), Mock()
+    connected = False
+    assert tray.start_tray(
+        "Test PC", (lambda: pin) if with_window else pin, lambda: connected, quit_app,
+        on_open=opened if with_window else None,
+        status_text=(lambda: gui._tray_status(status)) if with_window else None,
+    ) is icon
+    icon.run_detached.assert_called_once_with()
+    name, image, tooltip, items = factory.call_args.args
+    assert (name, image, tooltip) == ("pcremote", "image", "PcRemote")
+    if with_window:
+        assert items[0].default and items[0].label == "Open PcRemote"
+        items[0].action(icon, items[0])
+        opened.assert_called_once_with()
+        assert items[1] is menu.SEPARATOR
+        items = items[2:]
+    pc, state, code, separator, quit_item = items
+    assert pc.label == "PC: Test PC" and separator is menu.SEPARATOR
+    assert not pc.enabled and not state.enabled and not code.enabled
+    assert code.visible(code) and code.label(code) == "PIN: 0021"
+    if with_window:
+        pin = "9988"
+        assert code.label(code) == "PIN: 9988"
+        pin = None
+        assert not code.visible(code)
+        for value, label in [("starting", "Starting"), ("stopped", "Restarting"),
+                             ("error", "Server error"), ("running", "Waiting")]:
+            status = ServerStatus(value)
+            assert state.label(state) == "Status: " + label
+    else:
+        assert state.label(state) == "Status: Waiting"
+    connected = True
+    status = ServerStatus("running", client="192.0.2.25")
+    assert state.label(state) == "Status: Connected"
+    assert quit_item.label == "Quit"
+    quit_item.action(icon, quit_item)
+    quit_app.assert_called_once_with()
+    icon.stop.assert_not_called()  # runner owns shutdown
+    icon.run_detached.side_effect = OSError("no tray")
+    assert tray.start_tray("Test PC", None, lambda: False, quit_app) is None
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_gui_loop(available: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = ServerConfig(pin="1234", dry_run=True)
+    root, window, server, icon = Mock(), Mock(), Mock(), Mock()
+    monkeypatch.setitem(sys.modules, "customtkinter",
+                        SimpleNamespace(CTk=lambda: root, set_appearance_mode=Mock()))
+    create = Mock(return_value=window)
+    module = SimpleNamespace(PcRemoteWindow=create)
+    monkeypatch.setitem(sys.modules, "pcremote.gui_window", module)
+    monkeypatch.setattr(gui, "_windows_tweaks", Mock())
+    monkeypatch.setattr(gui, "_set_window_icon", Mock())
+    monkeypatch.setattr(gui, "autostart_supported", lambda: False)
+    monkeypatch.setattr(gui, "ServerThread", Mock(return_value=server))
+    launch = Mock(return_value=icon if available else None)
+    monkeypatch.setattr(gui, "start_tray", launch)
+    draw = Mock(return_value="connected")
+    monkeypatch.setattr(app_icon, "make_icon", draw)
+    icon.notify.side_effect = OSError("blocked")
+    jobs = {}
+    root.after.side_effect = lambda delay, job: jobs.update({delay: job})
+    server.status.return_value = ServerStatus("running", 9876)
+
+    def simulate() -> None:
+        window.set_tray_available.assert_called_once_with(available)
+        assert root.withdraw.call_count == int(available)
+        icon.notify.assert_not_called()
+        assert root.protocol.call_args.args[0] == "WM_DELETE_WINDOW"
+        close = root.protocol.call_args.args[1]
+        assert close is create.call_args.kwargs["on_hide"]
+        close()
+        close()
+        if available:
+            assert root.withdraw.call_count == 3
+            icon.notify.assert_called_once_with(
+                "PcRemote keeps running here. Right-click the icon to quit.", "PcRemote")
+        else:
+            assert root.iconify.call_count == 2
+        jobs[0]()
+        if available:
+            for new_pin in ("0246", "0246", None):
+                cfg.auth_enabled = new_pin is not None
+                if new_pin:
+                    cfg.pin = new_pin
+                jobs[300]()
+            assert icon.update_menu.call_count == 3
+            draw.assert_not_called()
+            server.status.return_value = ServerStatus("running", 9876, "192.0.2.25")
+            jobs[300]()
+            draw.assert_called_once_with(64, True)
+            assert icon.update_menu.call_count == 4
+            launch.call_args.kwargs["on_open"]()
+            root.deiconify.assert_not_called()
+            jobs[300]()
+            window.refresh_addresses.assert_called_once_with()
+            root.deiconify.assert_called_once_with()
+            root.lift.assert_called_once_with()
+            root.focus_force.assert_not_called()
+            jobs[150]()
+            assert root.attributes.call_args_list == [call("-topmost", True), call("-topmost", False)]
+            root.focus_force.assert_called_once_with()
+            launch.call_args.kwargs["on_quit"]()
+            jobs[300]()
+        else:
+            create.call_args.kwargs["on_quit"]()
+        root.quit.assert_called_once_with()
+
+    root.mainloop.side_effect = simulate
+    assert gui._run_window(cfg, LoggingMockInputController(), tmp_path / "cfg.json",
+                           Mock(), True, queue.Queue()) == 0
+    assert not (tmp_path / "cfg.json").exists()
+    assert icon.stop.call_count == int(available)
+    server.start.assert_called_once_with()
+    server.stop.assert_called_once_with()
+    root.destroy.assert_called_once_with()

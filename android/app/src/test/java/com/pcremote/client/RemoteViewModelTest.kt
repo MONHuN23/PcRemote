@@ -671,4 +671,57 @@ class RemoteViewModelTest {
         runPending()
         assertFalse(vm.uiState.value.showKeyboardHint)
     }
+
+    @Test
+    fun scanFailureClearsOnRetryAndChallengeSupersedesSettings() {
+        var fail = true
+        val link = LoopbackMockTransport(mockAuthRequired = true, mockExpectedPin = "0007")
+        val vm = createViewModel(link, discoverFn = {
+            if (fail) error("network")
+            listOf(DiscoveredHost("pc", 9876, "PC", false))
+        })
+        runPending()
+        assertTrue(vm.uiState.value.scanFailed)
+        fail = false
+        vm.discoverHosts()
+        runPending()
+        assertFalse(vm.uiState.value.scanFailed)
+        vm.openSettingsSheet()
+        vm.connectToHost("pc")
+        runPending()
+        assertFalse(vm.uiState.value.isSettingsSheetOpen)
+        assertTrue(vm.uiState.value.isConnectionSheetOpen)
+        vm.submitPin("１２３４")
+        runPending()
+        assertTrue(vm.uiState.value.connectionState is ConnectionState.PinRequired)
+        vm.submitPin("0007")
+        runPending()
+        assertFalse(vm.uiState.value.isConnectionSheetOpen)
+        assertTrue(vm.uiState.value.connectionState is ConnectionState.Connected)
+    }
+
+    @Test
+    fun allPanelTransitionsAreExclusiveAndEndpointSwitchClearsThem() {
+        val vm = createViewModel()
+        runPending()
+        vm.dismissConnectionSheet()
+        val open = listOf<() -> Unit>({ vm.setKeyboardSheetOpen(true) }, { vm.setMediaSheetOpen(true) },
+            { vm.setDisplaySheetOpen(true) })
+        fun panels() = vm.uiState.value.run { listOf(isKeyboardSheetOpen, isMediaSheetOpen, isDisplaySheetOpen) }
+        for (from in open.indices) for (to in open.indices) {
+            open[from]()
+            open[to]()
+            val expected = open.indices.map { it == to }
+            assertEquals(expected, panels())
+            vm.openSettingsSheet()
+            vm.dismissSettingsSheet()
+            assertEquals(expected, panels())
+            vm.openConnectionSheet()
+            vm.dismissConnectionSheet()
+            assertEquals(expected, panels())
+        }
+        vm.connectToHost("another")
+        runPending()
+        assertEquals(List(3) { false }, panels())
+    }
 }

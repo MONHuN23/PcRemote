@@ -548,3 +548,115 @@ def test_winreg_run_key_roundtrip() -> None:
         key.delete(name)
     assert key.get(name) is None
     key.delete(name)  # missing value: no error
+
+
+def test_transfer_change_requires_new_pin_session(tmp_path: Path) -> None:
+    from websockets.sync.client import connect
+
+    cfg = local_cfg(dry_run=True)
+    thread = ServerThread(cfg, LoggingMockInputController(), cli.run)
+    path = tmp_path / "config.json"
+    path.write_text('{"pin":"1234"}', encoding="utf-8")
+    actions = SettingsActions(cfg, path, thread)
+
+    def authenticate(ws):
+        assert json.loads(ws.recv())["type"] == "hello"
+        ws.send(json.dumps({"type": "auth", "pin": "1234", "client_name": "Test phone"}))
+        reply = json.loads(ws.recv())
+        assert reply["type"] == "auth_ok"
+        return reply.get("clipboard_text", False)
+
+    thread.start()
+    try:
+        assert wait_for(lambda: thread.status().state == "running")
+        first = thread.server
+        with connect(f"ws://127.0.0.1:{thread.status().port}/ws", proxy=None) as ws:
+            assert not authenticate(ws)
+            actions.set_clipboard_enabled(True)
+            assert wait_for(lambda: thread.server is not first and thread.status().state == "running")
+            assert ws.close_code is not None
+        with connect(f"ws://127.0.0.1:{thread.status().port}/ws", proxy=None) as ws:
+            assert authenticate(ws)
+        assert json.loads(path.read_text("utf-8")) == {"pin": "1234", "clipboard_enabled": True}
+    finally:
+        thread.stop()
+
+
+def test_startup_error_and_console_dispatch(isolated: Path, monkeypatch: pytest.MonkeyPatch,
+                                            capsys: pytest.CaptureFixture[str]) -> None:
+    from unittest.mock import Mock
+    from pcremote import gui
+
+    box, launch, log = Mock(), Mock(), Mock()
+    monkeypatch.setattr(gui, "show_error_box", box)
+    monkeypatch.setattr(gui, "run_gui", launch)
+    monkeypatch.setattr(cli, "setup_logging", Mock())
+    monkeypatch.setattr(cli, "log", log)
+    backend = Mock(return_value=LoggingMockInputController())
+    monkeypatch.setattr(cli, "build_input_backend", backend)
+    calls = []
+
+    async def console(cfg: ServerConfig, controller: object) -> None:
+        calls.append((cfg.tray, cfg.dry_run, cfg.auth_enabled))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "run", console)
+    assert cli.main(["--dry-run", "--tray", "--no-pin"]) == 0
+    assert calls == [(True, True, False)]
+    log.info.assert_any_call("PIN authentication disabled (--no-pin)")
+    assert cli.main(["--dry-run"]) == 0
+    log.info.assert_any_call("PIN: %s", backend.call_args.args[0].pin)
+    backend.side_effect = OSError("input unavailable")
+    assert cli.main(["--gui"]) == 2
+    box.assert_called_once_with("input unavailable")
+    assert "input unavailable" in capsys.readouterr().err
+    launch.assert_not_called()
+
+
+@pytest.mark.parametrize(("args", "owned", "expected"), [
+    (["--help"], True, 0), (["--no-gui", "--bad-option"], True, 2),
+    (["--no-gui", "--bad-option"], False, 2), ([], False, 1),
+])
+def test_packaged_dispatch(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+                           args: list[str], owned: bool, expected: int) -> None:
+    import runpy
+    import sys
+    from unittest.mock import Mock
+    from pcremote import __version__, gui
+
+    box, pause = Mock(), Mock()
+    monkeypatch.setattr(gui, "show_error_box", box)
+    monkeypatch.setattr(sys, "argv", ["PcRemote.exe", *args])
+    launcher = runpy.run_path(str(Path(__file__).parents[1] / "packaging" / "pcremote_exe.py"))
+    launch = launcher["launch"]
+    ensure = Mock(return_value=owned)
+    launch.__globals__.update(_ensure_console=ensure, _pause=pause)
+    if not args:
+        launch.__globals__["main"] = Mock(side_effect=RuntimeError("failed startup"))
+    assert launch() == expected
+    output = capsys.readouterr()
+    assert pause.call_count == int(owned and expected != 0)
+    if args:
+        ensure.assert_called_once_with()
+        assert __version__ in output.out and "Ctrl+C" in output.out
+        assert "usage:" in (output.err if expected else output.out).lower()
+        box.assert_not_called()
+    else:
+        ensure.assert_not_called()
+        box.assert_called_once()
+        assert "failed startup" in box.call_args.args[0] and "failed startup" in output.err
+
+
+def test_startup_error_uses_hidden_parent(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock, call
+    from pcremote import gui
+
+    parent = Mock()
+    toolkit = SimpleNamespace(Tk=Mock(return_value=parent), messagebox=Mock())
+    monkeypatch.setitem(sys.modules, "tkinter", toolkit)
+    gui.show_error_box("bad configuration")
+    toolkit.Tk.assert_called_once_with()
+    assert parent.method_calls == [call.withdraw(), call.destroy()]
+    toolkit.messagebox.showerror.assert_called_once_with("PcRemote", "bad configuration", parent=parent)

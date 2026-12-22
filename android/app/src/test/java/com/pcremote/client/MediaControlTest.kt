@@ -16,6 +16,7 @@ import com.pcremote.client.protocol.MediaSessionMessage
 import com.pcremote.client.protocol.MediaStateMessage
 import com.pcremote.client.protocol.ProtocolJson
 import com.pcremote.client.protocol.ServerMessage
+import com.pcremote.client.protocol.SetAppVolumeMessage
 import com.pcremote.client.ui.RemoteViewModel
 import com.pcremote.client.ui.media.formatMediaTime
 import com.pcremote.client.ui.mediaPositionNow
@@ -90,13 +91,17 @@ class MediaControlTest {
             Json.parseToJsonElement(json),
         )
         val actions = MediaSessionAction.entries.map {
-            val id = "chrome.exe".takeIf { _ -> it == MediaSessionAction.TOGGLE_FULLSCREEN || it == MediaSessionAction.EXIT_FULLSCREEN }
+            val id = when (it) {
+                MediaSessionAction.JUMP, MediaSessionAction.TOGGLE_FULLSCREEN, MediaSessionAction.EXIT_FULLSCREEN -> "chrome.exe"
+                else -> null
+            }
             Json.parseToJsonElement(
                 ProtocolJson.encodeToString(ClientMessage.serializer(), MediaSessionMessage(it, session = id)),
             ).toString()
         }
         assertEquals(
             listOf(
+                """{"type":"media_session","action":"jump","session":"chrome.exe","offset":0.0}""",
                 """{"type":"media_session","action":"query","session":null,"offset":0.0}""",
                 """{"type":"media_session","action":"toggle_fullscreen","session":"chrome.exe","offset":0.0}""",
                 """{"type":"media_session","action":"exit_fullscreen","session":"chrome.exe","offset":0.0}""",
@@ -224,13 +229,38 @@ class MediaControlTest {
         vm.sendMediaCommand(MediaSessionAction.PLAY_PAUSE)
         assertEquals(
             listOf(
-                MediaSessionMessage(MediaSessionAction.SEEK, session = "chrome.exe", offset = 15f),
-                MediaSessionMessage(MediaSessionAction.PLAY_PAUSE, session = "chrome.exe"),
+                MediaSessionMessage(MediaSessionAction.SEEK, session = "chrome.exe", offset = 15f, followCursor = true),
+                MediaSessionMessage(MediaSessionAction.PLAY_PAUSE, session = "chrome.exe", followCursor = true),
             ),
             mediaSent(transport),
         )
         // play/pause flips the shown state at once, before the PC answers
         assertEquals("paused", vm.uiState.value.media.targetSession?.status)
+    }
+
+    @Test
+    fun automaticControlsFollowCursorButJumpUsesTheChosenSession() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        val session = transport.mockSessionId
+        transport.simulateServerMessage(MediaStateMessage(
+            available = true,
+            sessions = listOf(chrome.copy(appVolume = 40), spotify.copy(canJump = true)),
+            target = chrome.id,
+            canTargetFullscreen = true,
+        ))
+        runPending()
+        transport.clearSentMessages()
+        assertTrue(vm.sendVideoKey(KeyMessage("f"), session))
+        vm.setAppVolume(chrome.id, 30)
+        assertFalse(vm.jumpToMedia(chrome.id, session))
+        assertFalse(vm.jumpToMedia(spotify.id, "stale"))
+        assertTrue(vm.jumpToMedia(spotify.id, session))
+        assertEquals(listOf(
+            MediaSessionMessage(MediaSessionAction.TOGGLE_FULLSCREEN, chrome.id, followCursor = true),
+            SetAppVolumeMessage(chrome.id, 30, followCursor = true),
+            MediaSessionMessage(MediaSessionAction.JUMP, spotify.id),
+        ), transport.getSentMessages())
     }
 
     @Test
@@ -390,5 +420,29 @@ class MediaControlTest {
         runPending()
         assertFalse(vm.sendMediaCommand(MediaSessionAction.PLAY_PAUSE, expectedSession = oldSession))
         assertEquals(listOf(MediaSessionMessage(MediaSessionAction.QUERY)), mediaSent(transport))
+    }
+
+    @Test
+    fun jumpKeepsPinAndStaleOrStoppedPlayersCannotReceiveCommands() {
+        val link = LoopbackMockTransport()
+        val vm = connectedViewModel(link)
+        val snapshot = MediaStateMessage(available = true, target = chrome.id,
+            sessions = listOf(chrome.copy(appVolume = 0), spotify.copy(canJump = true)))
+        link.simulateServerMessage(snapshot)
+        runPending()
+        vm.selectMediaSession(chrome.id)
+        link.clearSentMessages()
+        vm.setAppVolume(chrome.id, 101)
+        vm.setAppVolume(chrome.id, 99)
+        assertTrue(vm.jumpToMedia(spotify.id, link.mockSessionId))
+        assertEquals(chrome.id, vm.uiState.value.media.pinnedSession)
+        link.simulateServerMessage(snapshot.copy(sessions = listOf(chrome, spotify.copy(status = "stopped", canJump = true))))
+        runPending()
+        assertFalse(vm.jumpToMedia(spotify.id, link.mockSessionId))
+        link.simulateServerMessage(snapshot.copy(sessions = listOf(chrome)))
+        runPending()
+        assertFalse(vm.jumpToMedia(spotify.id, link.mockSessionId))
+        assertEquals(listOf(SetAppVolumeMessage(chrome.id, 99, followCursor = false),
+            MediaSessionMessage(MediaSessionAction.JUMP, spotify.id)), link.getSentMessages())
     }
 }

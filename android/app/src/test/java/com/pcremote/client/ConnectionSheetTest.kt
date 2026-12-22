@@ -1,5 +1,6 @@
 package com.pcremote.client
 
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
@@ -36,6 +37,7 @@ class ConnectionSheetTest {
         var rescanCount = 0
         var connectedArgs: Triple<String, Int, String?>? = null
         var disconnectCount = 0
+        var reconnectClicks = 0
 
         val state = UiState(
             connectionState = ConnectionState.Connected("LIVINGROOM-PC", "s1"),
@@ -54,24 +56,29 @@ class ConnectionSheetTest {
                     onConnectToHost = { h, p, pin -> connectedArgs = Triple(h, p, pin) },
                     onSubmitPin = {},
                     onDisconnect = { disconnectCount += 1 },
+                    onReconnect = { reconnectClicks += 1 },
                 )
             }
         }
 
         // PIN prompt hidden when Connected
         composeRule.onNodeWithTag("pin_prompt_section").assertDoesNotExist()
-        composeRule.onNodeWithTag("discovered_host_192.168.1.10_9876").assertIsDisplayed()
+        composeRule.onNodeWithTag("discovered_host_192.168.1.10_9876").performScrollTo().assertIsDisplayed()
 
         // Rescan
         composeRule.onNodeWithTag("btn_rescan").performClick()
         assertEquals(1, rescanCount)
 
-        // Manual IP + Port connect
+        // Manual IP + Port connect.
+        composeRule.onNodeWithTag("manual_host_input").assertDoesNotExist()
+        composeRule.onNodeWithTag("manual_connection").performScrollTo().performClick()
         composeRule.onNodeWithTag("manual_host_input").performScrollTo().performTextReplacement("192.168.1.99")
         composeRule.onNodeWithTag("manual_port_input").performScrollTo().performTextReplacement("9880")
         composeRule.onNodeWithTag("btn_manual_connect").performScrollTo().performClick()
         assertEquals(Triple("192.168.1.99", 9880, null), connectedArgs)
 
+        composeRule.onNodeWithTag("btn_reconnect").performScrollTo().performClick()
+        assertEquals(1, reconnectClicks)
         // Disconnect
         composeRule.onNodeWithTag("btn_disconnect").performScrollTo().performClick()
         assertEquals(1, disconnectCount)
@@ -115,7 +122,6 @@ class ConnectionSheetTest {
     fun settingsSheet_triggersTogglesReconnectAndSwitchPc() {
         var naturalScrollSet: Boolean? = null
         var hapticsSet: Boolean? = null
-        var reconnectClicks = 0
         var switchPcClicks = 0
 
         val state = UiState(
@@ -133,7 +139,7 @@ class ConnectionSheetTest {
                     onScrollSpeedChange = {},
                     onNaturalScrollChange = { naturalScrollSet = it },
                     onHapticsEnabledChange = { hapticsSet = it },
-                    onReconnect = { reconnectClicks += 1 },
+                    onReconnect = {},
                     onSwitchPc = { switchPcClicks += 1 },
                 )
             }
@@ -143,17 +149,15 @@ class ConnectionSheetTest {
         composeRule.onNodeWithTag("slider_scroll_speed").assertIsDisplayed()
         composeRule.onNodeWithTag("switch_natural_scroll").performScrollTo().performClick()
         composeRule.onNodeWithTag("switch_haptics").performScrollTo().performClick()
-        composeRule.onNodeWithTag("btn_reconnect").performScrollTo().performClick()
         composeRule.onNodeWithTag("btn_switch_pc").performScrollTo().performClick()
 
         assertEquals(false, naturalScrollSet)
         assertEquals(false, hapticsSet)
-        assertTrue(reconnectClicks == 1)
         assertTrue(switchPcClicks == 1)
     }
 
     @Test
-    fun settingsSheet_autoKeyboardModeChips() {
+    fun settingsSheet_autoKeyboardModePicker() {
         var picked: KeyboardPopupMode? = null
 
         composeRule.setContent {
@@ -171,11 +175,36 @@ class ConnectionSheetTest {
             }
         }
 
-        composeRule.onNodeWithTag("popup_mode_smart").performScrollTo().assertIsSelected()
+        val picker = composeRule.onNodeWithTag("popup_mode_picker")
+        picker.performScrollTo()
         composeRule.onNodeWithTag("popup_mode_description").assertTextContains("Ctrl+T", substring = true)
-        composeRule.onNodeWithTag("popup_mode_manual").performScrollTo().performClick()
+        picker.performClick()
+        composeRule.onNodeWithTag("popup_mode_smart").assertIsSelected()
+        composeRule.onNodeWithTag("popup_mode_manual").performClick()
         assertEquals(KeyboardPopupMode.MANUAL, picked)
-        composeRule.onNodeWithTag("popup_mode_disabled").performScrollTo().performClick()
+        picker.performClick()
+        composeRule.onNodeWithTag("popup_mode_disabled").performClick()
         assertEquals(KeyboardPopupMode.DISABLED, picked)
+    }
+
+    @Test
+    fun invalidPortNeverReroutesAndEmptyUsesDefault() {
+        val sent = mutableListOf<Int>()
+        composeRule.setContent {
+            PcRemoteTheme {
+                ConnectionSheetContent(UiState(currentHost = "pc"), {}, { _, p, _ -> sent += p }, {}, {})
+            }
+        }
+        composeRule.onNodeWithTag("manual_connection").performScrollTo().performClick()
+        val port = composeRule.onNodeWithTag("manual_port_input")
+        val connect = composeRule.onNodeWithTag("btn_manual_connect")
+        for (invalid in listOf("0", "-1", "65536", "abc", "8x")) {
+            port.performScrollTo().performTextReplacement(invalid)
+            connect.performScrollTo().assertIsNotEnabled()
+        }
+        assertTrue(sent.isEmpty())
+        port.performTextReplacement("")
+        connect.performClick()
+        assertEquals(listOf(9876), sent)
     }
 }

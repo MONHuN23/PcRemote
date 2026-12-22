@@ -29,11 +29,11 @@ MEDIA_ACTIONS = frozenset(
 )
 FULLSCREEN_ACTIONS = frozenset({"toggle_fullscreen", "exit_fullscreen"})
 MEDIA_SESSION_ACTIONS = FULLSCREEN_ACTIONS | frozenset(
-    {"query", "play_pause", "play", "pause", "next", "previous", "seek"}
+    {"query", "jump", "play_pause", "play", "pause", "next", "previous", "seek"}
 )
 MEDIA_RESULTS = frozenset({
     "ok", "failed", "no_session", "unsupported", "unavailable",
-    "fullscreen_ok", "fullscreen_no_session", "fullscreen_window_not_found", "fullscreen_focus_denied",
+    "jump_failed", "fullscreen_ok", "fullscreen_no_session", "fullscreen_window_not_found", "fullscreen_focus_denied",
     "fullscreen_failed", "fullscreen_busy", "fullscreen_unavailable",
 })
 DISPLAY_RESULTS = frozenset({"ok", "not_found", "failed", "unavailable", "unsupported"})
@@ -138,6 +138,7 @@ class MediaSessionMessage:
     action: str
     session: str | None = None
     offset: float = 0.0
+    follow_cursor: bool = False
 
 
 @dataclass(frozen=True)
@@ -158,6 +159,19 @@ class FocusDisplayMessage:
     id: str | None
     lock: bool = False
     jump: bool = True
+
+
+@dataclass(frozen=True)
+class SetBrightnessMessage:
+    id: str
+    brightness: int
+
+
+@dataclass(frozen=True)
+class SetAppVolumeMessage:
+    session: str
+    app_volume: int
+    follow_cursor: bool = False
 
 
 @dataclass(frozen=True)
@@ -184,6 +198,7 @@ ClientMessage = Union[
     AuthMessage, MoveMessage, ClickMessage, MouseButtonMessage, ScrollMessage,
     TextMessage, KeyMessage, MediaMessage, ConfigMessage, PingMessage,
     MediaSessionMessage, GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage,
+    SetBrightnessMessage, SetAppVolumeMessage,
 ]
 
 # ---- server -> client ----------------------------------------------------
@@ -248,6 +263,11 @@ class MediaSession:
     can_next: bool = False
     can_previous: bool = False
     current: bool = False  # Windows' own "current session" (what the media keys control)
+    app_volume: int | None = None
+    can_jump: bool = False
+    # Worker-local monitor data, never accepted from the phone.
+    monitor_center: tuple[int, int] | None = None
+    under_cursor: bool = False
 
 
 @dataclass(frozen=True)
@@ -279,6 +299,7 @@ class DisplayInfo:
     nickname: str | None = None
     can_rename: bool = False
     stable_key: str | None = field(default=None, repr=False, compare=False)  # backend only
+    brightness: int | None = None
 
 
 @dataclass(frozen=True)
@@ -443,6 +464,8 @@ def _p_media_session(d: dict[str, Any]) -> MediaSessionMessage:
         session = _str(d, "session")
         if not 1 <= len(session) <= MAX_MEDIA_SESSION_ID_LEN:
             raise _invalid(f"Field 'session' must be 1..{MAX_MEDIA_SESSION_ID_LEN} characters")
+    if action == "jump" and session is None:
+        raise _invalid("Jump requires a media session ID")
     if action in FULLSCREEN_ACTIONS and session is None:
         raise _invalid("Targeted fullscreen requires a media session ID")
     offset = 0.0
@@ -450,7 +473,8 @@ def _p_media_session(d: dict[str, Any]) -> MediaSessionMessage:
         offset = _float(d, "offset")
         if offset == 0 or abs(offset) > MAX_SEEK_OFFSET_S:
             raise _invalid(f"Field 'offset' must be non-zero and within +/-{MAX_SEEK_OFFSET_S:g} s")
-    return MediaSessionMessage(action=action, session=session, offset=offset)
+    return MediaSessionMessage(action=action, session=session, offset=offset,
+                               follow_cursor=_bool(d, "follow_cursor", False))
 
 
 def _p_get_displays(d: dict[str, Any]) -> GetDisplaysMessage:
@@ -485,6 +509,20 @@ def normalize_display_nickname(name: str) -> str | None:
     except UnicodeEncodeError as exc:
         raise ValueError("Display nickname must be valid Unicode") from exc
     return name or None
+
+
+def _percent(d: dict[str, Any], name: str) -> int:
+    value = _int(d, name)
+    if not 0 <= value <= 100:
+        raise _invalid(f"Field '{name}' must be 0..100")
+    return value
+
+
+def _p_app_volume(d: dict[str, Any]) -> SetAppVolumeMessage:
+    session = _str(d, "session")
+    if not 1 <= len(session) <= MAX_MEDIA_SESSION_ID_LEN:
+        raise _invalid("Invalid media session")
+    return SetAppVolumeMessage(session, _percent(d, "app_volume"), _bool(d, "follow_cursor", False))
 
 
 def _p_rename_display(d: dict[str, Any]) -> RenameDisplayMessage:
@@ -536,6 +574,8 @@ _PARSERS: dict[str, Callable[[dict[str, Any]], ClientMessage]] = {
     "mouse_button": _p_mouse_button, "scroll": _p_scroll, "text": _p_text,
     "key": _p_key, "media": _p_media, "config": _p_config, "ping": _p_ping,
     "media_session": _p_media_session, "get_displays": _p_get_displays,
+    "set_app_volume": _p_app_volume,
+    "set_brightness": lambda d: SetBrightnessMessage(_display_id(d), _percent(d, "brightness")),
     "focus_display": _p_focus_display, "rename_display": _p_rename_display,
 }
 
@@ -578,6 +618,8 @@ def _seconds(v: float | None) -> float | None:
 
 def _media_session_dict(s: MediaSession) -> dict[str, Any]:
     return {
+        **({"can_jump": True} if s.can_jump else {}),
+        **({"app_volume": s.app_volume} if s.app_volume is not None else {}),
         "id": s.id, "app": s.app, "title": s.title, "artist": s.artist,
         "status": s.status, "position": _seconds(s.position), "duration": _seconds(s.duration),
         "can_play_pause": s.can_play_pause, "can_seek": s.can_seek,
@@ -587,6 +629,7 @@ def _media_session_dict(s: MediaSession) -> dict[str, Any]:
 
 def _display_dict(d: DisplayInfo) -> dict[str, Any]:
     return {
+        **({"brightness": d.brightness} if d.brightness is not None else {}),
         "id": d.id, "name": d.name, "x": d.x, "y": d.y, "width": d.width, "height": d.height,
         "scale": round(d.scale, 2),
         "refresh_hz": None if d.refresh_hz is None else round(d.refresh_hz, 2),
@@ -668,6 +711,8 @@ def serialize_client_message(msg: ClientMessage) -> str:
         out: dict[str, Any] = {"type": "media_session", "action": msg.action}
         if msg.session is not None:
             out["session"] = msg.session
+        if msg.follow_cursor:
+            out["follow_cursor"] = True
         if msg.action == "seek":
             out["offset"] = msg.offset
         return _dumps(out)
@@ -676,6 +721,11 @@ def serialize_client_message(msg: ClientMessage) -> str:
     if isinstance(msg, FocusDisplayMessage):
         return _dumps({"type": "focus_display", "id": msg.id, "lock": msg.lock,
                        "jump": msg.jump})
+    if isinstance(msg, SetBrightnessMessage):
+        return _dumps({"type": "set_brightness", "id": msg.id, "brightness": msg.brightness})
+    if isinstance(msg, SetAppVolumeMessage):
+        return _dumps({"type": "set_app_volume", "session": msg.session, "app_volume": msg.app_volume,
+                       **({"follow_cursor": True} if msg.follow_cursor else {})})
     if isinstance(msg, RenameDisplayMessage):
         return _dumps({"type": "rename_display", "id": msg.id, "name": msg.name})
     raise TypeError(f"Not a client message: {type(msg).__name__}")

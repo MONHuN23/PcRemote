@@ -25,3 +25,9 @@ From `android/` run the unit tests and debug build.
 ```
 
 After both backend (`pytest backend/tests`) and Android tests pass, execute the real-hardware couch/TV checklist in section E of [IMPLEMENTATION_PLAN.md](../../IMPLEMENTATION_PLAN.md) after both isolated dry-run checks.
+
+## M7.7 layout and input checks
+
+Run `./gradlew.bat testDebugUnitTest assembleDebug` from `android/`. The Robolectric fixtures use SDK 35. `ShellTest` measures the pad, playback row and dock in several safe pane sizes with a loopback session. `ShortcutSettingsTest` checks the draft limit, ordering and saving an empty list. `DisplaySheetTest` and `MediaScreenshotTest` render the five M7.8 Android views with synthetic data under `app/build/reports/tests/screenshots/`. The map keeps each tile's true proportions. The card provides Jump, Rename and Lock with full touch targets.
+
+The [device matrix](../ux-android.md#bundle-a-evidence-and-exit) includes checks that still need a physical phone and Windows PC. Record navigation mode, cutout, TalkBack, IME, focus restoration, held input during sleep and network loss, and pointer latency while polling. An emulator screenshot cannot establish those results.

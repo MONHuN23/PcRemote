@@ -1,26 +1,19 @@
 package com.pcremote.client.ui.keyboard
 
-import com.pcremote.client.data.KeyboardShortcut
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.unit.dp
-import com.pcremote.client.protocol.KeyMessage
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.unit.dp
+import com.pcremote.client.data.KeyboardShortcut
+import com.pcremote.client.protocol.KeyMessage
+import com.pcremote.client.ui.*
+import com.pcremote.client.ui.theme.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -47,11 +40,7 @@ internal fun EditMenu(
     }
     Box {
         KeyPill("PC edit", "pc_edit") { open = true }
-        DropdownMenu(
-            expanded = open,
-            onDismissRequest = { open = false },
-            modifier = Modifier.widthIn(max = 264.dp),
-        ) {
+        ChoiceMenu(open, { open = false }) {
             Text("Focused PC app", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelLarge)
             val edits = listOf(KeyboardShortcut.COPY, KeyboardShortcut.PASTE, KeyboardShortcut.CUT,
                 KeyboardShortcut.UNDO, KeyboardShortcut.SELECT_ALL)
@@ -67,9 +56,10 @@ internal fun EditMenu(
                 )
             }
             HorizontalDivider()
+            Text("Clipboard transfer", Modifier.padding(horizontal = 16.dp), style = Action)
             Text(
-                if (available) "Replaces destination clipboard. Trusted Wi-Fi only. Avoid sensitive text."
-                else "Update PcRemote, enable clipboard transfer on PC and reconnect with a PIN.",
+                if (available) "Replaces the destination clipboard once. Unencrypted Wi-Fi. Avoid sensitive text."
+                else "Update PcRemote, enable Allow text transfer on PC and reconnect with a PIN.",
                 Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 style = MaterialTheme.typography.bodySmall,
             )

@@ -1,13 +1,13 @@
 # Frontend Overview (`docs/frontend/overview.md`)
 
 > **Owner:** Gemini (Phase 3) | **Stack:** Kotlin 2.0+, Jetpack Compose (Material 3) | **Location:** `android/`
-> **SDK:** `minSdk = 26`, `targetSdk = 35` | **Status:** Planned specification (no code yet; starts after backend `M2.1–M2.7`).
+> **SDK:** `minSdk = 26`, `targetSdk = 35` | **Status:** Implemented. See [the layout and verification matrix](../ux-android.md).
 
 ---
 
 ## 1. Purpose
 
-The Android app opens directly into a dark, full-screen wireless touchpad (~80–85% of screen height) with a thumb-friendly Quick Controls dock and a native IME Keyboard Overlay for effortless couch control of a TV-connected Windows PC.
+The Android app opens directly into a dark, full-screen wireless touchpad between the status bar and dock with a thumb-friendly Quick Controls dock and a native IME Keyboard Overlay for effortless couch control of a TV-connected Windows PC.
 
 ---
 
@@ -26,7 +26,7 @@ The Android app opens directly into a dark, full-screen wireless touchpad (~80�
 
 ---
 
-## 3. Planned Package Structure (`com.pcremote.client`)
+## 3. Package Structure (`com.pcremote.client`)
 
 ```text
 com.pcremote.client/
@@ -44,6 +44,12 @@ com.pcremote.client/
     ├── touchpad/
     │   ├── GestureProcessor.kt      # Pure Kotlin px -> mm & gesture state machine
     │   └── TouchpadScreen.kt        # Full-screen touchpad + status bar
+    ├── Panel.kt                     # Shared work panels, modals and notices
+    ├── Controls.kt                  # Shared actions and choices
+    ├── PercentSlider.kt             # Contextual app volume and brightness
+    ├── media/MediaSheet.kt
+    ├── display/DisplaySheet.kt
+    ├── connection/SettingsSheet.kt
     ├── controls/QuickControlsDock.kt
     ├── keyboard/KeyboardSheet.kt
     ├── connection/ConnectionSheet.kt

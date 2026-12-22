@@ -19,7 +19,7 @@ from typing import Any
 from .autostart import Autostart
 from .autostart import is_supported as autostart_supported
 from .config import ServerConfig
-from .desktop import Runner, ServerThread, SettingsActions
+from .desktop import Runner, ServerStatus, ServerThread, SettingsActions
 from .input_backend import InputBackend
 from .single_instance import INSTANCE_PORT, SingleInstance, notify_running_instance
 from .tray import start_tray
@@ -142,13 +142,25 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
             except Exception:  # notifications are optional per backend
                 pass
 
+    lift_job: str | None = None
+
+    def release_lift() -> None:
+        nonlocal lift_job
+        lift_job = None
+        root.attributes("-topmost", False)
+        if root.state() not in ("withdrawn", "iconic"):
+            root.focus_force()
+
     def show() -> None:
+        nonlocal lift_job
         root.deiconify()
+        window.fit_window()
+        window.refresh_addresses()
         root.lift()
         root.attributes("-topmost", True)  # win past the foreground lock, then release
-        root.after(150, lambda: root.attributes("-topmost", False))
-        root.focus_force()
-        window.refresh_addresses()
+        if lift_job is not None:
+            root.after_cancel(lift_job)
+        lift_job = root.after(150, release_lift)
 
     window = PcRemoteWindow(root, cfg, actions, on_hide=hide, on_quit=root.quit,
                             icon_image=_set_window_icon(root))
@@ -159,9 +171,13 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
         socket.gethostname(), lambda: cfg.pin if cfg.auth_enabled else None,
         lambda: server.status().client is not None,
         on_quit=lambda: events.put("quit"), on_open=lambda: events.put("show"),
+        status_text=lambda: _tray_status(server.status()),
     )
+    window.set_tray_available(tray is not None)
+    last_menu: tuple[ServerStatus, str | None] | None = None
 
     def tick() -> None:
+        nonlocal last_menu
         while True:
             try:
                 event = events.get_nowait()
@@ -175,8 +191,10 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
         status = server.status()
         window.show_status(status)
         connected = status.client is not None
-        if tray is not None and connected != state["connected"]:
-            _update_tray(tray, connected)
+        menu = status, cfg.pin if cfg.auth_enabled else None
+        if tray is not None and menu != last_menu:
+            _update_tray(tray, connected if connected != state["connected"] else None)
+        last_menu = menu
         state["connected"] = connected
         root.after(POLL_MS, tick)
 
@@ -200,11 +218,18 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
     return 0
 
 
-def _update_tray(tray: Any, connected: bool) -> None:
+def _tray_status(status: ServerStatus) -> str:
+    if status.state == "running":
+        return "Connected" if status.client else "Waiting"
+    return {"starting": "Starting", "stopped": "Restarting", "error": "Server error"}[status.state]
+
+
+def _update_tray(tray: Any, connected: bool | None) -> None:
     try:
         from .app_icon import make_icon
 
-        tray.icon = make_icon(64, connected)
+        if connected is not None:
+            tray.icon = make_icon(64, connected)
         tray.update_menu()
     except Exception as exc:
         log.debug("tray update failed: %s", exc)
