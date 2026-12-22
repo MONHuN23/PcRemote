@@ -320,6 +320,7 @@ class MediaSheetTest {
     }
 
     @Test
+    @Config(qualifiers = "w390dp-h628dp-mdpi")
     fun videoControlsPanel_insideMediaSheet_remainsUsableAtPortrait390x628dp() {
         val active = video.copy(appVolume = 65)
         composeRule.setContent {

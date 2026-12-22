@@ -372,9 +372,9 @@ private fun TopStatusBar(
     val display = connectionState is ConnectionState.Connected && (displays.hasChoice || displays.locked != null)
     val measure = widths(Detail)
     val lock = displays.lockedDisplay
-    Row(Modifier.heightIn(min = 48.dp).fillMaxWidth().padding(horizontal = 8.dp),
+    Row(Modifier.height(48.dp).fillMaxWidth().padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        BoxWithConstraints(Modifier.weight(1f).heightIn(min = 48.dp).testTag("connection_status_badge")
+        BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().testTag("connection_status_badge")
             .clickable(role = Role.Button, onClick = onOpenConnectionSheet)
             .semantics {
                 contentDescription = listOfNotNull(connectionState.status, currentHost).joinToString(", ")
