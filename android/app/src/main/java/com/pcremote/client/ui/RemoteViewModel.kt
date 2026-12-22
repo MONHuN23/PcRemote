@@ -708,12 +708,13 @@ class RemoteViewModel(
 
     fun autoJumpTarget(sessions: List<MediaSessionInfo> = _uiState.value.media.sessions): MediaSessionInfo? {
         val eligible = sessions.filter { it.isEligibleForJump }
-        return eligible.firstOrNull { it.underCursor && it.isPlaying }
-            ?: eligible.firstOrNull { it.underCursor }
-            ?: eligible.firstOrNull { it.isPlaying && it.current }
-            ?: eligible.firstOrNull { it.isPlaying }
-            ?: eligible.firstOrNull { it.current }
-            ?: eligible.firstOrNull()
+        val pool = eligible.filter { it.canJump }.ifEmpty { eligible }
+        return pool.firstOrNull { it.underCursor && it.isPlaying }
+            ?: pool.firstOrNull { it.underCursor }
+            ?: pool.firstOrNull { it.isPlaying && it.current }
+            ?: pool.firstOrNull { it.isPlaying }
+            ?: pool.firstOrNull { it.current }
+            ?: pool.firstOrNull()
     }
 
     fun jumpToAutoMedia(expectedSession: String?): Boolean {

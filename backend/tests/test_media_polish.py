@@ -245,10 +245,36 @@ def test_locate_media_single_browser_fallback_vs_multi_window() -> None:
         1: {"pid": 100, "exe": "brave.exe", "title": "Docs - Brave", "rect": (0, 0, 1920, 1080)},
         2: {"pid": 100, "exe": "brave.exe", "title": "Mail - Brave", "rect": (2560, 0, 6400, 2160)},
     })
-    assert locate_media(brave, api=two_wins).monitor_center is None
+    multi_located = locate_media(brave, api=two_wins)
+    assert multi_located.monitor_center is None
+    assert multi_located.can_jump is True
     assert find_browser_windows(brave, api=two_wins) == [1, 2]
     # find_video_window remains strict (returns None when title doesn't match or iconic).
     assert find_video_window(brave, api=one_win) is None
+
+
+def test_locate_media_minimized_uses_window_placement_normal_rect() -> None:
+    api = _FakeWindowApi({
+        10: {"pid": 1, "exe": "spotify.exe", "title": "Spotify Free", "iconic": True, "rect": (2560, 0, 6400, 2160)},
+    })
+    # Simulate Windows moving iconic windows off-screen so MonitorFromWindow returns primary
+    # while GetWindowPlacement + MonitorFromRect returns the real TV monitor.
+    api.user32.MonitorFromWindow = lambda _h, _f: 0
+
+    def get_placement(hwnd: int, wp_ptr: Any) -> bool:
+        wp = wp_ptr._obj
+        wp.rcNormalPosition.left, wp.rcNormalPosition.top = 2700, 100
+        wp.rcNormalPosition.right, wp.rcNormalPosition.bottom = 4200, 1200
+        return hwnd == 10
+
+    api.user32.GetWindowPlacement = get_placement
+    api.user32.MonitorFromRect = lambda rc_ptr, _f: 10 if rc_ptr._obj.left >= 2560 else 0
+
+    spotify = MediaSession("Spotify.exe", "Spotify", title="Focus mix", status="paused")
+    located = locate_media(spotify, api=api)
+    assert located.monitor_center == (4480, 1080)
+    assert located.monitor_rect == (2560, 0, 6400, 2160)
+    assert located.can_jump is True
 
 
 def test_activate_window_escalation_and_guaranteed_cleanup() -> None:
@@ -509,5 +535,55 @@ async def test_server_enriches_display_nickname_without_brightness_refresh_and_j
             failed = json.loads(await ws.recv())
             assert failed["type"] == "media_state"
             assert failed["result"] == "jump_failed"
+    finally:
+        await srv.stop()
+
+
+@pytest.mark.asyncio
+async def test_multi_window_background_tab_jump_resolves_lazily_via_uia() -> None:
+    tv = MOCK_DISPLAYS[2]
+    tv_center = (tv.x + tv.width // 2, tv.y + tv.height // 2)
+    cfg = ServerConfig(ws_port=0, auth_enabled=False)
+    # Multi-window browser background tab: can_jump=True, monitor_center=None on poll.
+    provider = _SimpleProvider([
+        MediaSession("Brave", "Brave", title="Statisztika 1", status="paused", can_jump=True),
+    ])
+    tab_calls: list[tuple[tuple[int, ...], str]] = []
+    activated: list[int] = []
+
+    def fake_tab_activator(hwnds: Any, title: str) -> int | None:
+        tab_calls.append((tuple(hwnds), title))
+        return 202 if title == "Statisztika 1" else None
+
+    media = MediaController(
+        lambda: provider,
+        find_browser_windows=lambda _s: [101, 202, 303],
+        tab_activator=fake_tab_activator,
+        window_monitor_center=lambda hwnd: tv_center if hwnd == 202 else None,
+        window_activator=lambda hwnd: activated.append(hwnd) or True,
+    )
+    srv = PcRemoteServer(cfg, LoggingMockInputController(), media=media, displays=MockDisplayController())
+    await srv.start()
+    try:
+        async with connect(f"ws://127.0.0.1:{srv.port}/ws") as ws:
+            await ws.recv()  # hello
+            await ws.send(json.dumps({"type": "auth", "pin": ""}))
+            await ws.recv()  # auth_ok
+
+            # Poll never invokes UIA tab_activator.
+            await ws.send(json.dumps({"type": "media_session", "action": "query"}))
+            polled = json.loads(await ws.recv())
+            assert polled["sessions"][0]["can_jump"] is True
+            assert tab_calls == []
+
+            # Explicit jump invokes UIA once, resolves TV monitor center, warps cursor, and focuses window.
+            await ws.send(json.dumps({"type": "media_session", "action": "jump", "session": "Brave"}))
+            jumped = json.loads(await ws.recv())
+            assert jumped["type"] == "displays"
+            assert jumped["result"] == "ok"
+            assert jumped["jump_detail"] == "tab_activated"
+            assert tab_calls == [((101, 202, 303), "Statisztika 1")]
+            assert activated == [202]
+            assert ("warp", tv_center[0], tv_center[1]) in srv.input.events
     finally:
         await srv.stop()

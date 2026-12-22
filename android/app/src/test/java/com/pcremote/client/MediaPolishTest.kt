@@ -135,6 +135,17 @@ class MediaPolishTest {
         assertEquals(brave.id, explicitMsg.session)
         assertFalse(explicitMsg.followCursor)
         assertEquals(spotify.id, vm.uiState.value.media.pinnedSession)
+
+        // Primary auto Jump skips unlocatable playing session in favor of a locatable session.
+        val unlocatable = sess("vlc.exe", app = "VLC", status = "playing", canJump = false, displayName = null)
+        val locatable = sess("spotify.exe", app = "Spotify", status = "paused", canJump = true, displayName = "Main")
+        transport.simulateServerMessage(MediaStateMessage(true, listOf(unlocatable, locatable), target = unlocatable.id))
+        runPending()
+        transport.clearSentMessages()
+        assertTrue(vm.jumpToAutoMedia(sid))
+        val fallbackMsg = transport.sentMessages.filterIsInstance<MediaSessionMessage>().single()
+        assertEquals(locatable.id, fallbackMsg.session)
+        assertTrue(fallbackMsg.followCursor)
     }
 
     @Test

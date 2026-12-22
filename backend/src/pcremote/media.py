@@ -256,6 +256,7 @@ class MediaController:
         find_browser_windows: Callable[[MediaSession], list[int]] | None = None,
         window_activator: Callable[[int], bool] | None = None,
         tab_activator: Callable[[Sequence[int], str], int | None] | None = None,
+        window_monitor_center: Callable[[int], tuple[int, int] | None] | None = None,
     ) -> None:
         self._locate = locate
         self._factory = provider_factory
@@ -268,6 +269,8 @@ class MediaController:
         self._find_browser_windows = find_browser_windows
         self._window_activator = window_activator
         self._tab_activator = tab_activator
+        self._window_monitor_center = window_monitor_center
+        self._preactivated_jump: tuple[str, int] | None = None
         self._provider: MediaProvider | None = None
         self._failed_at: float | None = None
         self._query_busy = False
@@ -408,6 +411,19 @@ class MediaController:
             return None
 
         def run() -> str:
+            pre = self._preactivated_jump
+            self._preactivated_jump = None
+            if pre is not None and pre[0] == session.id:
+                hwnd = pre[1]
+                if self._window_activator is not None:
+                    try:
+                        if not self._window_activator(hwnd):
+                            return "focus_denied"
+                    except Exception:
+                        log.debug("window_activator failed", exc_info=True)
+                        return "focus_denied"
+                return "tab_activated"
+
             candidate = None
             if self._find_jump_target is not None:
                 try:
@@ -500,17 +516,38 @@ class MediaController:
                                      result=None if msg.action == "query" else "unavailable")
         try:
             if msg.action == "jump":
+                self._preactivated_jump = None
                 eligible = [s for s in self._sessions(provider)
-                            if s.status in ("playing", "paused") and s.monitor_center is not None]
+                            if s.status in ("playing", "paused")
+                            and (s.monitor_center is not None or s.can_jump)]
                 if msg.follow_cursor:
-                    under = [s for s in eligible if s.under_cursor]
-                    match = (pick_target(under, None) if under else
-                             next((s for s in eligible if s.id == msg.session), None))
+                    match = pick_target(eligible, None)
                 else:
                     # Never substitute another player if the chosen session vanished.
                     match = next((s for s in eligible if s.id == msg.session), None)
                 if match is None:
                     return MediaStateMessage(available=True, result="jump_failed")
+                if match.monitor_center is None:
+                    # Lazy UIA lookup across multiple browser windows (only on explicit jump).
+                    browser_windows: list[int] = []
+                    if self._find_browser_windows is not None:
+                        try:
+                            browser_windows = list(self._find_browser_windows(match))
+                        except Exception:
+                            log.debug("find_browser_windows failed", exc_info=True)
+                    activated_hwnd: int | None = None
+                    if browser_windows and self._tab_activator is not None:
+                        try:
+                            activated_hwnd = self._tab_activator(browser_windows, match.title)
+                        except Exception:
+                            log.debug("tab_activator failed", exc_info=True)
+                    center = (self._window_monitor_center(activated_hwnd)
+                              if activated_hwnd is not None and self._window_monitor_center is not None
+                              else None)
+                    if activated_hwnd is None or center is None:
+                        return MediaStateMessage(available=True, result="jump_failed")
+                    self._preactivated_jump = (match.id, activated_hwnd)
+                    match = replace(match, monitor_center=center)
                 return MediaStateMessage(available=True, sessions=(match,), target=match.id)
             state = self._snapshot(provider, None if msg.follow_cursor else msg.session, None)
             if msg.action == "query":

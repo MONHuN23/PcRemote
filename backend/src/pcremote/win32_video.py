@@ -29,7 +29,21 @@ GWL_STYLE = -16
 WS_CAPTION = 0x00C00000
 WS_THICKFRAME = 0x00040000
 MONITOR_DEFAULTTONULL = 0
+MONITOR_DEFAULTTONEAREST = 2
 SW_RESTORE = 9
+VK_MENU = 0x12
+KEYEVENTF_KEYUP = 0x0002
+
+
+class WINDOWPLACEMENT(ctypes.Structure):
+    _fields_ = [
+        ("length", wintypes.UINT),
+        ("flags", wintypes.UINT),
+        ("showCmd", wintypes.UINT),
+        ("ptMinPosition", wintypes.POINT),
+        ("ptMaxPosition", wintypes.POINT),
+        ("rcNormalPosition", RECT),
+    ]
 
 
 def _normalized(title: str) -> str:
@@ -105,14 +119,17 @@ class _WindowApi:
             (self.user32, "GetWindowThreadProcessId", [hwnd, ctypes.POINTER(dword)], dword),
             (self.user32, "GetWindowLongW", [hwnd, ctypes.c_int], wintypes.LONG),
             (self.user32, "GetWindowRect", [hwnd, ctypes.POINTER(RECT)], boolean),
+            (self.user32, "GetWindowPlacement", [hwnd, ctypes.POINTER(WINDOWPLACEMENT)], boolean),
             (self.user32, "GetCursorPos", [ctypes.POINTER(wintypes.POINT)], boolean),
             (self.user32, "MonitorFromWindow", [hwnd, dword], wintypes.HMONITOR),
+            (self.user32, "MonitorFromRect", [ctypes.POINTER(RECT), dword], wintypes.HMONITOR),
             (self.user32, "GetMonitorInfoW", [wintypes.HMONITOR, ctypes.POINTER(MONITORINFOEXW)], boolean),
             (self.user32, "SetForegroundWindow", [hwnd], boolean),
             (self.user32, "GetForegroundWindow", [], hwnd),
             (self.user32, "ShowWindow", [hwnd, ctypes.c_int], boolean),
             (self.user32, "BringWindowToTop", [hwnd], boolean),
             (self.user32, "AttachThreadInput", [dword, dword, boolean], boolean),
+            (self.user32, "SendInput", [wintypes.UINT, ctypes.c_void_p, ctypes.c_int], wintypes.UINT),
             (self.kernel32, "GetCurrentThreadId", [], dword),
             (self.kernel32, "OpenProcess", [dword, boolean, dword], wintypes.HANDLE),
             (self.kernel32, "QueryFullProcessImageNameW",
@@ -357,27 +374,64 @@ def activate_window(
     return _wait_for_foreground(user32, hwnd, end, clock=clock, sleep=sleep)
 
 
-def locate_media(session: MediaSession, *, api: Any = None) -> MediaSession:
-    """Resolve visible/minimized media on the worker without invoking UIA during polling."""
-    api = api if api is not None else _window_api()
-    candidate = find_jump_target(session, api=api)
-    hwnd: int | None = candidate.hwnd if candidate is not None else None
-    if hwnd is None and session.app in BROWSER_EXES:
-        # Single-browser-window fallback only: never guess when 2+ browser windows exist.
-        browser_hwnds = find_browser_windows(session, api=api, limit=2)
-        if len(browser_hwnds) == 1:
-            hwnd = browser_hwnds[0]
-    if hwnd is None:
-        return session
+def send_alt_key(down: bool) -> None:
+    """Inject a single VK_MENU press or release for guarded foreground fallback."""
+    from .win32_input import INPUT, keybd_input
+
+    user32 = _window_api().user32
+    item = keybd_input(VK_MENU, 0, 0 if down else KEYEVENTF_KEYUP)
+    user32.SendInput(1, ctypes.byref(item), ctypes.sizeof(INPUT))
+
+
+def _window_monitor_info(
+    hwnd: int, api: Any,
+) -> tuple[tuple[int, int], tuple[int, int, int, int], bool] | None:
     user32 = api.user32
-    monitor = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL)
+    monitor = 0
+    if user32.IsIconic(hwnd) and hasattr(user32, "GetWindowPlacement") and hasattr(user32, "MonitorFromRect"):
+        wp = WINDOWPLACEMENT(length=ctypes.sizeof(WINDOWPLACEMENT))
+        if user32.GetWindowPlacement(hwnd, ctypes.byref(wp)):
+            monitor = user32.MonitorFromRect(ctypes.byref(wp.rcNormalPosition), MONITOR_DEFAULTTONEAREST)
+    if not monitor:
+        flag = MONITOR_DEFAULTTONEAREST if user32.IsIconic(hwnd) else MONITOR_DEFAULTTONULL
+        monitor = user32.MonitorFromWindow(hwnd, flag)
     info = MONITORINFOEXW(cbSize=ctypes.sizeof(MONITORINFOEXW))
     if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
-        return session
+        return None
     rect = info.rcMonitor
     rect_tuple = (rect.left, rect.top, rect.right, rect.bottom)
     cursor = wintypes.POINT()
     here = bool(user32.GetCursorPos(ctypes.byref(cursor))
                 and rect.left <= cursor.x < rect.right and rect.top <= cursor.y < rect.bottom)
     center = ((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
-    return replace(session, monitor_center=center, monitor_rect=rect_tuple, under_cursor=here)
+    return center, rect_tuple, here
+
+
+def window_monitor_center(hwnd: int, *, api: Any = None) -> tuple[int, int] | None:
+    """Return the monitor center for ``hwnd`` (uses normal placement when minimized)."""
+    api = api if api is not None else _window_api()
+    info = _window_monitor_info(hwnd, api)
+    return info[0] if info is not None else None
+
+
+def locate_media(session: MediaSession, *, api: Any = None) -> MediaSession:
+    """Resolve visible/minimized media on the worker without invoking UIA during polling."""
+    api = api if api is not None else _window_api()
+    candidate = find_jump_target(session, api=api)
+    hwnd: int | None = candidate.hwnd if candidate is not None else None
+    multi_browser = False
+    if hwnd is None and session.app in BROWSER_EXES:
+        # Never guess display when 2+ browser windows exist; keep can_jump=True so
+        # explicit jump can locate the exact background tab lazily via UIA.
+        browser_hwnds = find_browser_windows(session, api=api, limit=2)
+        if len(browser_hwnds) == 1:
+            hwnd = browser_hwnds[0]
+        elif len(browser_hwnds) >= 2 and session.title.strip():
+            multi_browser = True
+    if hwnd is None:
+        return replace(session, can_jump=True) if multi_browser else session
+    info = _window_monitor_info(hwnd, api)
+    if info is None:
+        return session
+    center, rect_tuple, here = info
+    return replace(session, monitor_center=center, monitor_rect=rect_tuple, under_cursor=here, can_jump=True)

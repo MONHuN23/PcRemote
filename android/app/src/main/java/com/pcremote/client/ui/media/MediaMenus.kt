@@ -60,13 +60,15 @@ internal fun playerName(s: MediaSessionInfo, sessions: List<MediaSessionInfo>): 
     return if (peers.size > 1) "${s.app} ${peers.indexOf(s) + 1}" else s.app
 }
 
-internal fun autoJumpPreview(sources: List<MediaSessionInfo>): MediaSessionInfo? =
-    sources.firstOrNull { it.underCursor && it.isPlaying }
-        ?: sources.firstOrNull { it.underCursor }
-        ?: sources.firstOrNull { it.isPlaying && it.current }
-        ?: sources.firstOrNull { it.isPlaying }
-        ?: sources.firstOrNull { it.current }
-        ?: sources.firstOrNull()
+internal fun autoJumpPreview(sources: List<MediaSessionInfo>): MediaSessionInfo? {
+    val pool = sources.filter { it.canJump }.ifEmpty { sources }
+    return pool.firstOrNull { it.underCursor && it.isPlaying }
+        ?: pool.firstOrNull { it.underCursor }
+        ?: pool.firstOrNull { it.isPlaying && it.current }
+        ?: pool.firstOrNull { it.isPlaying }
+        ?: pool.firstOrNull { it.current }
+        ?: pool.firstOrNull()
+}
 
 @Composable
 internal fun JumpToMedia(

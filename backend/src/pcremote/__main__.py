@@ -52,6 +52,8 @@ def build_media_controller(cfg: ServerConfig) -> MediaController:
     elif cfg.dry_run:
         factory = DemoMediaProvider
     elif sys.platform == "win32":
+        from functools import partial
+
         from .win32_media import WinRtMediaProvider  # imports nothing from winrt until used
         from .win32_tabs import find_and_activate_tab
         from .win32_video import (
@@ -60,6 +62,8 @@ def build_media_controller(cfg: ServerConfig) -> MediaController:
             find_jump_target,
             find_video_window,
             locate_media,
+            send_alt_key,
+            window_monitor_center,
         )
 
         return MediaController(
@@ -68,8 +72,9 @@ def build_media_controller(cfg: ServerConfig) -> MediaController:
             find_video_window=find_video_window,
             find_jump_target=find_jump_target,
             find_browser_windows=find_browser_windows,
-            window_activator=activate_window,
+            window_activator=partial(activate_window, alt_key_event=send_alt_key),
             tab_activator=find_and_activate_tab,
+            window_monitor_center=window_monitor_center,
         )
     return MediaController(factory)
 
