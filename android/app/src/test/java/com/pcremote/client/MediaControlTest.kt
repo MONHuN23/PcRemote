@@ -386,22 +386,30 @@ class MediaControlTest {
     }
 
     @Test
-    fun mediaAndKeyboardSheets_replaceEachOther_andFocusHintWaitsForMedia() {
+    fun mediaAndKeyboardSheets_replaceEachOther_andSmartFocusTakesOver() {
         val transport = LoopbackMockTransport()
         val vm = connectedViewModel(transport)
+        var t = 1_000L
+        vm.clockMs = { t }
+        val chrome = MediaSessionInfo(id = "chrome.exe", app = "Chrome", title = "Video", status = "playing", canPlayPause = true)
+        transport.simulateServerMessage(MediaStateMessage(available = true, sessions = listOf(chrome), target = chrome.id))
+        runPending()
 
         vm.toggleKeyboardSheet()
         vm.toggleMediaSheet()
         assertTrue(vm.uiState.value.isMediaSheetOpen)
         assertFalse(vm.uiState.value.isKeyboardSheetOpen)
 
+        t += RemoteViewModel.KEYBOARD_REOPEN_COOLDOWN_MS + 1L
         transport.simulateServerMessage(FocusMessage(textInput = true))
         runPending()
-        assertFalse(vm.uiState.value.isKeyboardSheetOpen)
-
-        vm.toggleKeyboardSheet()
         assertTrue(vm.uiState.value.isKeyboardSheetOpen)
         assertFalse(vm.uiState.value.isMediaSheetOpen)
+
+        // Dismissing restores the active Media session and arms cooldown.
+        vm.setKeyboardSheetOpen(false)
+        assertFalse(vm.uiState.value.isKeyboardSheetOpen)
+        assertTrue(vm.uiState.value.isMediaSheetOpen)
     }
 
     @Test

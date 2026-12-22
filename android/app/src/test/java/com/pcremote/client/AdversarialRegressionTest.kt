@@ -226,6 +226,7 @@ class AdversarialRegressionTest {
             override suspend fun saveHapticsEnabled(enabled: Boolean) = Unit
             override suspend fun saveKeyboardPopupMode(mode: KeyboardPopupMode) = Unit
             override suspend fun saveFocusVideoForFullscreen(enabled: Boolean) = Unit
+            override suspend fun saveMediaVolumeTarget(target: com.pcremote.client.data.MediaVolumeTarget) = Unit
         }
         val vmStore = ViewModelStore()
         val vm = ViewModelProvider(

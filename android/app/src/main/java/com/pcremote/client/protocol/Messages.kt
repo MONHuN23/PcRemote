@@ -398,6 +398,7 @@ data class FocusMessage(
 ) : ServerMessage
 
 /** One media session on the PC (e.g. Chrome, following its most recently playing tab). */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class MediaSessionInfo(
     val id: String,
@@ -421,8 +422,15 @@ data class MediaSessionInfo(
     val current: Boolean = false,
     @SerialName("app_volume") val appVolume: Int? = null,
     @SerialName("can_jump") val canJump: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("under_cursor") val underCursor: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("display_id") val displayId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("display_name") val displayName: String? = null,
 ) {
     val isPlaying: Boolean get() = status == "playing"
+    val isEligibleForJump: Boolean get() = isPlaying || status == "paused"
 }
 
 /**
@@ -473,6 +481,7 @@ data class DisplayInfo(
  * Contains every display (left to right), the id the cursor is [locked] to (null = free),
  * and the [result] of the command (null for a plain query).
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 @SerialName("displays")
 data class DisplaysMessage(
@@ -480,4 +489,6 @@ data class DisplaysMessage(
     val displays: List<DisplayInfo> = emptyList(),
     val locked: String? = null,
     val result: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("jump_detail") val jumpDetail: String? = null,
 ) : ServerMessage

@@ -38,6 +38,10 @@ data class GesturePreferences(
     val swipe: ThreeSwipe = ThreeSwipe.OFF,
 )
 
+enum class MediaVolumeTarget {
+    SYSTEM, ACTIVE_MEDIA
+}
+
 data class AppSettings(
     val lastHost: String? = null,
     val lastPort: Int = ProtocolConstants.DEFAULT_WS_PORT,
@@ -51,10 +55,14 @@ data class AppSettings(
     val hapticsEnabled: Boolean = true,
     val keyboardPopupMode: KeyboardPopupMode = KeyboardPopupMode.SMART,
     val focusVideoForFullscreen: Boolean = false,
+    val mediaVolumeTarget: MediaVolumeTarget = MediaVolumeTarget.SYSTEM,
 )
 
 private fun parseKeyboardPopupMode(name: String?): KeyboardPopupMode =
     KeyboardPopupMode.entries.firstOrNull { it.name == name } ?: KeyboardPopupMode.SMART
+
+private fun parseMediaVolumeTarget(name: String?): MediaVolumeTarget =
+    MediaVolumeTarget.entries.firstOrNull { it.name == name } ?: MediaVolumeTarget.SYSTEM
 
 interface SettingsStore {
     val settings: Flow<AppSettings>
@@ -68,6 +76,7 @@ interface SettingsStore {
     suspend fun saveHapticsEnabled(enabled: Boolean)
     suspend fun saveKeyboardPopupMode(mode: KeyboardPopupMode)
     suspend fun saveFocusVideoForFullscreen(enabled: Boolean)
+    suspend fun saveMediaVolumeTarget(target: MediaVolumeTarget)
 }
 
 private val Context.pcRemoteDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -93,6 +102,7 @@ class DataStoreSettingsStore(
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val KEYBOARD_POPUP_MODE = stringPreferencesKey("keyboard_popup_mode")
         val FOCUS_VIDEO_FOR_FULLSCREEN = booleanPreferencesKey("focus_video_for_fullscreen")
+        val MEDIA_VOLUME_TARGET = stringPreferencesKey("media_volume_target")
     }
 
     override val settings: Flow<AppSettings> = context.pcRemoteDataStore.data.map { prefs ->
@@ -113,6 +123,7 @@ class DataStoreSettingsStore(
             hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
             keyboardPopupMode = parseKeyboardPopupMode(prefs[Keys.KEYBOARD_POPUP_MODE]),
             focusVideoForFullscreen = prefs[Keys.FOCUS_VIDEO_FOR_FULLSCREEN] ?: false,
+            mediaVolumeTarget = parseMediaVolumeTarget(prefs[Keys.MEDIA_VOLUME_TARGET]),
         )
     }
 
@@ -181,6 +192,10 @@ class DataStoreSettingsStore(
     override suspend fun saveFocusVideoForFullscreen(enabled: Boolean) {
         context.pcRemoteDataStore.edit { it[Keys.FOCUS_VIDEO_FOR_FULLSCREEN] = enabled }
     }
+
+    override suspend fun saveMediaVolumeTarget(target: MediaVolumeTarget) {
+        context.pcRemoteDataStore.edit { it[Keys.MEDIA_VOLUME_TARGET] = target.name }
+    }
 }
 
 class InMemorySettingsStore(
@@ -240,5 +255,9 @@ class InMemorySettingsStore(
 
     override suspend fun saveFocusVideoForFullscreen(enabled: Boolean) {
         state.update { it.copy(focusVideoForFullscreen = enabled) }
+    }
+
+    override suspend fun saveMediaVolumeTarget(target: MediaVolumeTarget) {
+        state.update { it.copy(mediaVolumeTarget = target) }
     }
 }
