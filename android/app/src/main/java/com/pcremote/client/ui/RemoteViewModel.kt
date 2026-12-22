@@ -17,7 +17,10 @@ import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.ClipboardResultMessage
 import com.pcremote.client.protocol.ConfigMessage
 import com.pcremote.client.protocol.DisplayInfo
+import com.pcremote.client.protocol.ConfirmDisplayChangeMessage
+import com.pcremote.client.protocol.DisplayChangePendingMessage
 import com.pcremote.client.protocol.DisplaysMessage
+import com.pcremote.client.protocol.SetDisplayConfigMessage
 import com.pcremote.client.protocol.ErrorMessage
 import com.pcremote.client.protocol.FocusDisplayMessage
 import com.pcremote.client.protocol.FocusIntent
@@ -81,6 +84,8 @@ data class DisplayUiState(
     val locked: String? = null,
     /** Result of the last display command. */
     val lastResult: String? = null,
+    /** Seconds left to keep or undo a just-applied display change; null = nothing pending. */
+    val pendingRevertSeconds: Int? = null,
 ) {
     /** More than one display: worth a button in the top bar. */
     val hasChoice: Boolean get() = supported && available && displays.size > 1
@@ -370,6 +375,9 @@ class RemoteViewModel(
                 }
                 if (msg is DisplaysMessage) {
                     onDisplays(msg)
+                }
+                if (msg is DisplayChangePendingMessage) {
+                    onDisplayChangePending(msg.seconds)
                 }
             }
         }
@@ -834,7 +842,52 @@ class RemoteViewModel(
         }
     }
 
+    private var revertCountdown: Job? = null
+
+    /** Switch the Windows display setup; the PC reverts it unless [confirmDisplayChange] follows. */
+    fun switchDisplays(action: String, id: String? = null): Boolean {
+        val d = _uiState.value.displays
+        if (!d.supported || !d.available || d.pendingRevertSeconds != null) return false
+        if (!sendTransportMessage(SetDisplayConfigMessage(action, id))) return false
+        _uiState.update { it.copy(displays = it.displays.copy(lastResult = null)) }
+        return true
+    }
+
+    /** Keep the changed layout, or undo it right now. */
+    fun confirmDisplayChange(keep: Boolean) {
+        if (_uiState.value.displays.pendingRevertSeconds == null) return
+        sendTransportMessage(ConfirmDisplayChangeMessage(keep))
+    }
+
+    private fun onDisplayChangePending(seconds: Int) {
+        revertCountdown?.cancel()
+        _uiState.update {
+            it.copy(
+                isDisplaySheetOpen = true, // the screen may have gone dark: show Keep / Revert
+                isKeyboardSheetOpen = false, isMediaSheetOpen = false,
+                displays = it.displays.copy(pendingRevertSeconds = seconds, lastResult = null),
+            )
+        }
+        revertCountdown = viewModelScope.launch {
+            var left = seconds
+            while (left > 0) {
+                delay(1000)
+                left--
+                _uiState.update { s ->
+                    if (s.displays.pendingRevertSeconds == null) s
+                    else s.copy(displays = s.displays.copy(pendingRevertSeconds = left.takeIf { it > 0 }))
+                }
+            }
+        }
+    }
+
     private fun onDisplays(msg: DisplaysMessage) {
+        if (msg.result in setOf("confirmed", "reverted", "last_display", "rejected", "no_change", "busy") ||
+            msg.result == "failed" || msg.result == "unavailable"
+        ) {
+            revertCountdown?.cancel()
+            _uiState.update { it.copy(displays = it.displays.copy(pendingRevertSeconds = null)) }
+        }
         reportedDisplays = if (renameUnsupported) msg.displays.map { it.copy(canRename = false) } else msg.displays
         _uiState.update {
             it.copy(

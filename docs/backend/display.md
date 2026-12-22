@@ -59,3 +59,12 @@ Strings are `c_uint16` arrays (not `c_wchar`, which is 4 bytes on Linux), so `EX
 * Windows uses `DISPLAYCONFIG_TARGET_DEVICE_NAME.monitorDevicePath` as the key. An empty path falls back to the EDID manufacturer and product IDs plus `connectorInstance` when CCD supplies valid EDID IDs. Displays without a usable CCD key have renaming disabled. Moving a display to a different port can give it a new key.
 * The stable key stays on the PC. The phone sends `rename_display {id, name}` with the current display ID. The reply carries `nickname`, `can_rename`, and the operation result. The original EDID `name` stays in the reply for older phones.
 * In the Displays card, tap the pencil or long-press a display on the map. **Use monitor name** clears a nickname. The locked-display chip and lock status use the current display label.
+
+## Display switching with auto-revert (M5.3)
+
+* **Wire:** `set_display_config {action, id}`, `confirm_display_change {keep}`, `display_change_pending {seconds}` ([CONTEXT.md](../../CONTEXT.md) §6.4 item 16).
+* `display_backend.py`: `check_change` (pure rules: `not_found`, `last_display`, `no_change`), `layout_after` (pure desk model used by `MockDisplayController`, which also implements `snapshot_config / apply_change / restore_config`), `DisplayChangeError(result)`. A provider without those three methods doesn't offer switching (`unavailable`).
+* `win32_display_switch.py`: `plan_config` (pure over CCD structs: keeps the wanted paths, compacts the mode array, shifts **every** source so the new primary is at 0,0), then `SetDisplayConfig` with `SDC_VALIDATE` first and `SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE`; `extend_all` = `SDC_TOPOLOGY_EXTEND`. Restore re-applies the pre-change snapshot (which also re-enables displays the change turned off).
+* `display_switch.py` (`DisplayChangeGuard`): one pending change; 15 s timer; `confirm(keep)`; `abort()` runs from the session's `finally`, from takeover (`4002`) and from `stop()`, so a phone that vanishes after "TV only" never leaves the PC on a dark screen. A failed or timed-out apply is restored too.
+* `server.py`: replies are the normal `displays` listing with a `result`; applying a change drops the cursor lock.
+* Not done: resolution/refresh pickers, arrangement UI, enabling one single inactive display (use Extend all).

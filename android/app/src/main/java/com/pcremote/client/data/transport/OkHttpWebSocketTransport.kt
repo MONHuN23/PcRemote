@@ -286,7 +286,8 @@ class OkHttpWebSocketTransport(
                         )
                     }
 
-                    is ClipboardResultMessage, is PongMessage, is FocusMessage, is MediaStateMessage, is DisplaysMessage -> Unit
+                    is ClipboardResultMessage, is PongMessage, is FocusMessage, is MediaStateMessage, is DisplaysMessage,
+                    is com.pcremote.client.protocol.DisplayChangePendingMessage -> Unit
                 }
                 _incomingMessages.tryEmit(gen to msg)
             }

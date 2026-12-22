@@ -291,6 +291,23 @@ data class FocusDisplayMessage(
     val jump: Boolean = true,
 ) : ClientMessage
 
+/**
+ * Change the Windows display setup (M5.3). [action]: `only` (just [id] stays on), `extend_all`
+ * (every connected display on; no [id]), `set_primary`, `disable`. The PC undoes the change
+ * after 15 s unless [ConfirmDisplayChangeMessage] arrives.
+ */
+@Serializable
+@SerialName("set_display_config")
+data class SetDisplayConfigMessage(
+    val action: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val id: String? = null,
+) : ClientMessage
+
+/** Keep ([keep] = true) or undo right now the display change that is waiting for confirmation. */
+@Serializable
+@SerialName("confirm_display_change")
+data class ConfirmDisplayChangeMessage(val keep: Boolean = true) : ClientMessage
+
 /** Set a display's nickname, or clear it with a null or empty [name]. */
 @Serializable
 @SerialName("rename_display")
@@ -468,8 +485,13 @@ data class DisplayInfo(
     val label: String get() = nickname ?: name
 }
 
+/** A display change was applied; the PC reverts it in [seconds] unless it is confirmed. */
+@Serializable
+@SerialName("display_change_pending")
+data class DisplayChangePendingMessage(val seconds: Int) : ServerMessage
+
 /**
- * Reply to [GetDisplaysMessage], [FocusDisplayMessage], or [RenameDisplayMessage].
+ * Reply to [GetDisplaysMessage], [FocusDisplayMessage], [RenameDisplayMessage] or [SetDisplayConfigMessage].
  * Contains every display (left to right), the id the cursor is [locked] to (null = free),
  * and the [result] of the command (null for a plain query).
  */

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import Protocol
+from typing import Any, Protocol
 
 from .protocol import DisplayInfo
 
@@ -28,6 +28,13 @@ class DisplayProvider(Protocol):
     def list_displays(self, *, refresh_brightness: bool = True) -> list[DisplayInfo]: ...
 
     def set_brightness(self, display_id: str, value: int) -> list[DisplayInfo]: ...
+
+    # M5.3 display switching (providers without these simply don't offer it):
+    def snapshot_config(self) -> Any: ...
+
+    def apply_change(self, action: str, display_id: str | None) -> None: ...
+
+    def restore_config(self, snapshot: Any) -> None: ...
 
 
 # ---- pure helpers -------------------------------------------------------------
@@ -70,6 +77,56 @@ def sort_displays(displays: Sequence[DisplayInfo]) -> list[DisplayInfo]:
     return sorted(displays, key=lambda d: (d.x, d.y, d.id))
 
 
+# ---- display switching (M5.3) -------------------------------------------------
+
+class DisplayChangeError(Exception):
+    """A display change was refused; ``result`` is the wire result string."""
+
+    def __init__(self, result: str, message: str = "") -> None:
+        super().__init__(message or result)
+        self.result = result
+
+
+def check_change(displays: Sequence[DisplayInfo], action: str, display_id: str | None) -> str | None:
+    """Wire result that rejects the change, or None when it may go ahead.
+
+    Invariant: at least one display stays active (``last_display``).
+    """
+    if action == "extend_all":
+        return None
+    target = find_display(displays, display_id) if display_id else None
+    if target is None:
+        return "not_found"
+    if action == "disable" and len(displays) <= 1:
+        return "last_display"
+    if action == "only" and len(displays) == 1:
+        return "no_change"
+    if action == "set_primary" and target.primary:
+        return "no_change"
+    return None
+
+
+def layout_after(displays: Sequence[DisplayInfo], action: str, display_id: str | None) -> list[DisplayInfo]:
+    """The desk after ``only`` / ``disable`` / ``set_primary`` (mock and tests).
+
+    The primary display always sits at (0, 0): every remaining display shifts by the
+    same amount, so relative positions stay intact.
+    """
+    reason = check_change(displays, action, display_id)
+    if reason is not None and reason != "no_change":
+        raise DisplayChangeError(reason)
+    kept = list(displays)
+    pivot: DisplayInfo | None = find_display(displays, display_id) if display_id else None
+    if action == "only" and pivot is not None:
+        kept = [pivot]
+    elif action == "disable" and pivot is not None:
+        kept = [d for d in displays if d.id != pivot.id]
+        pivot = next((d for d in kept if (d.x, d.y) == (0, 0)), None) or sort_displays(kept)[0]
+    if pivot is None:
+        return kept
+    return [replace(d, x=d.x - pivot.x, y=d.y - pivot.y, primary=d.id == pivot.id) for d in kept]
+
+
 # ---- mock ---------------------------------------------------------------------
 
 # Two desk monitors (left 100 %, middle primary 125 %) and a 4K TV on the right at 200 %.
@@ -88,7 +145,11 @@ class MockDisplayController:
 
     def __init__(self, displays: Sequence[DisplayInfo] = MOCK_DISPLAYS) -> None:
         self.displays = list(displays)
+        self.all_displays = list(displays)  # what "extend all" brings back
         self.calls = 0
+        self.applied: list[tuple[str, str | None]] = []
+        self.restored = 0
+        self.fail_apply: str | None = None  # set to a wire result to make apply_change refuse
 
     def set_brightness(self, display_id: str, value: int) -> list[DisplayInfo]:
         for i, display in enumerate(self.displays):
@@ -99,3 +160,19 @@ class MockDisplayController:
     def list_displays(self, *, refresh_brightness: bool = True) -> list[DisplayInfo]:
         self.calls += 1
         return list(self.displays)
+
+    def snapshot_config(self) -> list[DisplayInfo]:
+        return list(self.displays)
+
+    def apply_change(self, action: str, display_id: str | None) -> None:
+        if self.fail_apply is not None:
+            raise DisplayChangeError(self.fail_apply)
+        if action == "extend_all":
+            self.displays = list(self.all_displays)
+        else:
+            self.displays = layout_after(self.displays, action, display_id)
+        self.applied.append((action, display_id))
+
+    def restore_config(self, snapshot: list[DisplayInfo]) -> None:
+        self.displays = list(snapshot)
+        self.restored += 1

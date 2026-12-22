@@ -8,6 +8,7 @@
 
 - [x] Windows input, DPI-aware movement, fractional scrolling, atomic shortcuts, discovery, optional PIN, tray, desktop settings and dry-run mode.
 - [x] Android touchpad, two-row dock, native keyboard, reconnect, Smart/Manual/Off focus behavior, media controls, display jump, cursor confinement and display nicknames.
+- [x] **M5.3 guarded display switching** (2026-12-22) — `set_display_config` (only / extend_all / set_primary / disable) with 15 s auto-revert, `confirm_display_change`, Keep / Revert card. Mocked tests only; real-PC round trip (TV awake, interactive session) is still open. Details: [display.md](docs/backend/display.md#display-switching-with-auto-revert-m53).
 
 ### A. Input and session safety
 

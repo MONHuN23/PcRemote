@@ -20,7 +20,10 @@ from websockets.http11 import Request, Response
 
 from .ballistics import PointerBallistics
 from .config import ConfigError, ServerConfig, update_display_name
+from .display_switch import DisplayChangeGuard
 from .display_backend import (
+    DisplayChangeError,
+    check_change,
     DisplayProvider,
     display_at,
     display_center,
@@ -42,6 +45,8 @@ from .protocol import (
     ClipboardResultMessage,
     ClipboardSetMessage,
     ConfigMessage,
+    ConfirmDisplayChangeMessage,
+    DisplayChangePendingMessage,
     DisplayInfo,
     DisplaysMessage,
     ErrorMessage,
@@ -59,6 +64,7 @@ from .protocol import (
     PongMessage,
     ProtocolError,
     RenameDisplayMessage,
+    SetDisplayConfigMessage,
     SetAppVolumeMessage,
     SetBrightnessMessage,
     ScrollMessage,
@@ -138,6 +144,7 @@ class PcRemoteServer:
         self.displays = displays
         self._levels: dict[type, dict[str, SetBrightnessMessage | SetAppVolumeMessage]] = {}
         self.locked_display: str | None = None  # id the cursor is locked to (this session)
+        self.display_guard = DisplayChangeGuard(displays, on_auto_revert=self._display_auto_reverted)
         self._display_busy = asyncio.Lock()  # requests apply in arrival order (lock, unlock...)
         self.focus: FocusWatcher | None = None
         if focus_probe_factory is not None and config.keyboard_popup_mode != "disabled":
@@ -187,6 +194,7 @@ class PcRemoteServer:
             self._server = None
         # A nickname write already sent to a worker must finish before the GUI
         # can restart with the same in-memory config.
+        await self.display_guard.abort()
         async with self._display_busy:
             pass
         for task in list(self._bg):
@@ -235,6 +243,7 @@ class PcRemoteServer:
             if self.active is conn:
                 self.active = None
                 self._end_session()
+                await self.display_guard.abort()  # undo an unconfirmed display change
                 log.info("session ended: %s", peer)
             else:
                 log.info("client disconnected: %s", peer)
@@ -276,6 +285,7 @@ class PcRemoteServer:
         if old is not None and old is not conn:
             log.info("session %s replaced by %s", old.remote_address, conn.remote_address)
             self._end_session()
+            await self.display_guard.abort()
             # Don't await: a dead old socket could stall the new client for close_timeout.
             self._spawn(old.close(CLOSE_REPLACED, "REPLACED_BY_NEW_SESSION"))
         self.sensitivity = 1.0
@@ -327,6 +337,9 @@ class PcRemoteServer:
                 if isinstance(msg, MediaSessionMessage):
                     # Cross-process calls (up to seconds for a hung app): never block input.
                     self._spawn(self._media_request(conn, msg))
+                    continue
+                if isinstance(msg, (SetDisplayConfigMessage, ConfirmDisplayChangeMessage)):
+                    self._spawn(self._display_change_request(conn, msg))
                     continue
                 if isinstance(msg, (GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage)):
                     self._spawn(self._display_request(conn, msg))
@@ -571,6 +584,59 @@ class PcRemoteServer:
             for d in displays
         )
         return DisplaysMessage(True, shown, self.locked_display, result)
+
+    # -- display switching with auto-revert (M5.3) ----------------------------------
+
+    async def _display_change_request(
+        self, conn: ServerConnection, msg: SetDisplayConfigMessage | ConfirmDisplayChangeMessage,
+    ) -> None:
+        reply, pending = await self._display_change_reply(conn, msg)
+        if reply is not None and self.active is conn:
+            if pending:
+                await self._send_quietly(conn, DisplayChangePendingMessage(
+                    round(self.display_guard.revert_after)))
+            await self._send_quietly(conn, reply)
+
+    async def _display_change_reply(
+        self, conn: ServerConnection, msg: SetDisplayConfigMessage | ConfirmDisplayChangeMessage,
+    ) -> tuple[DisplaysMessage | None, bool]:
+        guard = self.display_guard
+        if not guard.supported:
+            return DisplaysMessage(False, result="unavailable"), False
+        if isinstance(msg, ConfirmDisplayChangeMessage):
+            result = await guard.confirm(msg.keep)
+            return await self._display_listing(conn, result), False
+        listing = await self._display_listing(conn, None)
+        if listing is None or not listing.available:
+            return listing, False
+        reason = check_change(listing.displays, msg.action, msg.id)
+        if reason is None:
+            try:
+                await guard.apply(msg.action, msg.id)
+            except DisplayChangeError as exc:
+                reason = exc.result
+            if reason is None and self.active is not conn:
+                await guard.abort()  # session replaced while applying
+                return None, False
+        if reason is not None:
+            return replace(listing, result=reason), False
+        self._set_lock(None, None)  # the layout changed: a cursor lock rect is stale
+        self.ballistics.reset()
+        return await self._display_listing(conn, "pending"), True
+
+    async def _display_listing(self, conn: ServerConnection, result: str | None) -> DisplaysMessage | None:
+        async with self._display_busy:
+            listing = await self._display_reply(conn, GetDisplaysMessage())
+        return listing if listing is None or result is None else replace(listing, result=result)
+
+    async def _display_auto_reverted(self) -> None:
+        """Timer fired: the layout is back; tell the phone."""
+        conn = self.active
+        if conn is None:
+            return
+        reply = await self._display_listing(conn, "reverted")
+        if reply is not None and self.active is conn:
+            await self._send_quietly(conn, reply)
 
     async def _rename_display(self, msg: RenameDisplayMessage, displays: list[DisplayInfo]) -> str:
         target = find_display(displays, msg.id)

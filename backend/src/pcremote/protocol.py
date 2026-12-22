@@ -36,7 +36,15 @@ MEDIA_RESULTS = frozenset({
     "jump_failed", "fullscreen_ok", "fullscreen_no_session", "fullscreen_window_not_found", "fullscreen_focus_denied",
     "fullscreen_failed", "fullscreen_busy", "fullscreen_unavailable",
 })
-DISPLAY_RESULTS = frozenset({"ok", "not_found", "failed", "unavailable", "unsupported"})
+DISPLAY_RESULTS = frozenset({
+    "ok", "not_found", "failed", "unavailable", "unsupported",
+    # M5.3 display switching:
+    "pending",  # change applied, waiting for confirm_display_change (auto-revert armed)
+    "confirmed", "reverted", "last_display", "no_change", "busy", "rejected",
+})
+DISPLAY_CHANGE_ACTIONS = frozenset({"only", "extend_all", "set_primary", "disable"})
+DISPLAY_CHANGE_ID_ACTIONS = frozenset({"only", "set_primary", "disable"})  # need a display id
+DISPLAY_REVERT_SECONDS = 15
 # Phone keyboard popup modes, least to most automatic (order matters: see focus_rules).
 KEYBOARD_POPUP_MODES = ("disabled", "manual", "smart")
 FOCUS_INTENT_OPEN = "open"  # the user clicked into the field (or Ctrl+L etc.): open the keyboard
@@ -147,6 +155,27 @@ class GetDisplaysMessage:
 
 
 @dataclass(frozen=True)
+class SetDisplayConfigMessage:
+    """Change the Windows display setup (M5.3); auto-reverts unless confirmed.
+
+    ``action``: ``only`` (just ``id`` stays active), ``extend_all`` (every connected
+    display active, extended desktop), ``set_primary`` (``id`` becomes primary at
+    0,0), ``disable`` (``id`` is switched off). ``id`` is required except for
+    ``extend_all``.
+    """
+
+    action: str
+    id: str | None = None
+
+
+@dataclass(frozen=True)
+class ConfirmDisplayChangeMessage:
+    """Keep (``keep: true``) or undo right now (``keep: false``) the pending display change."""
+
+    keep: bool = True
+
+
+@dataclass(frozen=True)
 class FocusDisplayMessage:
     """Move the cursor to a display and/or lock it there (answered with ``displays``).
 
@@ -198,7 +227,8 @@ ClientMessage = Union[
     AuthMessage, MoveMessage, ClickMessage, MouseButtonMessage, ScrollMessage,
     TextMessage, KeyMessage, MediaMessage, ConfigMessage, PingMessage,
     MediaSessionMessage, GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage,
-    SetBrightnessMessage, SetAppVolumeMessage,
+    SetBrightnessMessage, SetAppVolumeMessage, SetDisplayConfigMessage,
+    ConfirmDisplayChangeMessage,
 ]
 
 # ---- server -> client ----------------------------------------------------
@@ -312,7 +342,15 @@ class DisplaysMessage:
     result: str | None = None  # command outcome; None for get_displays
 
 
+@dataclass(frozen=True)
+class DisplayChangePendingMessage:
+    """A display change was applied and is undone in ``seconds`` unless confirmed."""
+
+    seconds: int
+
+
 ServerMessage = Union[
+    DisplayChangePendingMessage,
     ClipboardResultMessage,
     HelloMessage, AuthOkMessage, PongMessage, ErrorMessage, FocusMessage, MediaStateMessage,
     DisplaysMessage,
@@ -488,6 +526,13 @@ def _display_id(d: dict[str, Any]) -> str:
     return display_id
 
 
+def _p_set_display_config(d: dict[str, Any]) -> SetDisplayConfigMessage:
+    action = _choice(d, "action", DISPLAY_CHANGE_ACTIONS, "display action")
+    if action in DISPLAY_CHANGE_ID_ACTIONS:
+        return SetDisplayConfigMessage(action, _display_id(d))
+    return SetDisplayConfigMessage(action)
+
+
 def _p_focus_display(d: dict[str, Any]) -> FocusDisplayMessage:
     display_id = _display_id(d) if d.get("id") is not None else None
     lock = _bool(d, "lock", False)
@@ -576,6 +621,8 @@ _PARSERS: dict[str, Callable[[dict[str, Any]], ClientMessage]] = {
     "media_session": _p_media_session, "get_displays": _p_get_displays,
     "set_app_volume": _p_app_volume,
     "set_brightness": lambda d: SetBrightnessMessage(_display_id(d), _percent(d, "brightness")),
+    "set_display_config": _p_set_display_config,
+    "confirm_display_change": lambda d: ConfirmDisplayChangeMessage(_bool(d, "keep", True)),
     "focus_display": _p_focus_display, "rename_display": _p_rename_display,
 }
 
@@ -668,6 +715,8 @@ def serialize_server_message(msg: ServerMessage) -> str:
         if msg.video_fullscreen is not None:
             media["video_fullscreen"] = msg.video_fullscreen
         return _dumps(media)
+    if isinstance(msg, DisplayChangePendingMessage):
+        return _dumps({"type": "display_change_pending", "seconds": msg.seconds})
     if isinstance(msg, DisplaysMessage):
         return _dumps({"type": "displays", "available": msg.available,
                        "displays": [_display_dict(d) for d in msg.displays],
@@ -707,6 +756,13 @@ def serialize_client_message(msg: ClientMessage) -> str:
         return _dumps(cfg)
     if isinstance(msg, PingMessage):
         return _dumps({"type": "ping", "ts": msg.ts})
+    if isinstance(msg, SetDisplayConfigMessage):
+        cfg2: dict[str, Any] = {"type": "set_display_config", "action": msg.action}
+        if msg.id is not None:
+            cfg2["id"] = msg.id
+        return _dumps(cfg2)
+    if isinstance(msg, ConfirmDisplayChangeMessage):
+        return _dumps({"type": "confirm_display_change", "keep": msg.keep})
     if isinstance(msg, MediaSessionMessage):
         out: dict[str, Any] = {"type": "media_session", "action": msg.action}
         if msg.session is not None:
@@ -770,6 +826,8 @@ def parse_server_message(raw: str) -> ServerMessage:
                 can_target_fullscreen=d.get("can_target_fullscreen", False),
                 video_fullscreen=d.get("video_fullscreen"),
             )
+        if t == "display_change_pending":
+            return DisplayChangePendingMessage(seconds=d["seconds"])
         if t == "displays":
             return DisplaysMessage(
                 available=d["available"],

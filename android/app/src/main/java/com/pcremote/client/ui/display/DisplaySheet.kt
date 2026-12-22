@@ -48,6 +48,11 @@ fun displayResultHint(result: String?): String? = when (result) {
     "failed" -> "The PC couldn't complete the display action. Try again."
     "unsupported" -> "The PC can't rename this display."
     "unavailable" -> "This PC can't list its displays."
+    "last_display" -> "At least one display has to stay on."
+    "rejected" -> "Windows doesn't allow that display setup."
+    "busy" -> "Keep or revert the last change first."
+    "no_change" -> "Nothing to change."
+    "reverted" -> "Back to the previous display setup."
     else -> null
 }
 
@@ -96,6 +101,8 @@ fun DisplaySheet(
     modifier: Modifier = Modifier,
     connected: Boolean = true,
     onBrightness: (String, Int) -> Unit = { _, _ -> },
+    onSwitch: (String, String?) -> Boolean = { _, _ -> false },
+    onConfirmChange: (Boolean) -> Unit = {},
 ) {
     val haptic = LocalHapticFeedback.current
     val currentHaptics by rememberUpdatedState(hapticsEnabled)
@@ -183,7 +190,20 @@ fun DisplaySheet(
                 state.displays.isEmpty() -> "No displays found."
                 else -> null
             }
-            if (message != null) {
+            val pendingSeconds = state.pendingRevertSeconds
+            if (pendingSeconds != null && connected) {
+                Text(
+                    "Keep this display setup? Going back in $pendingSeconds s",
+                    Modifier.testTag("display_revert_countdown"), color = TextPrimary,
+                    style = Detail.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onConfirmChange(true) }, Modifier.testTag("display_keep")) { Text("Keep") }
+                    OutlinedButton(onClick = { onConfirmChange(false) }, Modifier.testTag("display_revert")) {
+                        Text("Revert")
+                    }
+                }
+            } else if (message != null) {
                 if (connected && state.loading && state.supported) CircularProgressIndicator(Modifier.size(16.dp))
                 Text(message, Modifier.testTag("display_message"))
             } else {
@@ -233,6 +253,28 @@ fun DisplaySheet(
                                 editingDisplayId = display.id
                             },
                         )
+                    }
+                }
+
+                // Windows display setup (changes ask for confirmation; the PC undoes them after 15 s).
+                val picked = state.displays.firstOrNull { it.id == selectedId }
+                Text("Display setup", style = Detail.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    OutlinedButton(onClick = { if (onSwitch("extend_all", null)) tick() }, Modifier.testTag("display_extend_all")) {
+                        Text("Extend all")
+                    }
+                    if (picked != null && state.displays.size > 1) {
+                        OutlinedButton(onClick = { if (onSwitch("only", picked.id)) tick() }, Modifier.testTag("display_only")) {
+                            Text("Only ${picked.label}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (!picked.primary) {
+                            OutlinedButton(onClick = { if (onSwitch("set_primary", picked.id)) tick() }, Modifier.testTag("display_set_primary")) {
+                                Text("Make primary")
+                            }
+                        }
+                        OutlinedButton(onClick = { if (onSwitch("disable", picked.id)) tick() }, Modifier.testTag("display_disable")) {
+                            Text("Turn off")
+                        }
                     }
                 }
 
