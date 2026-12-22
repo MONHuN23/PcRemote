@@ -127,6 +127,7 @@ class MainActivity : ComponentActivity() {
                                 onToggleKeyboard = viewModel::toggleKeyboardSheet,
                                 onSendMessage = { viewModel.sendTransportMessage(it, session) },
                                 onJumpMedia = { viewModel.jumpToMedia(it, session) },
+                                onAutoJumpMedia = { viewModel.jumpToAutoMedia(session) },
                                 onVideoKey = { viewModel.sendVideoKey(it, session) },
                                 onToggleMedia = viewModel::toggleMediaSheet,
                                 onToggleDisplays = viewModel::toggleDisplaySheet,
@@ -149,8 +150,11 @@ class MainActivity : ComponentActivity() {
                             if (uiState.isMediaSheetOpen) {
                                 MediaSheet(
                                     onJumpMedia = { viewModel.jumpToMedia(it, session) },
+                                    onAutoJumpMedia = { viewModel.jumpToAutoMedia(session) },
                                     connected = session != null,
-                                    onAppVolume = viewModel::setAppVolume,
+                                    volumeTarget = uiState.mediaVolumeTarget,
+                                    onVolumeTargetChange = viewModel::setMediaVolumeTarget,
+                                    onAppVolume = { id, value -> viewModel.setAppVolume(id, value, allowFollowCursor = false) },
                                     media = uiState.media,
                                     hapticsEnabled = uiState.hapticsEnabled,
                                     onCommand = { action, offset -> viewModel.sendMediaCommand(action, offset, session) },

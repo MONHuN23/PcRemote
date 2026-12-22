@@ -1,8 +1,11 @@
 package com.pcremote.client.ui.media
 
+import com.pcremote.client.data.MediaVolumeTarget
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -54,7 +57,7 @@ fun mediaResultHint(result: String?): String? = when (result) {
 /**
  * Media card: controls the video/music playing on the PC (a browser tab's video, Spotify...)
  * through Windows' media sessions, so nothing needs fullscreen or focus. Sessions come from
- * [media]; commands go out through [onCommand]; volume uses the PC's system volume.
+ * [media]; commands go out through [onCommand]; volume switches between System and Active Media.
  */
 @Composable
 fun MediaSheet(
@@ -70,6 +73,9 @@ fun MediaSheet(
     liveClock: Boolean = true,
     focusVideoForFullscreen: Boolean = false,
     onJumpMedia: (String) -> Boolean = { false },
+    onAutoJumpMedia: (() -> Boolean)? = null,
+    volumeTarget: MediaVolumeTarget = MediaVolumeTarget.SYSTEM,
+    onVolumeTargetChange: (MediaVolumeTarget) -> Unit = {},
     onAppVolume: (String, Int) -> Unit = { _, _ -> },
 ) {
     val haptic = LocalHapticFeedback.current
@@ -102,11 +108,18 @@ fun MediaSheet(
         val width = minOf(maxWidth, 560.dp) - if (maxWidth < 360.dp) 24.dp else 32.dp
         val measure = widths()
         val compactMeasure = widths(Compact)
-        val videoWidth = maxOf(48.dp, measure("Video") + 52.dp)
-        val jumpWidth = maxOf(48.dp, measure("Jump") + 52.dp)
-        val spare = width - widths(Title)("Media") - videoWidth - 60.dp
         val sessions = if (ready) media.sessions else emptyList()
+        val hasJumpChoice = sessions.count { it.isEligibleForJump } >= 2
+        val jumpExtra = if (hasJumpChoice) 49.dp else 0.dp
+        val videoWidth = maxOf(48.dp, measure("Video") + 52.dp)
+        val jumpWidth = maxOf(48.dp, measure("Jump") + 52.dp) + jumpExtra
+        val jumpIconWidth = 48.dp + jumpExtra
+        val spare = width - widths(Title)("Media") - videoWidth - 60.dp
         val jump: (String) -> Unit = { if (onJumpMedia(it)) tick() }
+        val autoJump: () -> Unit = {
+            val ok = onAutoJumpMedia?.invoke() ?: false
+            if (ok) tick()
+        }
         val sendVideoKey: (KeyMessage) -> Unit = { if (onVideoKey(it)) tick() }
         val videoOpen = showVideoControls && connected && !blocked
         val workPanelModifier = if (videoOpen) {
@@ -129,15 +142,24 @@ fun MediaSheet(
             WorkPanel(workPanelModifier, header = {
                 if (spare >= 0.dp) Text("Media", Modifier.weight(1f), style = Title)
                 else Spacer(Modifier.weight(1f))
-                if (spare >= jumpWidth) JumpToMedia(sessions, label = "Jump", panel = true, onJump = jump)
-                else if (spare >= 48.dp) JumpToMedia(sessions, panel = true, onJump = jump)
+                if (spare >= jumpWidth) JumpToMedia(
+                    sessions, label = "Jump", panel = true,
+                    onAutoJump = onAutoJumpMedia?.let { { autoJump() } }, onJump = jump,
+                )
+                else if (spare >= jumpIconWidth) JumpToMedia(
+                    sessions, panel = true,
+                    onAutoJump = onAutoJumpMedia?.let { { autoJump() } }, onJump = jump,
+                )
                 VideoMenuButton(expanded = videoOpen, enabled = connected) {
                     showVideoControls = !showVideoControls
                 }
                 Close("btn_close_media", onClose)
             }) {
                 if (spare < 0.dp) Text("Media", style = Title)
-                if (spare < 48.dp) JumpToMedia(sessions, label = "Jump to Media", panel = true, onJump = jump)
+                if (spare < jumpIconWidth) JumpToMedia(
+                    sessions, label = "Jump to Media", panel = true,
+                    onAutoJump = onAutoJumpMedia?.let { { autoJump() } }, onJump = jump,
+                )
                 val message = when {
                     !connected -> "Connect to a PC"
                     !media.supported -> "Update PcRemote on the PC to control videos"
@@ -174,53 +196,169 @@ fun MediaSheet(
                         }
                     }
                 }
-                target?.appVolume?.takeIf { it in 0..100 }?.let {
-                    HorizontalDivider(Modifier.padding(vertical = 4.dp), color = SlateBorder)
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                HorizontalDivider(Modifier.padding(vertical = 4.dp), color = SlateBorder)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val toggleMinWidth = maxOf(180.dp, compactMeasure("System") + compactMeasure("Active Media") + 46.dp)
+                    val toggleInline = width >= toggleMinWidth + widths(Category)("VOLUME") + 16.dp
+                    val volumeToggle: @Composable (Modifier) -> Unit = { toggleModifier ->
                         Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = toggleModifier
+                                .background(OledBackground, RoundedCornerShape(10.dp))
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.VolumeUp,
-                                contentDescription = null,
-                                modifier = Modifier.padding(bottom = 15.dp).size(18.dp),
-                                tint = TextPrimary,
-                            )
-                            Box(Modifier.weight(1f)) {
-                                PercentSlider(target.id, "${target.app} volume", it, "slider_app_volume") {
-                                    onAppVolume(target.id, it)
+                            listOf(
+                                MediaVolumeTarget.SYSTEM to ("System" to "volume_target_system"),
+                                MediaVolumeTarget.ACTIVE_MEDIA to ("Active Media" to "volume_target_active_media"),
+                            ).forEach { (mode, meta) ->
+                                val (modeLabel, modeTag) = meta
+                                val selected = volumeTarget == mode
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f, fill = !toggleInline)
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (selected) Selected else Color.Transparent)
+                                        .semantics { this.selected = selected }
+                                        .clickable(role = Role.RadioButton) {
+                                            if (!selected) {
+                                                tick()
+                                                onVolumeTargetChange(mode)
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .testTag(modeTag),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = modeLabel,
+                                        color = if (selected) OnSelectedBlue else TextSecondary,
+                                        style = Compact.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
+                                        maxLines = 1,
+                                    )
                                 }
                             }
                         }
-                        Text("Changes all audio from this app on the current output.", style = Detail,
-                            color = TextSecondary)
                     }
-                }
-                HorizontalDivider(Modifier.padding(vertical = 4.dp), color = SlateBorder)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("PC volume", style = Section)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val labels = listOf("Vol −", "Mute", "Vol +")
-                        val icons = listOf(Icons.AutoMirrored.Filled.VolumeDown, Icons.AutoMirrored.Filled.VolumeOff,
-                            Icons.AutoMirrored.Filled.VolumeUp)
-                        val tags = listOf("vol_down", "mute", "vol_up")
-                        val commands = listOf(MediaAction.VOLUME_DOWN, MediaAction.VOLUME_MUTE, MediaAction.VOLUME_UP)
-                        val tileWidth = (width - 12.dp) / 3
-                        val fitsWithIcon = labels.all { compactMeasure(it) + 36.dp <= tileWidth }
-                        for (i in labels.indices) ActionTile(
-                            labels[i],
-                            Modifier.weight(1f).testTag("btn_media_${tags[i]}"),
-                            icon = icons[i],
-                            label = labels[i].takeIf { fitsWithIcon },
-                            enabled = connected,
-                            padding = 4.dp,
-                            style = Compact,
-                            fill = ControlSurface,
-                            shape = RoundedCornerShape(12.dp),
+                    if (toggleInline) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (onVolume(commands[i])) tick()
+                            Text("VOLUME", Modifier.weight(1f), color = TextSecondary, style = Category)
+                            volumeToggle(Modifier)
+                        }
+                    } else {
+                        Text("VOLUME", color = TextSecondary, style = Category)
+                        volumeToggle(Modifier.fillMaxWidth())
+                    }
+
+                    if (volumeTarget == MediaVolumeTarget.SYSTEM) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val labels = listOf("Vol −", "Mute", "Vol +")
+                            val icons = listOf(Icons.AutoMirrored.Filled.VolumeDown, Icons.AutoMirrored.Filled.VolumeOff,
+                                Icons.AutoMirrored.Filled.VolumeUp)
+                            val tags = listOf("vol_down", "mute", "vol_up")
+                            val commands = listOf(MediaAction.VOLUME_DOWN, MediaAction.VOLUME_MUTE, MediaAction.VOLUME_UP)
+                            val tileWidth = (width - 12.dp) / 3
+                            val fitsWithIcon = labels.all { compactMeasure(it) + 36.dp <= tileWidth }
+                            for (i in labels.indices) ActionTile(
+                                labels[i],
+                                Modifier.weight(1f).testTag("btn_media_${tags[i]}"),
+                                icon = icons[i],
+                                label = labels[i].takeIf { fitsWithIcon },
+                                enabled = connected,
+                                padding = 4.dp,
+                                style = Compact,
+                                fill = ControlSurface,
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                if (onVolume(commands[i])) tick()
+                            }
+                        }
+                    } else {
+                        val activeLevel = target?.appVolume?.takeIf { it in 0..100 }
+                        if (ready && target != null && activeLevel != null) {
+                            val activeLabel = playerName(target, sessions)
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = null,
+                                    modifier = Modifier.padding(bottom = 15.dp).size(18.dp),
+                                    tint = TextPrimary,
+                                )
+                                Box(Modifier.weight(1f)) {
+                                    PercentSlider(target.id, "$activeLabel volume", activeLevel, "slider_app_volume", enabled = true) {
+                                        onAppVolume(target.id, it)
+                                    }
+                                }
+                            }
+                            Text(
+                                "Changes all audio from ${target.app} on the current output.",
+                                style = Detail,
+                                color = TextSecondary,
+                            )
+                        } else {
+                            val reason = when {
+                                !connected -> "Connect to a PC to control media volume."
+                                !media.supported -> "Update PcRemote on the PC for per-app volume."
+                                media.loading -> "Checking active media session…"
+                                !media.available -> "Per-app volume unavailable on this PC."
+                                target == null -> "No active media session."
+                                else -> "Per-app volume unavailable for ${target.app} (no active audio stream on default output)."
+                            }
+                            val disabledLabel = if (target != null) "${playerName(target, sessions)} volume" else "Active media volume"
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = null,
+                                    modifier = Modifier.padding(bottom = 15.dp).size(18.dp),
+                                    tint = DisabledInk,
+                                )
+                                Box(Modifier.weight(1f)) {
+                                    PercentSlider(
+                                        id = "disabled_app_volume",
+                                        label = disabledLabel,
+                                        percent = 0,
+                                        tag = "slider_app_volume",
+                                        enabled = false,
+                                        valueOverride = "—",
+                                    ) {}
+                                }
+                            }
+                            Text(reason, style = Detail, color = TextSecondary)
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(role = Role.Button) {
+                                        tick()
+                                        onVolumeTargetChange(MediaVolumeTarget.SYSTEM)
+                                    }
+                                    .testTag("btn_fallback_system_volume"),
+                                shape = RoundedCornerShape(12.dp),
+                                color = ControlSurface,
+                                border = BorderStroke(1.dp, SlateBorder),
+                            ) {
+                                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        "Switch to System volume",
+                                        color = AccentBlue,
+                                        style = Compact.copy(fontWeight = FontWeight.SemiBold),
+                                    )
+                                }
+                            }
                         }
                     }
                 }

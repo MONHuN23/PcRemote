@@ -118,7 +118,12 @@ class MediaSheetTest {
     private val selected = mutableListOf<String?>()
     private var closed = 0
 
-    private fun show(media: MediaUiState) {
+    private fun show(
+        media: MediaUiState,
+        volumeTarget: com.pcremote.client.data.MediaVolumeTarget = com.pcremote.client.data.MediaVolumeTarget.SYSTEM,
+        onVolumeTargetChange: (com.pcremote.client.data.MediaVolumeTarget) -> Unit = {},
+        onAutoJumpMedia: (() -> Boolean)? = null,
+    ) {
         composeRule.setContent {
             PcRemoteTheme {
                 MediaSheet(
@@ -128,6 +133,9 @@ class MediaSheetTest {
                     onVideoKey = { keys += it; true },
                     onVolume = { volume += it; true },
                     onJumpMedia = { jumps += it; true },
+                    onAutoJumpMedia = onAutoJumpMedia,
+                    volumeTarget = volumeTarget,
+                    onVolumeTargetChange = onVolumeTargetChange,
                     onSelectSession = { selected += it; true },
                     onClose = { closed += 1 },
                     liveClock = false,
@@ -138,9 +146,28 @@ class MediaSheetTest {
 
     @Test
     fun volumeNamesTheTargetApp() {
-        show(MediaUiState(available = true, loading = false, sessions = listOf(video.copy(appVolume = 0)), target = video.id))
+        show(
+            MediaUiState(available = true, loading = false, sessions = listOf(video.copy(appVolume = 0)), target = video.id),
+            volumeTarget = com.pcremote.client.data.MediaVolumeTarget.ACTIVE_MEDIA,
+        )
         composeRule.onNodeWithText("Chrome volume").assertExists()
         composeRule.onNodeWithTag("slider_app_volume").assertExists()
+        composeRule.onNodeWithText("0%").assertExists()
+    }
+
+    @Test
+    fun activeMediaUnavailableShowsDisabledSliderAndFallbackButton() {
+        val switched = mutableListOf<com.pcremote.client.data.MediaVolumeTarget>()
+        show(
+            MediaUiState(available = true, loading = false, sessions = listOf(video.copy(app = "VLC", appVolume = null)), target = video.id),
+            volumeTarget = com.pcremote.client.data.MediaVolumeTarget.ACTIVE_MEDIA,
+            onVolumeTargetChange = { switched += it },
+        )
+        composeRule.onNodeWithText("VLC volume").assertExists()
+        composeRule.onNodeWithText("—").assertExists()
+        composeRule.onNodeWithTag("slider_app_volume").assertIsNotEnabled()
+        composeRule.onNodeWithTag("btn_fallback_system_volume").performScrollTo().performClick()
+        assertEquals(listOf(com.pcremote.client.data.MediaVolumeTarget.SYSTEM), switched)
     }
 
     @Test
@@ -148,6 +175,7 @@ class MediaSheetTest {
         show(MediaUiState(available = true, loading = false, sessions = listOf(video), target = "chrome.exe"))
 
         composeRule.onNodeWithTag("slider_app_volume").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn_jump_media_selector").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("Jump to Media").assertIsDisplayed()
         composeRule.onNodeWithTag("media_title").assertTextContains("Lofi beats to relax to")
         composeRule.onNodeWithTag("media_status").assertTextContains("Chrome · Playing")
@@ -249,11 +277,29 @@ class MediaSheetTest {
 
     @Test
     fun jumpOffersPlayingAndPausedDestinations() {
-        val paused = video.copy(id = "vlc", app = "VLC", title = "Paused movie", status = "paused", canJump = true)
-        show(MediaUiState(available = true, loading = false,
-            sessions = listOf(video.copy(canJump = true), paused), target = video.id))
+        var autoJumps = 0
+        val tvVideo = video.copy(
+            id = "brave.exe", app = "Brave", title = "TV video",
+            canJump = true, underCursor = true, displayName = "TCL TV",
+        )
+        val paused = video.copy(
+            id = "vlc", app = "VLC", title = "Paused movie", status = "paused",
+            canJump = false, displayName = null,
+        )
+        show(
+            MediaUiState(available = true, loading = false, sessions = listOf(tvVideo, paused), target = tvVideo.id),
+            onAutoJumpMedia = { autoJumps += 1; true },
+        )
+        // Primary Jump executes immediately without opening selector.
         composeRule.onNodeWithContentDescription("Jump to Media").performClick()
+        assertEquals(1, autoJumps)
         assertTrue(jumps.isEmpty())
+
+        // Upward chevron opens selector showing display name, cursor badge, and unlocatable warning.
+        composeRule.onNodeWithTag("btn_jump_media_selector").performClick()
+        composeRule.onNodeWithText("TCL TV").assertIsDisplayed()
+        composeRule.onNodeWithText("Cursor display").assertIsDisplayed()
+        composeRule.onNodeWithText("Window not located").assertIsDisplayed()
         composeRule.onNodeWithText("Paused movie").performClick()
         assertEquals(listOf(paused.id), jumps)
     }
