@@ -441,16 +441,16 @@ private fun TopStatusBar(
         }
         val mediaTint = if (isMediaOpen) OnSelectedBlue else TextPrimary
         Row(
-            Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("btn_media")
+            Modifier.height(48.dp).widthIn(min = 48.dp).testTag("btn_media")
                 .background(if (isMediaOpen) Selected else Color.Transparent, RoundedCornerShape(8.dp))
                 .clickable(role = Role.Button, onClick = onToggleMedia)
                 .semantics { selected = isMediaOpen }
                 .padding(horizontal = 8.dp),
-            Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
             Alignment.CenterVertically,
         ) {
             Icon(Icons.Default.PlayCircleOutline, null, Modifier.size(20.dp), tint = mediaTint)
-            Text("Media", color = mediaTint, style = Compact)
+            Text("Media", color = mediaTint, style = Compact, maxLines = 1, softWrap = false)
         }
         ActionTile("Settings", Modifier.testTag("btn_settings"), Icons.Outlined.Settings,
             flat = true, click = onOpenSettingsSheet)

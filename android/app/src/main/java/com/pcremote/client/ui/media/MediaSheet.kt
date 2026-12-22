@@ -110,7 +110,7 @@ fun MediaSheet(
         val sendVideoKey: (KeyMessage) -> Unit = { if (onVideoKey(it)) tick() }
         val videoOpen = showVideoControls && connected && !blocked
         val workPanelModifier = if (videoOpen) {
-            val workMax = maxOf(maxHeight * 0.56f, maxHeight - 240.dp).coerceAtMost(maxHeight)
+            val workMax = maxOf(maxHeight * 0.42f, maxHeight - 360.dp).coerceAtMost(maxHeight)
             Modifier.heightIn(max = workMax).testTag("media_sheet")
         } else {
             Modifier.testTag("media_sheet")
