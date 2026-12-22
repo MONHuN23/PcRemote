@@ -47,7 +47,7 @@ jobs:
           cat "$RUNNER_TEMP/backend.log"; exit 1
 
       - name: Unit tests (+ live test against the backend)
-        run: ./gradlew --no-daemon testDebugUnitTest -Dpcremote.liveIntegration=true
+        run: ./gradlew --no-daemon testDebugUnitTest -Dpcremote.liveIntegration=true -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2/
 
       - name: Backend log
         if: always()
