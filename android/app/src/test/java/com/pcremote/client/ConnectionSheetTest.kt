@@ -1,6 +1,8 @@
 package com.pcremote.client
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
@@ -158,33 +160,47 @@ class ConnectionSheetTest {
 
     @Test
     fun settingsSheet_autoKeyboardModePicker() {
-        var picked: KeyboardPopupMode? = null
+        val mode = mutableStateOf(KeyboardPopupMode.SMART)
+        val picked = mutableListOf<KeyboardPopupMode>()
 
         composeRule.setContent {
             PcRemoteTheme {
                 SettingsSheetContent(
-                    uiState = UiState(keyboardPopupMode = KeyboardPopupMode.SMART),
+                    uiState = UiState(keyboardPopupMode = mode.value),
                     onSensitivityChange = {},
                     onScrollSpeedChange = {},
                     onNaturalScrollChange = {},
                     onHapticsEnabledChange = {},
                     onReconnect = {},
                     onSwitchPc = {},
-                    onKeyboardPopupModeChange = { picked = it },
+                    onKeyboardPopupModeChange = {
+                        mode.value = it
+                        picked += it
+                    },
                 )
             }
         }
 
-        val picker = composeRule.onNodeWithTag("popup_mode_picker")
-        picker.performScrollTo()
+        composeRule.onNodeWithTag("popup_mode_picker").performScrollTo()
         composeRule.onNodeWithTag("popup_mode_description").assertTextContains("Ctrl+T", substring = true)
-        picker.performClick()
-        composeRule.onNodeWithTag("popup_mode_smart").assertIsSelected()
+        composeRule.onNodeWithTag("popup_mode_smart").assertIsDisplayed().assertIsSelected()
+        composeRule.onNodeWithTag("popup_mode_manual").assertIsDisplayed().assertIsNotSelected()
+        composeRule.onNodeWithTag("popup_mode_disabled").assertIsDisplayed().assertIsNotSelected()
+
         composeRule.onNodeWithTag("popup_mode_manual").performClick()
-        assertEquals(KeyboardPopupMode.MANUAL, picked)
-        picker.performClick()
+        assertEquals(listOf(KeyboardPopupMode.MANUAL), picked)
+        composeRule.onNodeWithTag("popup_mode_manual").assertIsSelected()
+        composeRule.onNodeWithTag("popup_mode_smart").assertIsNotSelected()
+        composeRule.onNodeWithTag("popup_mode_description").assertTextContains("Show a dot", substring = true)
+
         composeRule.onNodeWithTag("popup_mode_disabled").performClick()
-        assertEquals(KeyboardPopupMode.DISABLED, picked)
+        assertEquals(listOf(KeyboardPopupMode.MANUAL, KeyboardPopupMode.DISABLED), picked)
+        composeRule.onNodeWithTag("popup_mode_disabled").assertIsSelected()
+        composeRule.onNodeWithTag("popup_mode_description").assertTextContains("No automatic", substring = true)
+
+        composeRule.onNodeWithTag("popup_mode_smart").performClick()
+        assertEquals(listOf(KeyboardPopupMode.MANUAL, KeyboardPopupMode.DISABLED, KeyboardPopupMode.SMART), picked)
+        composeRule.onNodeWithTag("popup_mode_smart").assertIsSelected()
     }
 
     @Test

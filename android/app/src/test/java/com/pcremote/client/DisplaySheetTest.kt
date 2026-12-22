@@ -15,10 +15,12 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -99,16 +101,46 @@ class DisplaySheetTest {
     private fun rowText(index: Int, text: String) =
         composeRule.onNode(hasText(text) and hasAnyAncestor(hasTestTag("display_row_$index")), useUnmergedTree = true)
 
+    private fun assertOnlySelected(selectedIndex: Int, count: Int = 3) {
+        for (index in 0 until count) {
+            val mapNode = composeRule.onNodeWithTag("display_map_$index").performScrollTo()
+            if (index == selectedIndex) mapNode.assertIsSelected() else mapNode.assertIsNotSelected()
+            val rowNode = composeRule.onNodeWithTag("display_row_$index").performScrollTo()
+            if (index == selectedIndex) rowNode.assertIsSelected() else rowNode.assertIsNotSelected()
+        }
+    }
+
     @Test
     fun brightnessStaysInEachSupportedDisplayCard() {
         show(state.copy(displays = listOf(left.copy(brightness = 40), main, tv.copy(brightness = 75))))
-        for (index in listOf(0, 2)) {
-            composeRule.onNode(hasTestTag("slider_brightness_$index") and
-                hasAnyAncestor(hasTestTag("display_row_$index"))).performScrollTo().assertIsDisplayed()
-        }
+        assertOnlySelected(2)
+        composeRule.onNode(
+            hasTestTag("slider_brightness_2") and hasAnyAncestor(hasTestTag("display_row_2")),
+        ).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("slider_brightness_0").assertDoesNotExist()
         composeRule.onNodeWithTag("slider_brightness_1").assertDoesNotExist()
-        composeRule.onNodeWithTag("display_row_0").performScrollTo().performClick().assertIsSelected()
-        composeRule.onNodeWithTag("slider_brightness_2").assertExists()
+
+        composeRule.onNodeWithTag("display_row_0").performScrollTo().performClick()
+        assertOnlySelected(0)
+        composeRule.onNode(
+            hasTestTag("slider_brightness_0") and hasAnyAncestor(hasTestTag("display_row_0")),
+        ).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("slider_brightness_1").assertDoesNotExist()
+        composeRule.onNodeWithTag("slider_brightness_2").assertDoesNotExist()
+        assertEquals(0, jumps.size)
+
+        composeRule.onNodeWithTag("display_row_1").performScrollTo().performClick()
+        assertOnlySelected(1)
+        composeRule.onNodeWithTag("slider_brightness_0").assertDoesNotExist()
+        composeRule.onNodeWithTag("slider_brightness_1").assertDoesNotExist()
+        composeRule.onNodeWithTag("slider_brightness_2").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("display_row_2").performScrollTo().performClick()
+        assertOnlySelected(2)
+        composeRule.onNode(
+            hasTestTag("slider_brightness_2") and hasAnyAncestor(hasTestTag("display_row_2")),
+        ).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("slider_brightness_0").assertDoesNotExist()
         assertEquals(0, jumps.size)
     }
 
@@ -259,5 +291,147 @@ class DisplaySheetTest {
         composeRule.onNodeWithTag("display_nickname").assertDoesNotExist()
         assertEquals(emptyList<String>(), jumps)
         assertEquals(emptyList<Pair<String, String?>>(), renames)
+    }
+
+    @Test
+    fun grabHandleHelperTextAndSelectionSyncBetweenMapAndCards() {
+        val displaysState = mutableStateOf(state)
+        composeRule.setContent {
+            PcRemoteTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    DisplaySheet(
+                        state = displaysState.value,
+                        hapticsEnabled = false,
+                        onJump = { jumps += it; true },
+                        onLock = { id, lock -> locks += id to lock; true },
+                        onRename = { id, nickname -> renames += id to nickname },
+                        onClose = { closed += 1 },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+            }
+        }
+
+        // Top grab handle and visible helper text.
+        composeRule.onNodeWithTag("display_grab_handle").assertIsDisplayed()
+        composeRule.onNodeWithTag("display_helper_text")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextEquals("Tap a display to select it. Jump moves the cursor; Lock limits pointer movement.")
+
+        // Initial selection defaults to cursor display (index 2) on both map and card.
+        assertOnlySelected(2)
+        composeRule.onNodeWithTag("display_row_status_2", useUnmergedTree = true)
+            .assertTextEquals("Cursor here · Locked · Selected")
+        composeRule.onNodeWithTag("display_row_status_0", useUnmergedTree = true).assertDoesNotExist()
+
+        // Tapping a card selects it on both map and card without jumping the cursor.
+        composeRule.onNodeWithTag("display_row_0").performScrollTo().performClick()
+        assertOnlySelected(0)
+        assertEquals(emptyList<String>(), jumps)
+        composeRule.onNodeWithTag("display_row_status_0", useUnmergedTree = true)
+            .assertTextEquals("Selected")
+        composeRule.onNodeWithTag("display_row_status_2", useUnmergedTree = true)
+            .assertTextEquals("Cursor here · Locked")
+
+        // Unrelated server refresh keeps manual selection intact.
+        composeRule.runOnIdle {
+            displaysState.value = state.copy(locked = main.id)
+        }
+        assertOnlySelected(0)
+
+        // Tapping a map tile jumps and selects that display on both map and card immediately.
+        composeRule.onNodeWithTag("display_map_1").performScrollTo().performClick()
+        assertOnlySelected(1)
+        assertEquals(listOf("a-2"), jumps)
+
+        // Tapping Jump on a card updates both map and card selection immediately.
+        composeRule.onNodeWithTag("display_jump_2").performScrollTo().performClick()
+        assertOnlySelected(2)
+        assertEquals(listOf("a-2", "a-3"), jumps)
+
+        // External server cursor move reconciles both map and card to the new cursor display.
+        composeRule.runOnIdle {
+            displaysState.value = state.copy(
+                locked = null,
+                displays = listOf(left.copy(cursor = true), main, tv.copy(cursor = false)),
+            )
+        }
+        assertOnlySelected(0)
+    }
+
+    @Test
+    fun twoDisplaysUseMatchingMapAndCardIndices() {
+        show(DisplayUiState(available = true, displays = listOf(left, main)))
+        composeRule.onNodeWithTag("display_map_0").performScrollTo().assertTextEquals("1")
+        composeRule.onNodeWithTag("display_map_1").performScrollTo().assertTextEquals("2")
+        rowText(0, "1 · DELL U2719D").performScrollTo().assertIsDisplayed()
+        rowText(1, "2 · LG 27GL850").performScrollTo().assertIsDisplayed()
+        // No cursor or lock -> defaults to primary display (index 1).
+        assertOnlySelected(1, count = 2)
+    }
+
+    @Test
+    fun selectionDefaultsToLockedWhenNoCursor() {
+        show(DisplayUiState(
+            available = true,
+            displays = listOf(left, main, tv.copy(cursor = false)),
+            locked = left.id,
+        ))
+        assertOnlySelected(0)
+    }
+
+    @Test
+    fun selectionDefaultsToFirstWhenNoCursorLockOrPrimary() {
+        show(DisplayUiState(
+            available = true,
+            displays = listOf(left, main.copy(primary = false), tv.copy(cursor = false)),
+            locked = null,
+        ))
+        assertOnlySelected(0)
+    }
+
+    @Test
+    fun removedSelectedDisplayFallsBackWithoutResurrectingWhenReadded() {
+        val displaysState = mutableStateOf(
+            DisplayUiState(
+                available = true,
+                displays = listOf(left, main, tv.copy(cursor = false)),
+                locked = null,
+            ),
+        )
+        composeRule.setContent {
+            PcRemoteTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    DisplaySheet(
+                        state = displaysState.value,
+                        hapticsEnabled = false,
+                        onJump = { jumps += it; true },
+                        onLock = { id, lock -> locks += id to lock; true },
+                        onRename = { id, nickname -> renames += id to nickname },
+                        onClose = { closed += 1 },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+            }
+        }
+
+        // Manually select tv (index 2).
+        composeRule.onNodeWithTag("display_row_2").performScrollTo().performClick()
+        assertOnlySelected(2)
+
+        // Remove tv -> falls back cleanly to primary (main, index 1).
+        composeRule.runOnIdle {
+            displaysState.value = displaysState.value.copy(displays = listOf(left, main))
+        }
+        assertOnlySelected(1, count = 2)
+
+        // Re-add tv with no cursor change -> selection stays on main (does not resurrect stale tv).
+        composeRule.runOnIdle {
+            displaysState.value = displaysState.value.copy(
+                displays = listOf(left, main, tv.copy(cursor = false)),
+            )
+        }
+        assertOnlySelected(1, count = 3)
     }
 }

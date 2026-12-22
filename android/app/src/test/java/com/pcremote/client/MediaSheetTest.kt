@@ -2,7 +2,14 @@ package com.pcremote.client
 
 import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.KeyModifier
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -22,6 +29,7 @@ import com.pcremote.client.protocol.MediaSessionInfo
 import com.pcremote.client.ui.MediaUiState
 import com.pcremote.client.ui.UiState
 import com.pcremote.client.ui.media.MediaSheet
+import com.pcremote.client.ui.media.VideoControlsPanel
 import com.pcremote.client.ui.theme.PcRemoteTheme
 import com.pcremote.client.ui.touchpad.TouchpadScreen
 import org.junit.Assert.assertEquals
@@ -51,14 +59,58 @@ class MediaSheetTest {
     @Test
     fun videoMenuSendsOneKeyPerSelectionWithoutSession() {
         show(MediaUiState())
+        composeRule.onNodeWithText("Video").performClick()
+        composeRule.onNodeWithTag("video_controls_panel").assertExists()
+        composeRule.onNodeWithText("Video controls").assertIsDisplayed()
+        composeRule.onNodeWithText("FULLSCREEN").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("WINDOWS MAGNIFIER").performScrollTo().assertIsDisplayed()
         for (label in listOf("Toggle fullscreen", "Exit fullscreen", "Zoom in", "Zoom out", "Zoom off")) {
-            composeRule.onNodeWithText("Video").performClick()
-            composeRule.onNodeWithText(label).performClick()
+            composeRule.onNodeWithText(label).performScrollTo().performClick()
         }
+        composeRule.onNodeWithTag("btn_close_video_controls").performClick()
+        composeRule.onNodeWithTag("video_controls_panel").assertDoesNotExist()
         val win = listOf(KeyModifier.WIN)
         assertEquals(listOf(KeyMessage("f"), KeyMessage("escape"), KeyMessage("plus", win),
             KeyMessage("minus", win), KeyMessage("escape", win)), keys)
         assertEquals(0, commands.size + selected.size + volume.size)
+    }
+
+    @Test
+    fun videoControlsPanel_targetedHintDisabledStateAndShortViewportScroll() {
+        val targeted = mutableStateOf(true)
+        val enabled = mutableStateOf(false)
+        var closeCount = 0
+        val sent = mutableListOf<KeyMessage>()
+        composeRule.setContent {
+            PcRemoteTheme {
+                Box(Modifier.width(320.dp).height(220.dp)) {
+                    VideoControlsPanel(
+                        targeted = targeted.value,
+                        enabled = enabled.value,
+                        onClose = { closeCount += 1 },
+                        send = { sent += it },
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithText("Brings the selected video window forward. Keep its tab visible.")
+            .performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("video_toggle_fullscreen").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("video_zoom_out").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("btn_close_video_controls").assertIsDisplayed().performClick()
+        assertEquals(1, closeCount)
+        assertTrue(sent.isEmpty())
+
+        composeRule.runOnIdle {
+            targeted.value = false
+            enabled.value = true
+        }
+        composeRule.onNodeWithText("If fullscreen doesn't respond, click the video once and retry.")
+            .performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Magnifies the screen around your cursor.")
+            .performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("video_zoom_out").performScrollTo().performClick()
+        assertEquals(listOf(KeyMessage("minus", listOf(KeyModifier.WIN))), sent)
     }
 
     private val commands = mutableListOf<Pair<MediaSessionAction, Float>>()
@@ -235,5 +287,92 @@ class MediaSheetTest {
         show(MediaUiState(available = true, loading = false, sessions = listOf(radio), target = "chrome.exe"))
         composeRule.onNodeWithTag("btn_media_fwd15").assertIsNotEnabled()
         composeRule.onNodeWithTag("media_hint").assertTextContains("timeline", substring = true)
+    }
+
+    @Test
+    fun videoControlsPanel_insideMediaSheet_remainsUsableAtCompact320x470dp() {
+        val active = video.copy(appVolume = 65)
+        composeRule.setContent {
+            PcRemoteTheme {
+                Box(Modifier.width(320.dp).height(470.dp)) {
+                    MediaSheet(
+                        media = MediaUiState(available = true, loading = false, sessions = listOf(active), target = active.id),
+                        hapticsEnabled = false,
+                        onCommand = { action, offset -> commands += action to offset; true },
+                        onVideoKey = { keys += it; true },
+                        onVolume = { volume += it; true },
+                        onJumpMedia = { jumps += it; true },
+                        onSelectSession = { selected += it; true },
+                        onClose = { closed += 1 },
+                        liveClock = false,
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithTag("btn_video_controls").performClick()
+        composeRule.onNodeWithTag("video_controls_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("media_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("video_toggle_fullscreen").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("video_zoom_in").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("btn_close_media").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_media_play_pause").performScrollTo().assertIsDisplayed()
+        assertEquals(listOf(KeyMessage("plus", listOf(KeyModifier.WIN))), keys)
+    }
+
+    @Test
+    fun videoControlsPanel_insideMediaSheet_remainsUsableAtPortrait390x628dp() {
+        val active = video.copy(appVolume = 65)
+        composeRule.setContent {
+            PcRemoteTheme {
+                Box(Modifier.width(390.dp).height(628.dp)) {
+                    MediaSheet(
+                        media = MediaUiState(available = true, loading = false, sessions = listOf(active), target = active.id),
+                        hapticsEnabled = false,
+                        onCommand = { action, offset -> commands += action to offset; true },
+                        onVideoKey = { keys += it; true },
+                        onVolume = { volume += it; true },
+                        onJumpMedia = { jumps += it; true },
+                        onSelectSession = { selected += it; true },
+                        onClose = { closed += 1 },
+                        liveClock = false,
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithTag("btn_video_controls").performClick()
+        composeRule.onNodeWithTag("video_controls_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("media_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("video_toggle_fullscreen").assertIsDisplayed()
+        composeRule.onNodeWithTag("video_zoom_off").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("btn_close_media").assertIsDisplayed()
+        assertEquals(listOf(KeyMessage("escape", listOf(KeyModifier.WIN))), keys)
+    }
+
+    @Test
+    fun backHandler_closesVideoControlsWithoutClosingMediaSheet() {
+        var backDispatcher: OnBackPressedDispatcher? = null
+        composeRule.setContent {
+            PcRemoteTheme {
+                backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+                MediaSheet(
+                    media = MediaUiState(available = true, loading = false, sessions = listOf(video), target = video.id),
+                    hapticsEnabled = false,
+                    onCommand = { action, offset -> commands += action to offset; true },
+                    onVideoKey = { keys += it; true },
+                    onVolume = { volume += it; true },
+                    onJumpMedia = { jumps += it; true },
+                    onSelectSession = { selected += it; true },
+                    onClose = { closed += 1 },
+                    liveClock = false,
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("btn_video_controls").performClick()
+        composeRule.onNodeWithTag("video_controls_panel").assertIsDisplayed()
+        composeRule.runOnIdle { requireNotNull(backDispatcher).onBackPressed() }
+        composeRule.onNodeWithTag("video_controls_panel").assertDoesNotExist()
+        composeRule.onNodeWithTag("media_sheet").assertIsDisplayed()
+        assertEquals(0, closed)
     }
 }

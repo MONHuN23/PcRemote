@@ -262,28 +262,35 @@ fun TouchpadScreen(
                     if (hint != null) Text(hint, Modifier.align(Alignment.Center).testTag("touchpad_hint")
                         .semantics { liveRegion = LiveRegionMode.Polite },
                         color = if (isDraggingVisual) TextPrimary else TextSecondary, style = Section)
-                }
-            }
 
-            if (!isDraggingVisual && session != null && overlays.none { it }) {
-                val playback = uiState.media.targetSession?.takeIf {
-                    uiState.media.supported && uiState.media.available &&
-                        (it.isPlaying || it.status == "paused")
-                }
-                if (playback != null || uiState.dragLockEnabled) {
-                    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(top = 8.dp)) {
-                        val seek = widths(Detail)
-                        val seekWidth = maxOf(48.dp, seek("−15s") + 4.dp, seek("+15s") + 4.dp)
-                        val doubleWidth = widths(Detail)("Double click") + 24.dp
-                        val glyph = 144.dp + seekWidth * 2 + 56.dp > maxWidth
-                        val cluster = if (glyph) 240.dp else 144.dp + seekWidth * 2
-                        val doubleText = maxOf(48.dp, doubleWidth) + 8.dp +
-                            (if (playback == null) 0.dp else cluster) <= maxWidth
-                        val stack = playback != null && uiState.dragLockEnabled && cluster + 56.dp > maxWidth
-                        val play: @Composable () -> Unit = {
+                    if (!isDraggingVisual && session != null && overlays.none { it }) {
+                        val playback = uiState.media.targetSession?.takeIf {
+                            uiState.media.supported && uiState.media.available &&
+                                (it.isPlaying || it.status == "paused")
+                        }
+                        val showDoubleClick = uiState.dragLockEnabled
+                        if (playback != null || showDoubleClick) {
+                            val measure = widths(Detail)
+                            val seekWidth = maxOf(48.dp, measure("−15s") + 4.dp, measure("+15s") + 4.dp)
+                            val doubleWidth = maxOf(48.dp, measure("Double click") + 24.dp)
+                            val doubleMin = if (showDoubleClick) maxOf(48.dp, measure("2×") + 8.dp) else 0.dp
+                            val available = (maxWidth - 16.dp).coerceAtLeast(0.dp)
+                            val gap = if (playback != null && showDoubleClick) 8.dp else 0.dp
+                            val wrap = playback != null && (240.dp + gap + doubleMin > available)
+                            val glyph = if (wrap) {
+                                48.dp + seekWidth * 2 + gap + doubleMin > available
+                            } else {
+                                144.dp + seekWidth * 2 + gap + doubleMin > available
+                            }
+                            val clusterWidth = when {
+                                playback == null -> 0.dp
+                                wrap -> if (glyph) 144.dp else 48.dp + seekWidth * 2
+                                else -> if (glyph) 240.dp else 144.dp + seekWidth * 2
+                            }
+                            val doubleText = doubleWidth + gap + clusterWidth <= available
                             if (playback != null) key(playback.id) {
                                 QuickPlaybackControls(
-                                    target = playback, glyph = glyph, seekWidth = seekWidth, wrap = maxWidth < 240.dp,
+                                    target = playback, glyph = glyph, seekWidth = seekWidth, wrap = wrap,
                                     sessions = uiState.media.sessions,
                                     onJump = { id ->
                                         if (reset(true) && onJumpMedia(id)) {
@@ -303,31 +310,30 @@ fun TouchpadScreen(
                                             dispatchEvents(listOf(GestureEvent.Haptic(HapticCue.TAP_LIGHT)))
                                         }
                                     },
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(start = 8.dp, bottom = 8.dp),
                                 )
                             }
-                        }
-                        val doubleClick: @Composable () -> Unit = {
-                            if (uiState.dragLockEnabled) {
-                                ActionTile("Double click", Modifier.testTag("double_click"),
-                                    label = if (doubleText) "Double click" else "2×", style = Detail,
-                                    fill = SlateSurfaceVariant, padding = if (doubleText) 12.dp else 4.dp,
-                                    shape = RoundedCornerShape(12.dp)) {
+                            if (showDoubleClick) {
+                                ActionTile(
+                                    "Double click",
+                                    Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(end = 8.dp, bottom = 8.dp)
+                                        .testTag("double_click"),
+                                    label = if (doubleText) "Double click" else "2×",
+                                    style = Detail,
+                                    ink = TextPrimary,
+                                    fill = ControlSurface,
+                                    outlined = true,
+                                    padding = if (doubleText) 12.dp else 4.dp,
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
                                     if (reset()) dispatchEvents(listOf(
                                         GestureEvent.Message(ClickMessage(MouseButton.LEFT, 2)),
                                         GestureEvent.Haptic(HapticCue.TAP_LIGHT)))
                                 }
-                            }
-                        }
-                        androidx.compose.runtime.CompositionLocalProvider(
-                            androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr,
-                        ) {
-                            if (stack) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                play()
-                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { doubleClick() }
-                            } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                play()
-                                Spacer(Modifier.weight(1f))
-                                doubleClick()
                             }
                         }
                     }
@@ -366,9 +372,9 @@ private fun TopStatusBar(
     val display = connectionState is ConnectionState.Connected && (displays.hasChoice || displays.locked != null)
     val measure = widths(Detail)
     val lock = displays.lockedDisplay
-    Row(Modifier.height(48.dp).fillMaxWidth().padding(horizontal = 8.dp),
+    Row(Modifier.heightIn(min = 48.dp).fillMaxWidth().padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().testTag("connection_status_badge")
+        BoxWithConstraints(Modifier.weight(1f).heightIn(min = 48.dp).testTag("connection_status_badge")
             .clickable(role = Role.Button, onClick = onOpenConnectionSheet)
             .semantics {
                 contentDescription = listOfNotNull(connectionState.status, currentHost).joinToString(", ")
@@ -391,11 +397,37 @@ private fun TopStatusBar(
         }
         if (display) {
             val lockedLabel = lock?.label?.takeIf { LocalDensity.current.fontScale <= 1.3f }
-            if (lockedLabel == null) {
-                ActionTile(lock?.let { "Cursor locked to ${it.label}" } ?: "Displays",
+            if (lock == null) {
+                val count = displays.displays.size
+                val tint = if (isDisplaysOpen) OnSelectedBlue else TextPrimary
+                Row(
+                    Modifier.height(48.dp).widthIn(min = 48.dp).testTag("btn_displays")
+                        .background(if (isDisplaysOpen) Selected else Color.Transparent, RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button, onClick = onToggleDisplays)
+                        .semantics {
+                            contentDescription = if (count > 0) "$count displays" else "Displays"
+                            selected = isDisplaysOpen
+                        }.padding(horizontal = 8.dp),
+                    Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                    Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.DesktopWindows, null, Modifier.size(20.dp), tint = tint)
+                    if (count > 0) {
+                        Text(
+                            count.toString(),
+                            Modifier.testTag("displays_count"),
+                            color = tint,
+                            style = Compact,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            } else if (lockedLabel == null) {
+                ActionTile("Cursor locked to ${lock.label}",
                     Modifier.testTag("btn_displays"),
-                    if (lock != null) Icons.Default.Lock else Icons.Outlined.DesktopWindows,
-                    ink = if (lock != null) AccentBlue else TextPrimary,
+                    Icons.Default.Lock,
+                    ink = AccentBlue,
                     chosen = isDisplaysOpen, flat = true, click = onToggleDisplays)
             } else Row(Modifier.height(48.dp).widthIn(min = 48.dp, max = 96.dp).testTag("btn_displays")
                 .background(if (isDisplaysOpen) Selected else Color.Transparent, RoundedCornerShape(8.dp))
@@ -407,8 +439,19 @@ private fun TopStatusBar(
                     style = Compact, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        ActionTile("Media", Modifier.testTag("btn_media"), Icons.Default.OndemandVideo,
-            chosen = isMediaOpen, flat = true, click = onToggleMedia)
+        val mediaTint = if (isMediaOpen) OnSelectedBlue else TextPrimary
+        Row(
+            Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("btn_media")
+                .background(if (isMediaOpen) Selected else Color.Transparent, RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button, onClick = onToggleMedia)
+                .semantics { selected = isMediaOpen }
+                .padding(horizontal = 8.dp),
+            Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.PlayCircleOutline, null, Modifier.size(20.dp), tint = mediaTint)
+            Text("Media", color = mediaTint, style = Compact)
+        }
         ActionTile("Settings", Modifier.testTag("btn_settings"), Icons.Outlined.Settings,
             flat = true, click = onOpenSettingsSheet)
     }

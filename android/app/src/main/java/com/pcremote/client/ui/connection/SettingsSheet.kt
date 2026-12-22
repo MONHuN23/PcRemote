@@ -2,7 +2,10 @@ package com.pcremote.client.ui.connection
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -10,8 +13,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pcremote.client.data.*
 import com.pcremote.client.data.transport.ConnectionState
@@ -109,30 +116,69 @@ fun SettingsSheetContent(
             val mode = uiState.keyboardPopupMode
             val options = listOf(KeyboardPopupMode.DISABLED to "Off", KeyboardPopupMode.MANUAL to "Manual",
                 KeyboardPopupMode.SMART to "Smart")
-            val modeLabel = options.first { it.first == mode }.second
-            var modeOpen by remember { mutableStateOf(false) }
             val description = when (mode) {
                 KeyboardPopupMode.DISABLED -> "No automatic opening or hints."
                 KeyboardPopupMode.MANUAL -> "Show a dot when a PC field is focused."
                 KeyboardPopupMode.SMART -> "Open on text-field clicks or Ctrl+T / Ctrl+L."
             }
-            PreferenceRow("Auto keyboard", description, Modifier, detailTag = "popup_mode_description") {
-                Box {
-                    ActionTile("Auto keyboard, $modeLabel", Modifier.testTag("popup_mode_picker"),
-                        Icons.Default.ExpandMore, modeLabel, padding = 8.dp, trailingIcon = true) { modeOpen = true }
-                    ChoiceMenu(modeOpen, { modeOpen = false }) {
-                        options.forEach { (option, label) ->
-                            DropdownMenuItem({ Text(label) }, {
-                                modeOpen = false
-                                onKeyboardPopupModeChange(option)
-                            }, Modifier.testTag("popup_mode_${option.name.lowercase()}")
-                                .semantics { selected = option == mode },
-                                trailingIcon = { if (option == mode) Icon(Icons.Default.Done, null) })
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Auto keyboard", style = Body)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .testTag("popup_mode_picker")
+                        .background(OledBackground, RoundedCornerShape(10.dp))
+                        .padding(3.dp)
+                        .selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    options.forEach { (option, label) ->
+                        val isSelected = option == mode
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isSelected) Selected else Color.Transparent)
+                                .selectable(
+                                    selected = isSelected,
+                                    role = Role.Tab,
+                                    onClick = { onKeyboardPopupModeChange(option) },
+                                )
+                                .testTag("popup_mode_${option.name.lowercase()}")
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (isSelected) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                    tint = OnSelectedBlue,
+                                )
+                            }
+                            Text(
+                                text = label,
+                                color = if (isSelected) OnSelectedBlue else TextSecondary,
+                                style = Compact.copy(
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        Text("PC settings can limit this.", Modifier.padding(horizontal = 16.dp),
-                            color = TextSecondary, style = Detail)
                     }
                 }
+                Text(
+                    "$description PC settings can limit this.",
+                    Modifier.testTag("popup_mode_description"),
+                    color = TextSecondary,
+                    style = Detail,
+                )
             }
             PreferenceRow("Keyboard shortcuts", "${uiState.shortcuts.size} of 5 pinned",
                 Modifier.clickable(role = Role.Button) { detail = true }) { Icon(Icons.Default.ChevronRight, null, tint = TextSecondary) }

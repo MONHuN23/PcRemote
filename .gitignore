@@ -36,3 +36,4 @@ captures/
 # PyInstaller (backend/packaging)
 backend/PcRemote.ico
 *.spec
+*.exe

@@ -1,16 +1,35 @@
 package com.pcremote.client.ui.keyboard
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.SpaceBar
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,21 +41,29 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.pcremote.client.data.KeyboardShortcut
@@ -48,8 +75,10 @@ import com.pcremote.client.ui.*
 import com.pcremote.client.ui.theme.*
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 const val LIVE_SENTINEL: String = "\u200B"
 
@@ -136,6 +165,8 @@ fun KeyboardSheet(
     var live by remember(sessionId, focusRequest, isLiveMode, previewEpoch) { mutableStateOf(LiveInput()) }
     var preview by remember(sessionId, focusRequest, isLiveMode, previewEpoch) { mutableStateOf("") }
     var hidden by remember { mutableStateOf(false) }
+    var showPcEdit by remember { mutableStateOf(false) }
+    var pendingTransfer by remember { mutableStateOf<Boolean?>(null) }
     var notice by remember(sessionId) { mutableStateOf<String?>(null) }
     var lifecycleEpoch by remember { mutableStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
@@ -146,9 +177,16 @@ fun KeyboardSheet(
 
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val window = LocalWindowInfo.current
     // focusRequest changes when the PC focuses a text field again: bring the soft
     // keyboard back even if the user had swiped it away while the sheet stayed open.
     val blocked = LocalBlocked.current
+    LaunchedEffect(blocked) {
+        if (blocked) showPcEdit = false
+    }
+    BackHandler(enabled = showPcEdit && !blocked) {
+        showPcEdit = false
+    }
     LaunchedEffect(isLiveMode, focusRequest, blocked) {
         if (blocked) {
             keyboardController?.hide()
@@ -156,6 +194,25 @@ fun KeyboardSheet(
         }
         runCatching { focusRequester.requestFocus() }
         keyboardController?.show()
+    }
+    val currentBlocked by rememberUpdatedState(blocked)
+    LaunchedEffect(pendingTransfer, blocked) {
+        val toPc = pendingTransfer ?: return@LaunchedEffect
+        if (blocked) {
+            pendingTransfer = null
+            return@LaunchedEffect
+        }
+        runCatching { focusRequester.requestFocus() }
+        keyboardController?.show()
+        // Wait for window focus before reading/writing the Android clipboard.
+        withTimeoutOrNull(750) {
+            snapshotFlow { window.isWindowFocused }.first { it }
+            if (!currentBlocked) {
+                notice = null
+                onTransfer(toPc)
+            }
+        }
+        pendingTransfer = null
     }
 
     fun emitWithHaptic(message: ClientMessage, withHaptic: Boolean = true): Boolean {
@@ -197,140 +254,292 @@ fun KeyboardSheet(
         }
     }
 
-    BoxWithConstraints(modifier) {
-        val width = minOf(maxWidth, 560.dp) - if (maxWidth < 360.dp) 24.dp else 32.dp
-        val measure = widths()
-        val modes = maxOf(48.dp, measure("Smart") + 16.dp) + maxOf(48.dp, measure("Live") + 16.dp) + 56.dp
-        val overflow = modes + measure("+ Enter") + 56.dp > width
+    BoxWithConstraints(modifier, contentAlignment = Alignment.BottomCenter) {
+        val rootMaxWidth = maxWidth
+        val rootMaxHeight = maxHeight
+        val isShort = rootMaxHeight < 220.dp
+        val width = minOf(rootMaxWidth, 560.dp) - 24.dp
+        val segStyle = Compact.copy(fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
+        val segMeasure = widths(segStyle)
+        val optMeasure = widths(Detail.copy(fontSize = 12.sp, lineHeight = 16.sp))
+        val modes = maxOf(48.dp, segMeasure("Smart") + 20.dp) + maxOf(48.dp, segMeasure("Live") + 20.dp) + 9.dp
+        val optionWidth = if (isLiveMode) maxOf(48.dp, optMeasure(if (hidden) "Show" else "Hide") + 16.dp)
+            else maxOf(48.dp, optMeasure("Auto Enter") + 32.dp)
+        val overflow = modes + optionWidth + 56.dp > width
+        val keyboardCap = panelHeight(rootMaxHeight, keyboard = true)
+        val fade = remember { Animatable(0f) }
+        LaunchedEffect(Unit) { fade.animateTo(1f, tween(140)) }
+        val scroll = rememberScrollState()
+        val panelNotice = LocalNotice.current
         val option: @Composable () -> Unit = {
             if (isLiveMode) {
-                ActionTile(if (hidden) "Show" else "Hide", Modifier.testTag("hide_preview"), padding = 8.dp) {
+                ActionTile(
+                    if (hidden) "Show" else "Hide",
+                    Modifier.testTag("hide_preview"),
+                    padding = 8.dp,
+                    style = Compact.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                ) {
                     preview = ""
                     hidden = !hidden
                 }
             } else {
-                ActionTile("+ Enter", Modifier.testTag("keyboard_send_enter_toggle"),
-                    if (sendWithEnter) Icons.Default.Done else null, "+ Enter", chosen = sendWithEnter,
-                    padding = 8.dp) { sendWithEnter = !sendWithEnter }
+                Row(
+                    modifier = Modifier
+                        .testTag("keyboard_send_enter_toggle")
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .semantics {
+                            selected = sendWithEnter
+                        }
+                        .toggleable(
+                            value = sendWithEnter,
+                            role = Role.Checkbox,
+                            onValueChange = { sendWithEnter = it },
+                        )
+                        .padding(horizontal = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = if (sendWithEnter) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = if (sendWithEnter) AccentBlue else TextSecondary,
+                    )
+                    Text(
+                        text = "Auto Enter",
+                        color = TextSecondary,
+                        style = Detail.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                        maxLines = 1,
+                    )
+                }
             }
         }
-        WorkPanel(Modifier.testTag("keyboard_sheet"), keyboard = true, header = {
-            if (modes > width) {
-                var open by remember { mutableStateOf(false) }
-                Box(Modifier.weight(1f)) {
-                    ActionTile(if (isLiveMode) "Live" else "Smart") { open = true }
-                    ChoiceMenu(open, { open = false }) {
-                        ChoiceRow("Smart", !isLiveMode) { isLiveMode = false; open = false }
-                        ChoiceRow("Live", isLiveMode) { isLiveMode = true; open = false }
+        Column(
+            modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Bottom,
+        ) {
+            if (showPcEdit && !blocked) {
+                Box(
+                    modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    key(sessionId, lifecycleEpoch, blocked) {
+                        PcEditPanel(
+                            available = clipboardAvailable,
+                            busy = transferBusy,
+                            transferPending = pendingTransfer != null,
+                            maxHeight = rootMaxHeight,
+                            onClose = { showPcEdit = false },
+                            onSendKey = { message, isRepeat ->
+                                emitWithHaptic(message, withHaptic = !isRepeat)
+                            },
+                            onTransfer = { toPc ->
+                                showPcEdit = false
+                                pendingTransfer = toPc
+                            },
+                        )
                     }
                 }
-            } else {
-                ActionTile("Smart", Modifier.testTag("keyboard_smart"), chosen = !isLiveMode, padding = 8.dp) {
-                    isLiveMode = false
-                    notice = null
-                }
-                ActionTile("Live", Modifier.testTag("keyboard_mode_toggle"), chosen = isLiveMode, padding = 8.dp) {
-                    isLiveMode = true
-                    notice = null
-                }
-                Spacer(Modifier.weight(1f))
             }
-            if (!overflow) option()
-            Close("btn_close_keyboard", onClose)
-        }) {
-            if (overflow) option()
-            key(sessionId, lifecycleEpoch, isLiveMode, blocked) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    EditMenu(
-                        clipboardAvailable, transferBusy,
-                        restoreFocus = {
-                            focusRequester.requestFocus()
-                            keyboardController?.show()
-                        },
-                        send = { emitWithHaptic(it) },
-                        transfer = {
-                            notice = null
-                            onTransfer(it)
-                        },
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    BoxWithConstraints(Modifier.weight(1f).testTag("keyboard_shortcut_strip")) {
-                        val measurer = rememberTextMeasurer()
-                        val style = MaterialTheme.typography.labelMedium
-                        val density = LocalDensity.current
-                        var remaining = maxWidth
-                        val visible = shortcuts.takeWhile { shortcut ->
-                            val textWidth = with(density) { measurer.measure(shortcut.label, style).size.width.toDp() }
-                            val width = maxOf(48.dp, textWidth + 24.dp)
-                            val fits = width <= remaining
-                            remaining -= width + 4.dp
-                            fits
+            Column(
+                modifier = Modifier
+                    .testTag("keyboard_sheet")
+                    .fillMaxWidth()
+                    .heightIn(max = keyboardCap)
+                    .graphicsLayer { this.alpha = fade.value }
+                    .background(SlateSurface, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) awaitPointerEvent()
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    }
+                    .padding(horizontal = 12.dp, vertical = if (isShort) 2.dp else 10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isShort) 0.dp else 8.dp),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (modes > width) {
+                            var open by remember { mutableStateOf(false) }
+                            Box(Modifier.weight(1f)) {
+                                ActionTile(if (isLiveMode) "Live" else "Smart") { open = true }
+                                ChoiceMenu(open, { open = false }) {
+                                    ChoiceRow("Smart", !isLiveMode) { isLiveMode = false; notice = null; open = false }
+                                    ChoiceRow("Live", isLiveMode) { isLiveMode = true; notice = null; open = false }
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .background(OledBackground, RoundedCornerShape(10.dp))
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ModeSegment("Smart", !isLiveMode, Modifier.testTag("keyboard_smart")) {
+                                    isLiveMode = false
+                                    notice = null
+                                }
+                                ModeSegment("Live", isLiveMode, Modifier.testTag("keyboard_mode_toggle")) {
+                                    isLiveMode = true
+                                    notice = null
+                                }
+                            }
+                            Spacer(Modifier.weight(1f))
+                        }
+                        if (!overflow) option()
+                        ActionTile(
+                            name = "Close",
+                            modifier = Modifier.testTag("btn_close_keyboard"),
+                            icon = Icons.Default.Close,
+                            flat = true,
+                            ink = TextSecondary,
+                            click = onClose,
+                        )
+                    }
+                    if (overflow) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            option()
+                        }
+                    }
+                }
+                HorizontalDivider(color = SlateBorder)
+                if (!isShort && panelNotice != null) Notice(panelNotice)
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .fillMaxWidth()
+                        .verticalScroll(scroll),
+                    verticalArrangement = Arrangement.spacedBy(if (isShort) 4.dp else 8.dp),
+                ) {
+                    if (isShort && panelNotice != null) {
+                        LaunchedEffect(panelNotice) { scroll.scrollTo(0) }
+                        Notice(panelNotice)
+                    }
+                    key(sessionId, lifecycleEpoch, isLiveMode, blocked) {
+                        val maxSlots = ((width - 48.dp) / 48.dp).toInt().coerceIn(0, 5)
+                        val visible = shortcuts.take(maxSlots)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().testTag("keyboard_shortcut_strip"),
+                            horizontalArrangement = Arrangement.spacedBy(0.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PcEditBarItem(
+                                active = showPcEdit && !blocked,
+                                compact = isShort,
+                                modifier = Modifier.weight(1f),
+                                onClick = { showPcEdit = !showPcEdit },
+                            )
                             for (spec in visible) {
                                 key(spec) {
-                                    ShortcutPill(spec) { isRepeat ->
+                                    ShortcutPill(
+                                        shortcut = spec,
+                                        modifier = Modifier.weight(1f),
+                                        compact = isShort,
+                                    ) { isRepeat ->
                                         emitWithHaptic(spec.message, withHaptic = !isRepeat)
                                     }
                                 }
                             }
+                            repeat(maxSlots - visible.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
                         }
                     }
-                }
-            }
-            val feedback = notice ?: transferFeedback
-            if (feedback != null || transferBusy) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (transferBusy) CircularProgressIndicator(Modifier.size(16.dp))
-                    Text(feedback ?: "Transferring…", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = Detail)
-                }
-            }
+                    val feedback = notice ?: transferFeedback
+                    if (feedback != null || transferBusy) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (transferBusy) CircularProgressIndicator(Modifier.size(16.dp))
+                            Text(feedback ?: "Transferring…", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = Detail)
+                        }
+                    }
 
-            // Text input row
-            if (!isLiveMode) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = smartText,
-                        enabled = !blocked,
-                        onValueChange = {
-                            smartText = it
-                            notice = null
-                            onDraftChange(it.isNotEmpty())
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .focusRequester(focusRequester)
-                            .testTag("keyboard_smart_input"),
-                        placeholder = { Text("Type or dictate") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Text,
-                            autoCorrectEnabled = true,
-                            imeAction = ImeAction.Send,
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onSend = { submitSmartText() },
-                        ),
-                    )
-                    ActionTile("Send text", Modifier.size(56.dp).testTag("keyboard_send_button"),
-                        Icons.AutoMirrored.Filled.Send, enabled = sendWithEnter || smartText.isNotEmpty(),
-                        primary = true, click = ::submitSmartText)
-                }
-                Text(
-                    text = if (sendWithEnter) {
-                        "Send text + Enter"
+                    // Text input row
+                    if (!isLiveMode) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = smartText,
+                                enabled = !blocked,
+                                onValueChange = {
+                                    smartText = it
+                                    notice = null
+                                    onDraftChange(it.isNotEmpty())
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .focusRequester(focusRequester)
+                                    .testTag("keyboard_smart_input"),
+                                placeholder = { Text("Type or dictate...", color = TextSecondary) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = Pad,
+                                    unfocusedContainerColor = Pad,
+                                    disabledContainerColor = Pad,
+                                    focusedBorderColor = AccentBlue,
+                                    unfocusedBorderColor = FieldEdge,
+                                    disabledBorderColor = SlateBorder,
+                                    cursorColor = AccentBlue,
+                                    focusedTextColor = TextPrimary,
+                                    unfocusedTextColor = TextPrimary,
+                                    disabledTextColor = DisabledInk,
+                                    focusedPlaceholderColor = TextSecondary,
+                                    unfocusedPlaceholderColor = TextSecondary,
+                                ),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Text,
+                                    autoCorrectEnabled = true,
+                                    imeAction = ImeAction.Send,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onSend = { submitSmartText() },
+                                ),
+                            )
+                            ActionTile(
+                                "Send text",
+                                Modifier.size(48.dp).testTag("keyboard_send_button"),
+                                Icons.AutoMirrored.Filled.Send,
+                                enabled = sendWithEnter || smartText.isNotEmpty(),
+                                primary = true,
+                                shape = RoundedCornerShape(12.dp),
+                                click = ::submitSmartText,
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                                tint = TextSecondary,
+                            )
+                            Text(
+                                text = if (sendWithEnter) {
+                                    "Send text and press Enter on PC"
+                                } else {
+                                    "Send text without Enter"
+                                },
+                                style = Detail.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                                color = TextSecondary,
+                                modifier = Modifier.testTag("keyboard_mode_hint"),
+                            )
+                        }
                     } else {
-                        "Send text only"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("keyboard_mode_hint"),
-                )
-            } else {
                 val tail = previewTail(preview + live.provisional)
                 val label = if (hidden) "Live typing · preview hidden" else "Typed here"
                 BasicTextField(
@@ -388,6 +597,8 @@ fun KeyboardSheet(
                             }
                         },
                     )
+                    }
+                }
             }
         }
     }
@@ -398,86 +609,268 @@ internal fun KeyPill(label: String, testTag: String, onClick: () -> Unit) =
     ActionTile(label, Modifier.testTag(testTag), style = Compact, click = onClick)
 
 @Composable
+private fun ModeSegment(
+    label: String,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val focused by source.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(8.dp)
+    val bg by animateColorAsState(
+        when {
+            active || pressed -> Selected
+            else -> Color.Transparent
+        },
+        tween(100),
+    )
+    val fg = if (active || pressed) OnSelectedBlue else TextSecondary
+    Box(
+        modifier = modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(shape)
+            .background(bg, shape)
+            .then(if (focused) Modifier.border(2.dp, AccentBlue, shape) else Modifier)
+            .semantics { selected = active }
+            .clickable(source, indication = null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            style = Compact.copy(
+                fontSize = 13.sp,
+                lineHeight = 16.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun PcEditBarItem(
+    active: Boolean,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val focused by source.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(10.dp)
+    val bg by animateColorAsState(if (pressed) Selected else Color.Transparent, tween(100))
+    val iconColor = when {
+        active -> AccentBlue
+        pressed -> OnSelectedBlue
+        else -> TextPrimary
+    }
+    val labelColor = when {
+        active -> AccentBlue
+        pressed -> OnSelectedBlue
+        else -> TextSecondary
+    }
+    Column(
+        modifier = modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(shape)
+            .background(bg, shape)
+            .then(if (focused) Modifier.border(2.dp, AccentBlue, shape) else Modifier)
+            .testTag("pc_edit")
+            .semantics { selected = active }
+            .clickable(source, indication = null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = if (compact) 2.dp else 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 4.dp, Alignment.CenterVertically),
+    ) {
+        Icon(
+            imageVector = EditSquareIcon,
+            contentDescription = null,
+            modifier = Modifier.size(if (compact) 18.dp else 20.dp),
+            tint = iconColor,
+        )
+        Text(
+            text = "PC edit",
+            color = labelColor,
+            style = Detail.copy(fontSize = 10.sp, lineHeight = if (compact) 11.sp else 12.sp),
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+internal fun Modifier.keyRepeatPointerInput(
+    repeatable: Boolean,
+    onPressedChange: State<(Boolean) -> Unit>,
+    onTrigger: State<(isRepeat: Boolean) -> Boolean>,
+): Modifier = this.pointerInput(repeatable) {
+    coroutineScope {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            down.consume()
+            onPressedChange.value(true)
+            var held = false
+            val repeatJob = if (repeatable) launch {
+                delay(KEY_REPEAT_INITIAL_DELAY_MS)
+                held = true
+                if (!onTrigger.value(false)) return@launch
+                while (isActive) {
+                    delay(KEY_REPEAT_INTERVAL_MS)
+                    if (!onTrigger.value(true)) break
+                }
+            } else null
+            try {
+                // Hold until the finger lifts (or the gesture is cancelled).
+                // Deliberately not waitForUpOrCancellation(): that gives up as
+                // soon as the finger is outside the pill or another handler
+                // consumed the event, which stopped the repeat after one key.
+                val maxDrift = viewConfiguration.touchSlop * KEY_REPEAT_MAX_DRIFT_SLOPS
+                var drift = Offset.Zero
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id }
+                    if (change == null || event.changes.size > 1) break
+                    drift += change.positionChangeIgnoreConsumed()
+                    if (kotlin.math.abs(drift.x) >= viewConfiguration.touchSlop ||
+                        drift.getDistance() > maxDrift || change.isConsumed
+                    ) break
+                    if (!change.pressed) {
+                        change.consume()
+                        if (!held) onTrigger.value(false)
+                        break
+                    }
+                }
+            } finally {
+                repeatJob?.cancel()
+                onPressedChange.value(false)
+            }
+        }
+    }
+}
+
+@Composable
 private fun ShortcutPill(
     shortcut: KeyboardShortcut,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
     onTrigger: (isRepeat: Boolean) -> Boolean,
 ) {
-    val shape = RoundedCornerShape(12.dp)
-    val currentOnTrigger by rememberUpdatedState(onTrigger)
+    val shape = RoundedCornerShape(10.dp)
+    val currentOnTrigger = rememberUpdatedState(onTrigger)
     var isPressed by remember { mutableStateOf(false) }
+    val currentOnPressedChange = rememberUpdatedState<(Boolean) -> Unit> { isPressed = it }
 
-    Surface(
-        modifier = Modifier
-            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+    Column(
+        modifier = modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clip(shape)
+            .background(if (isPressed) Selected else Color.Transparent, shape)
             .testTag("key_${shortcut.name.lowercase()}")
             .clearAndSetSemantics {
                 role = Role.Button
                 contentDescription = shortcut.spokenLabel
-                onClick { currentOnTrigger(false) }
+                onClick { currentOnTrigger.value(false) }
             }
-            .pointerInput(Unit) {
-                coroutineScope {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        down.consume()
-                        isPressed = true
-                        var held = false
-                        val repeatJob = if (shortcut.repeatable) launch {
-                            delay(KEY_REPEAT_INITIAL_DELAY_MS)
-                            held = true
-                            if (!currentOnTrigger(false)) return@launch
-                            while (isActive) {
-                                delay(KEY_REPEAT_INTERVAL_MS)
-                                if (!currentOnTrigger(true)) break
-                            }
-                        } else null
-                        try {
-                            // Hold until the finger lifts (or the gesture is cancelled).
-                            // Deliberately not waitForUpOrCancellation(): that gives up as
-                            // soon as the finger is outside the pill or another handler
-                            // consumed the event, which stopped the repeat after one key.
-                            val maxDrift = viewConfiguration.touchSlop * KEY_REPEAT_MAX_DRIFT_SLOPS
-                            var drift = Offset.Zero
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id }
-                                if (change == null || event.changes.size > 1) break
-                                drift += change.positionChangeIgnoreConsumed()
-                                if (kotlin.math.abs(drift.x) >= viewConfiguration.touchSlop ||
-                                    drift.getDistance() > maxDrift || change.isConsumed
-                                ) break
-                                if (!change.pressed) {
-                                    change.consume()
-                                    if (!held) currentOnTrigger(false)
-                                    break
-                                }
-                            }
-                        } finally {
-                            repeatJob?.cancel()
-                            isPressed = false
-                        }
-                    }
-                }
-            },
-        shape = shape,
-        color = if (isPressed) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant
-        },
-        contentColor = if (isPressed) {
-            MaterialTheme.colorScheme.onPrimaryContainer
-        } else {
-            MaterialTheme.colorScheme.onSurface
-        },
-
+            .keyRepeatPointerInput(
+                repeatable = shortcut.repeatable,
+                onPressedChange = currentOnPressedChange,
+                onTrigger = currentOnTrigger,
+            )
+            .padding(horizontal = 2.dp, vertical = if (compact) 2.dp else 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 4.dp, Alignment.CenterVertically),
     ) {
+        Icon(
+            imageVector = shortcutIcon(shortcut),
+            contentDescription = null,
+            modifier = Modifier.size(if (compact) 18.dp else 20.dp),
+            tint = if (isPressed) OnSelectedBlue else TextPrimary,
+        )
         Text(
-            text = shortcut.label,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            text = shortcut.displayLabel(),
+            textAlign = TextAlign.Center,
+            style = Detail.copy(fontSize = 10.sp, lineHeight = if (compact) 11.sp else 12.sp),
+            color = if (isPressed) OnSelectedBlue else TextSecondary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+private fun strokeIcon(name: String, data: String): ImageVector =
+    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
+        .addPath(
+            PathParser().parsePathString(data).toNodes(),
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.75f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        )
+        .build()
+
+// Dedicated Escape icon matching HTML paths.esc (broken circle + top-left outward arrow), distinct from Undo.
+internal val EscapeIcon: ImageVector =
+    strokeIcon("Escape", "M12 4 A8 8 0 1 1 4 12 M10 10 L4 4 M4 4 H8.5 M4 4 V8.5")
+
+internal val EditSquareIcon: ImageVector =
+    strokeIcon("EditSquare", "M12 5 H5 A2 2 0 0 0 3 7 V19 A2 2 0 0 0 5 21 H17 A2 2 0 0 0 19 19 V12 M10 14 L11.5 9.5 L18 3 L21 6 L14.5 12.5 Z")
+
+internal val ScanIcon: ImageVector =
+    strokeIcon("Scan", "M8 3 H3 V8 M16 3 H21 V8 M3 16 V21 H8 M21 16 V21 H16 M8 8 H16 V16 H8 Z")
+
+internal val UndoKeyIcon: ImageVector =
+    strokeIcon("UndoKey", "M9 14 L3 8 L9 2 M3 8 H14 A6 6 0 0 1 14 20 H12")
+
+internal val EnterKeyIcon: ImageVector =
+    strokeIcon("EnterKey", "M20 4 V13 A3 3 0 0 1 17 16 H4 M9 11 L4 16 L9 21")
+
+internal val BackspaceKeyIcon: ImageVector =
+    strokeIcon("BackspaceKey", "M3 12 L9 4 H20 A2 2 0 0 1 22 6 V18 A2 2 0 0 1 20 20 H9 Z M12 9 L18 15 M18 9 L12 15")
+
+internal val TabKeyIcon: ImageVector =
+    strokeIcon("TabKey", "M4 12 H17 M12 7 L17 12 L12 17 M20 6 V18")
+
+internal val ArrowLeftKeyIcon: ImageVector =
+    strokeIcon("ArrowLeftKey", "M12 19 L5 12 L12 5 M5 12 H19")
+
+internal val ArrowRightKeyIcon: ImageVector =
+    strokeIcon("ArrowRightKey", "M12 5 L19 12 L12 19 M5 12 H19")
+
+internal val ArrowUpKeyIcon: ImageVector =
+    strokeIcon("ArrowUpKey", "M5 12 L12 5 L19 12 M12 5 V19")
+
+internal val ArrowDownKeyIcon: ImageVector =
+    strokeIcon("ArrowDownKey", "M5 12 L12 19 L19 12 M12 19 V5")
+
+internal fun shortcutIcon(shortcut: KeyboardShortcut): ImageVector = when (shortcut) {
+    KeyboardShortcut.LEFT -> ArrowLeftKeyIcon
+    KeyboardShortcut.RIGHT -> ArrowRightKeyIcon
+    KeyboardShortcut.UP -> ArrowUpKeyIcon
+    KeyboardShortcut.DOWN -> ArrowDownKeyIcon
+    KeyboardShortcut.COPY -> Icons.Outlined.ContentCopy
+    KeyboardShortcut.PASTE -> Icons.Outlined.ContentPaste
+    KeyboardShortcut.CUT -> Icons.Outlined.ContentCut
+    KeyboardShortcut.UNDO -> UndoKeyIcon
+    KeyboardShortcut.SELECT_ALL -> ScanIcon
+    KeyboardShortcut.ESCAPE -> EscapeIcon
+    KeyboardShortcut.TAB -> TabKeyIcon
+    KeyboardShortcut.BACKSPACE -> BackspaceKeyIcon
+    KeyboardShortcut.ENTER -> EnterKeyIcon
+    KeyboardShortcut.SPACE -> Icons.Outlined.SpaceBar
+    KeyboardShortcut.F -> Icons.Outlined.Fullscreen
+    KeyboardShortcut.CTRL_L -> Icons.Outlined.Link
+    KeyboardShortcut.CTRL_T -> Icons.Outlined.Add
+    KeyboardShortcut.CTRL_W -> Icons.Outlined.Close
+}
+
+internal fun KeyboardShortcut.displayLabel(): String = when (this) {
+    KeyboardShortcut.LEFT -> "Left"
+    KeyboardShortcut.RIGHT -> "Right"
+    KeyboardShortcut.UP -> "Up"
+    KeyboardShortcut.DOWN -> "Down"
+    else -> label
 }

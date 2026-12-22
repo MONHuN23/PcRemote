@@ -12,16 +12,58 @@ from typing import Any
 import customtkinter as ctk  # type: ignore[import-not-found, import-untyped, unused-ignore]
 
 from . import __version__
+from .app_icon import make_ui_icon
 from .config import ServerConfig
 from .desktop import ServerStatus, SettingsActions, local_ipv4_addresses
 
-BG, CARD, BUTTON, BORDER = "#090B10", "#11151E", "#273145", "#30394B"
-ACCENT, ACCENT_HOVER, TEXT, MUTED = "#5CA9FF", "#7DBBFF", "#E6EAF2", "#98A4BC"
-INK, EDGE, DISABLED = "#06162A", "#72839F", "#8390A8"
-SELECTED, ON_SELECTED, PRESSED = "#1A3557", "#D6E8FF", "#4898ED"
-TONES = {"ok": "#4ADE80", "idle": ACCENT, "busy": "#FBBF24", "bad": "#FB7185"}
-TRANSFER = ("One plain-text transfer at a time. Requires PIN sign-in. "
-            "Use trusted Wi-Fi only. Text is unencrypted.")
+# Palette aligned with PcRemote UI Design Reference.html
+BG = "#090B10"
+CARD = "#151A24"
+CARD_BORDER = "#252D3B"
+CARD_DIVIDER = "#2B3444"
+CONNECTED_BG = "#111B1A"
+CONNECTED_BORDER = "#263C35"
+CONNECTED_BADGE = "#1B332A"
+LOGO_BG = "#1A3557"
+LOGO_BORDER = "#39699D"
+LOGO_ICON = "#8BC4FF"
+CONTROL = "#202735"
+BUTTON = "#273145"
+BORDER = "#30394B"
+ACCENT = "#5CA9FF"
+ACCENT_HOVER = "#7DBBFF"
+TEXT = "#E6EAF2"
+MUTED = "#98A4BC"
+INK = "#06162A"
+EDGE = "#72839F"
+DISABLED = "#8390A8"
+SELECTED = "#1A3557"
+ON_SELECTED = "#D6E8FF"
+PRESSED = "#4898ED"
+WARNING = "#D8AD65"
+WARN_BG = "#24231F"
+WARN_TEXT = "#D6C5A8"
+QUIT_BORDER = "#49303C"
+QUIT_HOVER = "#2A1820"
+QUIT_PRESS = "#3A1E28"
+SWITCH_OFF = "#343E50"
+TONES = {"ok": "#4ADE80", "idle": ACCENT, "busy": WARNING, "bad": "#FB7185"}
+STATUS_SURFACES = {
+    "ok": (CONNECTED_BG, CONNECTED_BORDER, CONNECTED_BADGE),
+    "idle": (CARD, CARD_BORDER, SELECTED),
+    "busy": (CARD, CARD_BORDER, "#29241B"),
+    "bad": (CARD, CARD_BORDER, "#2B1B22"),
+}
+STATUS_ICONS = {"ok": "phone", "idle": "phone", "busy": "refresh", "bad": "info"}
+TRANSFER = ("Text transfer is unencrypted and requires PIN authentication. "
+            "Use trusted networks only.")
+RESTART_NOTE = "Changing keyboard or security settings restarts the server."
+DEFAULT_WIDTH = 480
+DEFAULT_HEIGHT = 800
+MIN_WIDTH = 400
+MIN_HEIGHT = 500
+COPY_BTN_WIDTH = 76
+NEW_PIN_BTN_WIDTH = 96
 
 
 def _family(root: Any) -> str:
@@ -53,8 +95,16 @@ def _work_area(root: Any) -> tuple[int, int, int, int]:
     return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
 
 
-def _frame(parent: Any) -> Any:
-    return ctk.CTkFrame(parent, fg_color="transparent", corner_radius=0, border_width=0)
+def _frame(parent: Any, fg_color: str = "transparent", corner_radius: int = 0,
+           border_width: int = 0, border_color: str | None = None) -> Any:
+    kwargs: dict[str, Any] = {
+        "fg_color": fg_color,
+        "corner_radius": corner_radius,
+        "border_width": border_width,
+    }
+    if border_color is not None:
+        kwargs["border_color"] = border_color
+    return ctk.CTkFrame(parent, **kwargs)
 
 
 class PcRemoteWindow:
@@ -68,16 +118,19 @@ class PcRemoteWindow:
         self._endpoint = ""
         self._timers: dict[Any, str] = {}
         self._wrap: dict[Any, int] = {}
+        self._images: dict[tuple[str, str, int], Any] = {}
         self._layout_job: str | None = None
         self._layout_key: tuple[Any, ...] | None = None
         self._compact: bool | None = None
         self._area: tuple[Any, ...] | None = None
         fam = _family(root)
-        self.f_title = ctk.CTkFont(fam, 20, "bold")
-        self.f_section = ctk.CTkFont(fam, 17, "bold")
-        self.f_body = ctk.CTkFont(fam, 16)
-        self.f_bold = ctk.CTkFont(fam, 16, "bold")
-        self.f_small = ctk.CTkFont(fam, 13)
+        self.f_title = ctk.CTkFont(fam, 22, "bold")
+        self.f_section = ctk.CTkFont(fam, 14, "bold")
+        self.f_body = ctk.CTkFont(fam, 13)
+        self.f_bold = ctk.CTkFont(fam, 13, "bold")
+        self.f_button = ctk.CTkFont(fam, 12, "bold")
+        self.f_small = ctk.CTkFont(fam, 11)
+        self.f_eyebrow = ctk.CTkFont(fam, 10, "bold")
         self.f_pin = ctk.CTkFont(fam, 26, "bold")
 
         root.title("PcRemote")
@@ -86,29 +139,67 @@ class PcRemoteWindow:
         root.grid_columnconfigure(0, weight=1)
         root.grid_rowconfigure(1, weight=1)
         width, height = self.fit_window(initial=True)
+
         self.scroll = ctk.CTkScrollableFrame(root, width=1, height=1, fg_color=BG,
                                              corner_radius=0, border_width=0)
-        self.scroll._scrollbar.configure(width=12, button_color="#50617B", button_hover_color=EDGE)
+        self.scroll._scrollbar.configure(width=12, button_color=BORDER, button_hover_color=EDGE)
         self.scroll._scrollbar.grid_configure(padx=0)
         self.scroll.grid_columnconfigure(0, weight=1)
         self.body = _frame(self.scroll)
         self.body.grid(row=1, column=0, sticky="ew")
-        status = self._card()
-        summary = _frame(status)
-        summary.pack(fill="x")
-        self.dot = ctk.CTkFrame(summary, width=10, height=10, corner_radius=5)
-        self.dot.pack(side="left", padx=(0, 4))
-        self.headline = self._line(summary, "", self.f_section, inset=40)
-        self.subline = self._line(status, "", gap=4)
 
+        self._build_status_card()
         self._pairing()
         self._settings()
-        self._copy_labels = {self.copy_addr: "Copy address", self.copy_pin: "Copy PIN"}
+        self._copy_labels = {self.copy_addr: "Copy", self.copy_pin: "Copy"}
         self._render_pin()
         self.show_status(ServerStatus("starting"))
         self._layout(width, height)
         root.bind("<Configure>", self._resize, add="+")
         root.bind("<Destroy>", self._destroy, add="+")
+
+    def _ui_image(self, name: str, color: str, size: int) -> Any | None:
+        key = (name, color, size)
+        if key not in self._images:
+            try:
+                pil_img = make_ui_icon(name, color=color, size=size * 2)
+                self._images[key] = ctk.CTkImage(light_image=pil_img, dark_image=pil_img,
+                                                 size=(size, size))
+            except ImportError:
+                return None
+        return self._images[key]
+
+    def _icon_label(self, parent: Any, name: str, color: str, size: int,
+                    width: int | None = None, height: int | None = None) -> Any:
+        img = self._ui_image(name, color, size)
+        return ctk.CTkLabel(
+            parent, text="", image=img,
+            width=width if width is not None else size,
+            height=height if height is not None else size,
+        )
+
+    def _build_status_card(self) -> None:
+        card = _frame(self.body, fg_color=CARD, corner_radius=10,
+                      border_width=1, border_color=CARD_BORDER)
+        card.pack(fill="x")
+        self.status_card = card
+        row = _frame(card)
+        row.pack(fill="x", padx=12, pady=11)
+
+        self.status_badge = _frame(row, fg_color=SELECTED, corner_radius=10)
+        self.status_badge.configure(width=32, height=32)
+        self.status_badge.pack_propagate(False)
+        self.status_badge.pack(side="left", padx=(0, 10))
+        self.status_icon = self._icon_label(self.status_badge, "phone", ACCENT, 18, 32, 32)
+        self.status_icon.place(relx=0.5, rely=0.5, anchor="center")
+
+        self.dot = ctk.CTkFrame(row, width=8, height=8, corner_radius=4, fg_color=ACCENT)
+        self.dot.pack(side="right", padx=(10, 0))
+
+        texts = _frame(row)
+        texts.pack(side="left", fill="x", expand=True)
+        self.headline = self._line(texts, "", self.f_bold, inset=64)
+        self.subline = self._line(texts, "", gap=2, inset=64)
 
     def fit_window(self, initial: bool = False) -> tuple[int, int]:
         root = self.root
@@ -117,10 +208,10 @@ class PcRemoteWindow:
         # Native resize borders and caption, plus 16 logical units on each side.
         max_w = max(1, int((right - left) / scale) - 48)
         max_h = max(1, int((bottom - top) / scale) - 80)
-        root.minsize(min(360, max_w), min(400, max_h))
+        root.minsize(min(MIN_WIDTH, max_w), min(MIN_HEIGHT, max_h))
         self._area = left, top, right, bottom, scale
-        w = min(392 if initial else round(root.winfo_width() / scale), max_w)
-        h = min(952 if initial else round(root.winfo_height() / scale), max_h)
+        w = min(DEFAULT_WIDTH if initial else round(root.winfo_width() / scale), max_w)
+        h = min(DEFAULT_HEIGHT if initial else round(root.winfo_height() / scale), max_h)
         if initial:
             x = round((left + right - w * scale) / 2)
             y = round((top + bottom - (h + 40) * scale) / 2)
@@ -153,120 +244,223 @@ class PcRemoteWindow:
         self._layout_key = key
         if compact != self._compact:
             self._chrome(compact)
-        margin = max(12, (width - 611) // 2)
+        margin = max(14, (width - 611) // 2)
         inner = width - 2 * margin - 12
         card_inner = inner - 24
-        self.scroll.grid(row=1, column=0, sticky="nsew", padx=margin, pady=16 if compact else 0)
+        self.scroll.grid(row=1, column=0, sticky="nsew", padx=margin, pady=12 if compact else 0)
         if not compact:
-            self.header.grid(row=0, column=0, sticky="ew", padx=(margin, margin + 12), pady=(12, 8))
-            self.footer.grid(row=2, column=0, sticky="ew", padx=margin, pady=(12, 12))
-        widest = max(self.f_bold.measure(self.address.cget("text")),
-                     self.f_pin.measure(self.pin.cget("text")))
-        stacked = card_inner < widest + 128
-        for value, buttons in self._pairs:
-            buttons.grid(row=int(stacked), column=int(not stacked), sticky="w" if stacked else "e",
-                         padx=(0 if stacked else 12, 0), pady=(8 if stacked else 0, 0))
-            self._wrap[value] = 0 if stacked else 128
-        horizontal = stacked and card_inner >= 200
-        self.new_pin.grid(row=int(not horizontal), column=int(horizontal),
-                          padx=(8 if horizontal else 0, 0), pady=(0 if horizontal else 4, 0),
-                          sticky="ew")
-        narrow = inner < 304
-        self.footer.grid_columnconfigure(1, weight=int(not narrow), uniform="" if narrow else "b")
-        self.hide.grid(row=0, column=0, sticky="ew", padx=(0, 0 if narrow else 4))
-        self.quit.grid(row=int(narrow), column=int(not narrow), sticky="ew",
-                       padx=(0 if narrow else 4, 0), pady=(8 if narrow else 0, 0))
-        for label, inset in self._wrap.items():
-            label.configure(wraplength=max(1, (inner if label is self.close_detail else card_inner) - inset - 2))
+            self.header.grid(row=0, column=0, sticky="ew", padx=(margin, margin + 12), pady=(12, 10))
+            self.footer.grid(row=2, column=0, sticky="ew", padx=(margin, margin + 12), pady=(9, 10))
 
-    def _card(self, gap: int = 0) -> Any:
-        card = ctk.CTkFrame(self.body, fg_color=CARD, corner_radius=12, border_width=0)
+        for value, buttons, font, btn_reserve in self._pairs:
+            stacked = card_inner < font.measure(value.cget("text")) + btn_reserve + 16
+            buttons.grid(row=int(stacked), column=int(not stacked),
+                         columnspan=2 if stacked else 1,
+                         sticky="w" if stacked else "e",
+                         padx=(0 if stacked else 12, 0), pady=(8 if stacked else 0, 0))
+            self._wrap[value] = 0 if stacked else btn_reserve + 12
+
+        pin_stacked = card_inner < self.f_pin.measure(self.pin.cget("text")) + (
+            COPY_BTN_WIDTH + NEW_PIN_BTN_WIDTH + 22)
+        horizontal_pin = (not pin_stacked) or card_inner >= 200
+        self.copy_pin.grid(row=0, column=0, sticky="w")
+        self.new_pin.grid(
+            row=0 if horizontal_pin else 1,
+            column=1 if horizontal_pin else 0,
+            padx=(6 if horizontal_pin else 0, 0),
+            pady=(0 if horizontal_pin else 6, 0),
+            sticky="ew",
+        )
+
+        narrow = inner < 304
+        if narrow:
+            self.footer.grid_columnconfigure(0, weight=1, uniform="")
+            self.footer.grid_columnconfigure(1, weight=0, uniform="")
+            self.hide.grid(row=0, column=0, columnspan=2, sticky="ew", padx=0)
+            self.quit.grid(row=1, column=0, columnspan=2, sticky="ew", padx=0, pady=(6, 0))
+        else:
+            self.footer.grid_columnconfigure(0, weight=1, uniform="")
+            self.footer.grid_columnconfigure(1, weight=0, uniform="")
+            self.hide.grid(row=0, column=0, columnspan=1, sticky="ew", padx=(0, 8))
+            self.quit.grid(row=0, column=1, columnspan=1, sticky="e", padx=0, pady=0)
+
+        for label, inset in self._wrap.items():
+            base = inner if label is self.close_detail else card_inner
+            label.configure(wraplength=max(1, base - inset - 2))
+
+    def _card(self, gap: int = 0) -> tuple[Any, Any]:
+        card = _frame(self.body, fg_color=CARD, corner_radius=10,
+                      border_width=1, border_color=CARD_BORDER)
         card.pack(fill="x", pady=(gap, 0))
         content = _frame(card)
-        content.pack(fill="x", padx=12, pady=12)
-        return content
+        content.pack(fill="x", padx=12, pady=10)
+        return card, content
+
+    def _card_header(self, parent: Any, icon_name: str, title: str) -> None:
+        row = _frame(parent)
+        row.pack(fill="x")
+        self._icon_label(row, icon_name, MUTED, 14, 16, 16).pack(side="left", padx=(0, 7))
+        self._line(row, title, self.f_section, inset=24)
+
+    def _divider(self, parent: Any, pady: tuple[int, int] = (8, 8)) -> Any:
+        sep = tk.Frame(parent, height=1, background=CARD_DIVIDER, borderwidth=0)
+        sep.pack(fill="x", pady=pady)
+        return sep
 
     def _line(self, parent: Any, text: str, font: Any = None, gap: int = 0,
-              inset: int = 0) -> Any:
+              inset: int = 0, color: str | None = None) -> Any:
+        text_color = color if color is not None else (TEXT if font else MUTED)
         line = ctk.CTkLabel(parent, text=text, font=font or self.f_small, height=1, width=1,
-                            text_color=TEXT if font else MUTED, anchor="w", justify="left")
+                            text_color=text_color, anchor="w", justify="left")
         line.pack(fill="x", pady=(gap, 0))
         self._wrap[line] = inset
         return line
 
     def _pairing(self) -> None:
-        card = self._card(12)
-        self._line(card, "Connect your phone", self.f_section)
-        self._line(card, "This PC", gap=8)
-        self.hostname = self._line(card, socket.gethostname(), self.f_bold)
-        self._pairs: list[tuple[Any, Any]] = []
+        self.connection_card, card = self._card(9)
+        self._card_header(card, "link", "Connection")
 
-        def pair(title: str, font: Any) -> tuple[Any, Any]:
+        pc_row = _frame(card)
+        pc_row.pack(fill="x", pady=(8, 0))
+        pc_row.grid_columnconfigure(0, weight=1)
+        pc_texts = _frame(pc_row)
+        pc_texts.grid(row=0, column=0, sticky="ew")
+        self._line(pc_texts, "PC name", inset=28)
+        self.hostname = self._line(pc_texts, socket.gethostname(), self.f_bold, gap=2, inset=28)
+        self._icon_label(pc_row, "monitor", MUTED, 18, 20, 20).grid(
+            row=0, column=1, padx=(8, 0), sticky="e")
+
+        self._divider(card)
+        self._pairs: list[tuple[Any, Any, Any, int]] = []
+
+        def pair(title: str, font: Any, reserve: int,
+                 icon_name: str | None = None, top_gap: int = 0) -> tuple[Any, Any]:
             row = _frame(card)
-            row.pack(fill="x", pady=(16, 0))
+            row.pack(fill="x", pady=(top_gap, 0))
             row.grid_columnconfigure(0, weight=1)
             texts = _frame(row)
             texts.grid(row=0, column=0, sticky="ew")
-            self._line(texts, title)
-            value = self._line(texts, "", font)
+            if icon_name is not None:
+                lbl_row = _frame(texts)
+                lbl_row.pack(fill="x")
+                self._icon_label(lbl_row, icon_name, MUTED, 13, 14, 14).pack(
+                    side="left", padx=(0, 5))
+                self._line(lbl_row, title, inset=20)
+            else:
+                self._line(texts, title)
+            value = self._line(texts, "", font, gap=2, inset=reserve + 12)
             buttons = _frame(row)
-            self._pairs.append((value, buttons))
+            self._pairs.append((value, buttons, font, reserve))
             return value, buttons
 
-        self.address, group = pair("Address", self.f_bold)
-        self.copy_addr = self._button(group, "Copy address", self._copy_address, width=116)
+        self.address, group = pair("Network address", self.f_bold, COPY_BTN_WIDTH)
+        self.copy_addr = self._button(group, "Copy", self._copy_address,
+                                      width=COPY_BTN_WIDTH, height=32, icon="copy")
         self.copy_addr.grid(row=0, column=0)
         self.more_ips = self._line(card, "", gap=4)
-        self.separator = tk.Frame(card, height=1, background=BORDER, borderwidth=0)
-        self.separator.pack(fill="x", pady=(16, 4))
-        self.pin, group = pair("PIN", self.f_pin)
-        self.copy_pin = self._button(group, "Copy PIN", self._copy_pin, width=88)
+        self.separator = self._divider(card)
+        self.pin, group = pair("Pairing PIN", self.f_pin,
+                               COPY_BTN_WIDTH + NEW_PIN_BTN_WIDTH + 6,
+                               icon_name="lock")
+        self.copy_pin = self._button(group, "Copy", self._copy_pin,
+                                     width=COPY_BTN_WIDTH, height=32, icon="copy")
         self.copy_pin.grid(row=0, column=0)
-        self.new_pin = self._button(group, "New PIN", self._new_pin, width=88)
-        self.pin_detail = self._line(card, "", gap=12)
+        self.new_pin = self._button(group, "New PIN", self._new_pin,
+                                    width=NEW_PIN_BTN_WIDTH, height=32, icon="refresh")
+        self.new_pin.grid(row=0, column=1, padx=(6, 0))
+        self.pin_detail = self._line(card, "", gap=4)
+
+    def _eyebrow(self, parent: Any, text: str, gap: int = 8) -> Any:
+        label = self._line(parent, text, self.f_eyebrow, gap=gap, color=MUTED)
+        return label
 
     def _settings(self) -> None:
-        settings = self._card(12)
-        self._line(settings, "Settings", self.f_section)
+        self.settings_card, settings = self._card(9)
+        self._card_header(settings, "settings", "Settings")
+
+        self.general_eyebrow = self._eyebrow(settings, "GENERAL", gap=8)
         auto = self.actions.autostart
         self.sw_start = self._switch_row(
-            settings, "Start with Windows", "Unavailable on this system.",
+            settings, "power", "Start with Windows", "Unavailable on this system.",
             auto is not None and auto.is_enabled(), self.actions.set_autostart)
         self._enable(self.sw_start, auto is not None)
-        tk.Frame(settings, height=1, background=BORDER, borderwidth=0).pack(fill="x", pady=(8, 0))
-        self._line(settings, "Changing the last three settings restarts the server. "
-                   "Your phone may need to reconnect.", gap=8)
         self.sw_focus = self._switch_row(
-            settings, "Auto keyboard", "Let the phone respond to text fields. "
-            "Its own setting can be more restrictive.",
+            settings, "keyboard", "Auto keyboard",
+            "Open the phone keyboard when typing on PC.",
             self.cfg.focus_detection_enabled, self.actions.set_focus_detection)
+
+        self._divider(settings, pady=(7, 0))
+        self.security_eyebrow = self._eyebrow(settings, "SECURITY & PRIVACY", gap=8)
         self.sw_pin = self._switch_row(
-            settings, "Require PIN", "Ask phones for a four-digit PIN when connecting.",
+            settings, "shield", "Require PIN",
+            "Authenticate new phone connections.",
             self.cfg.auth_enabled, self._set_pin_required)
         self.sw_clipboard = self._switch_row(
-            settings, "Allow text transfer", TRANSFER, self.cfg.clipboard_enabled,
+            settings, "paste", "Allow text transfer",
+            "Enable clipboard transfers between devices.",
+            self.cfg.clipboard_enabled,
             lambda value: self.actions.set_clipboard_enabled(value))
 
-    def _switch_row(self, parent: Any, title: str, sub: str, value: bool,
+        # Styled warning callout for unencrypted text transfer
+        self.transfer_warning = _frame(settings, fg_color=WARN_BG, corner_radius=7)
+        self.transfer_warning.pack(fill="x", pady=(7, 0))
+        warn_row = _frame(self.transfer_warning)
+        warn_row.pack(fill="x", padx=8, pady=7)
+        self._icon_label(warn_row, "shield", WARNING, 15, 16, 16).pack(
+            side="left", anchor="n", padx=(0, 7), pady=(1, 0))
+        self.transfer_warning_label = self._line(
+            warn_row, TRANSFER, self.f_small, inset=42, color=WARN_TEXT)
+
+        # Server-restart info note
+        self.restart_note = _frame(settings)
+        self.restart_note.pack(fill="x", pady=(7, 0))
+        self._icon_label(self.restart_note, "info", MUTED, 14, 15, 15).pack(
+            side="left", anchor="n", padx=(0, 7), pady=(1, 0))
+        self.restart_note_label = self._line(
+            self.restart_note, RESTART_NOTE, self.f_small, inset=24, color=MUTED)
+
+    def _switch_row(self, parent: Any, icon_name: str, title: str, sub: str, value: bool,
                     apply: Callable[[bool], None]) -> Any:
         row = _frame(parent)
-        row.pack(fill="x", pady=(8, 4))
+        row.pack(fill="x", pady=(6, 1))
+        icon_lbl = self._icon_label(row, icon_name, MUTED, 18, 20, 20)
+        icon_lbl.pack(side="left", padx=(0, 9))
+
         switch_value = tk.IntVar(master=row, value=int(value))
-        sw = ctk.CTkSwitch(row, text="", width=48, height=44, switch_width=48, switch_height=28,
-                           border_width=4, button_length=0, border_color=BUTTON,
-                           progress_color=ACCENT, fg_color=BUTTON, button_color=INK if value else MUTED,
-                           button_hover_color=TEXT, variable=switch_value)
-        switch_value.trace_add("write", lambda *_: sw.configure(
-            button_color=DISABLED if sw.cget("state") == "disabled" else INK if switch_value.get() else MUTED))
+        sw = ctk.CTkSwitch(
+            row, text="", width=42, height=28, switch_width=40, switch_height=22,
+            border_width=2, button_length=0, border_color="transparent",
+            progress_color=ACCENT, fg_color=SWITCH_OFF,
+            button_color=ON_SELECTED if value else MUTED,
+            button_hover_color=TEXT, variable=switch_value,
+        )
+
+        def sync_colors(*_: Any) -> None:
+            enabled = sw.cget("state") != "disabled"
+            on = bool(switch_value.get())
+            if not enabled:
+                sw.configure(border_color="transparent", fg_color=BORDER,
+                             progress_color=BORDER, button_color=DISABLED)
+            elif on:
+                sw.configure(border_color="transparent", fg_color=SWITCH_OFF,
+                             progress_color=ACCENT, button_color=ON_SELECTED)
+            else:
+                sw.configure(border_color="transparent", fg_color=SWITCH_OFF,
+                             progress_color=ACCENT, button_color=MUTED)
+
+        switch_value.trace_add("write", sync_colors)
         sw.pack(side="right", padx=(8, 0))
         sw._text_label.grid_remove()
         sw._canvas.grid(columnspan=3)
+
         texts = _frame(row)
         texts.pack(fill="x", expand=True)
-        sw.title = self._line(texts, title, self.f_body, inset=56)
-        sw.detail = self._line(texts, sub, gap=4, inset=56)
+        sw.icon_label = icon_lbl
+        sw.title = self._line(texts, title, self.f_bold, inset=82)
+        sw.detail = self._line(texts, sub, gap=2, inset=82)
         if value:
             sw.select()
+        sync_colors()
 
         def toggled() -> None:
             want = bool(sw.get())
@@ -281,6 +475,7 @@ class PcRemoteWindow:
 
         sw.configure(command=toggled)
         sw.title.bind("<Button-1>", lambda _: sw.toggle())
+        icon_lbl.bind("<Button-1>", lambda _: sw.toggle())
         sw._bg_canvas.bind("<Button-1>", sw.toggle)
         self._keyboard(sw, sw.toggle, row)
         return sw
@@ -294,58 +489,110 @@ class PcRemoteWindow:
             self.footer.destroy()
         self._compact = compact
         parent = self.scroll if compact else self.root
-        self.header, self.footer = _frame(parent), _frame(parent)
+        self.header = _frame(parent, fg_color=BG)
+        self.footer = _frame(parent, fg_color=BG)
         if compact:
-            self.header.grid(row=0, column=0, sticky="ew", pady=(0, 12))
-            self.footer.grid(row=2, column=0, sticky="ew", pady=(12, 0))
+            self.header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+            self.footer.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+
         if self._icon is not None:
             ctk.CTkLabel(self.header, image=self._icon, text="", width=40, height=40).pack(
-                side="left", padx=(0, 12))
-        ctk.CTkLabel(self.header, text="PcRemote", font=self.f_title, height=40,
-                     text_color=TEXT).pack(side="left")
-        tag = _frame(self.header)
-        tag.pack(side="right")
-        ctk.CTkLabel(tag, text=f"v{__version__}", font=self.f_small, text_color=MUTED,
-                     height=1).pack(anchor="e")
-        if self.cfg.dry_run:
-            ctk.CTkLabel(tag, text="DRY RUN", font=self.f_small, text_color=TONES["busy"],
-                         height=1).pack(anchor="e")
+                side="left", padx=(0, 10))
+        else:
+            logo = _frame(self.header, fg_color=LOGO_BG, corner_radius=10,
+                          border_width=1, border_color=LOGO_BORDER)
+            logo.configure(width=40, height=40)
+            logo.pack_propagate(False)
+            logo.pack(side="left", padx=(0, 10))
+            self._icon_label(logo, "device", LOGO_ICON, 24, 40, 40).place(
+                relx=0.5, rely=0.5, anchor="center")
 
-        self.footer.grid_columnconfigure(0, weight=1, uniform="b")
-        self.hide = self._button(self.footer, "Hide to tray", self._hide, primary=True)
-        self.quit = self._button(self.footer, "Quit PcRemote", self._quit)
-        self.close_detail = ctk.CTkLabel(self.footer, text="", height=1, width=1,
-                                         text_color=MUTED, font=self.f_small, anchor="w", justify="left")
-        self.close_detail.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        brand = _frame(self.header)
+        brand.pack(side="left", fill="x", expand=True)
+        ctk.CTkLabel(brand, text="PcRemote", font=self.f_title, height=26,
+                     text_color=TEXT, anchor="w").pack(anchor="w")
+        ctk.CTkLabel(brand, text="Your PC, at your fingertips.", font=self.f_small,
+                     height=14, text_color=MUTED, anchor="w").pack(anchor="w")
+
+        tag = _frame(self.header)
+        tag.pack(side="right", padx=(8, 0))
+        ctk.CTkLabel(tag, text=f"v{__version__}", font=self.f_small, text_color=MUTED,
+                     height=14).pack(anchor="e")
+        if self.cfg.dry_run:
+            ctk.CTkLabel(tag, text="DRY RUN", font=self.f_eyebrow, text_color=WARNING,
+                         height=14).pack(anchor="e", pady=(2, 0))
+
+        self.hide = self._button(self.footer, "Hide to tray", self._hide,
+                                 primary=True, height=36, icon="chevdown")
+        self.quit = self._button(self.footer, "Quit PcRemote", self._quit,
+                                 outline_danger=True, width=132, height=36, icon="power")
+        self.close_detail = ctk.CTkLabel(
+            self.footer, text="", height=1, width=1,
+            text_color=MUTED, font=self.f_small, anchor="center", justify="center")
+        self.close_detail.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         self._wrap[self.close_detail] = 0
         self.set_tray_available(self._tray)
 
     def set_tray_available(self, available: bool) -> None:
         self._tray = available
         self.hide.configure(text="Hide to tray" if available else "Minimize")
-        self.close_detail.configure(text="Closing this window keeps PcRemote running in the tray."
-                                    if available else "Closing this window minimizes it to the taskbar.")
+        self.close_detail.configure(
+            text="Closing the window keeps PcRemote running."
+            if available else "Closing this window minimizes it to the taskbar.")
         if self.actions.autostart is not None:
-            self.sw_start.detail.configure(text="Start in the tray when you sign in." if available
-                                           else "Starts when you sign in. The window stays visible without a tray.")
+            self.sw_start.detail.configure(
+                text="Launch silently in the system tray."
+                if available else "Starts when you sign in. The window stays visible without a tray.")
 
     def _button(self, parent: Any, text: str, action: Callable[[], None],
-                primary: bool = False, width: int = 124) -> Any:
-        color = INK if primary else TONES["bad"] if text == "Quit PcRemote" else TEXT
+                primary: bool = False, outline_danger: bool = False,
+                width: int = 124, height: int = 32, icon: str | None = None) -> Any:
+        if primary:
+            fg = ACCENT
+            hover = ACCENT_HOVER
+            color = INK
+            border_w = 0
+            border_c = ACCENT
+            press_fg, press_text = PRESSED, INK
+        elif outline_danger:
+            fg = "transparent"
+            hover = QUIT_HOVER
+            color = TONES["bad"]
+            border_w = 1
+            border_c = QUIT_BORDER
+            press_fg, press_text = QUIT_PRESS, TONES["bad"]
+        else:
+            fg = CONTROL
+            hover = SELECTED
+            color = TEXT
+            border_w = 0
+            border_c = ACCENT
+            press_fg, press_text = SELECTED, ON_SELECTED
+
+        enabled_img = self._ui_image(icon, color, 14) if icon else None
+        disabled_img = self._ui_image(icon, DISABLED, 14) if icon else None
+
         button = ctk.CTkButton(
-            parent, text=text, command=action, width=width, height=44,
-            corner_radius=8, font=self.f_body, fg_color=ACCENT if primary else BUTTON,
-            hover_color=ACCENT_HOVER if primary else SELECTED, border_color=INK if primary else ACCENT,
-            text_color=color, text_color_disabled=DISABLED)
+            parent, text=text, command=action, width=width, height=height,
+            corner_radius=7, font=self.f_button, fg_color=fg,
+            hover_color=hover, border_width=border_w, border_color=border_c,
+            text_color=color, text_color_disabled=DISABLED,
+            image=enabled_img, compound="left",
+        )
+        button._base_fg = fg
+        button._base_text = color
+        button._base_border = border_c
+        button._base_border_width = border_w
+        button._enabled_image = enabled_img
+        button._disabled_image = disabled_img
 
         def press(_: Any) -> None:
             if button.cget("state") == "normal":
-                button.configure(fg_color=PRESSED if primary else SELECTED,
-                                 text_color=INK if primary else ON_SELECTED)
+                button.configure(fg_color=press_fg, text_color=press_text)
 
         def release(_: Any) -> None:
             if button.cget("state") == "normal":
-                button.configure(fg_color=ACCENT if primary else BUTTON, text_color=color)
+                button.configure(fg_color=fg, text_color=color)
 
         button.bind("<ButtonPress-1>", press)
         button.bind("<ButtonRelease-1>", release)
@@ -361,7 +608,13 @@ class PcRemoteWindow:
 
         def focus(active: bool) -> None:
             if row is None:
-                widget.configure(border_width=2 if active else 0)
+                if active:
+                    widget.configure(border_width=2, border_color=ACCENT)
+                else:
+                    widget.configure(
+                        border_width=getattr(widget, "_base_border_width", 0),
+                        border_color=getattr(widget, "_base_border", ACCENT),
+                    )
             else:
                 bg = widget._bg_canvas
                 bg.delete("focus")
@@ -395,11 +648,25 @@ class PcRemoteWindow:
         widget.configure(state="normal" if enabled else "disabled")
         widget._canvas.configure(takefocus=int(enabled))
         if isinstance(widget, ctk.CTkButton):
-            widget.configure(fg_color=BUTTON if enabled else BORDER)
+            base_fg = getattr(widget, "_base_fg", CONTROL)
+            widget.configure(fg_color=base_fg if enabled else BORDER)
+            img = getattr(widget, "_enabled_image", None) if enabled else getattr(
+                widget, "_disabled_image", None)
+            if img is not None:
+                widget.configure(image=img)
         else:
+            on = bool(widget.get())
             widget.title.configure(text_color=TEXT if enabled else DISABLED)
-            widget.configure(fg_color=BUTTON if enabled else BORDER,
-                             button_color=(INK if widget.get() else MUTED) if enabled else DISABLED)
+            if not enabled:
+                widget.configure(fg_color=BORDER, border_color="transparent",
+                                 progress_color=BORDER, button_color=DISABLED)
+            else:
+                widget.configure(
+                    fg_color=SWITCH_OFF,
+                    border_color="transparent",
+                    progress_color=ACCENT,
+                    button_color=ON_SELECTED if on else MUTED,
+                )
 
     def _error(self, widget: Any, message: str) -> None:
         messagebox.showerror("PcRemote", message, parent=self.root)
@@ -463,7 +730,7 @@ class PcRemoteWindow:
         self._reset(self.copy_pin)
         self.pin.configure(text=" ".join(self.cfg.pin) if on else "Off",
                            text_color=ACCENT if on else MUTED)
-        self.pin_detail.configure(text="A new PIN applies the next time a phone connects."
+        self.pin_detail.configure(text="A new PIN applies to the next connection."
                                   if on else "Turn on Require PIN to use a code.")
         for widget in (self.copy_pin, self.new_pin, self.sw_clipboard):
             self._enable(widget, on)
@@ -471,8 +738,9 @@ class PcRemoteWindow:
             self.sw_clipboard.select()
         else:
             self.sw_clipboard.deselect()
-        self.sw_clipboard.detail.configure(text=TRANSFER if on else
-                                           "Require PIN is off. Transfers are unavailable.")
+        self.sw_clipboard.detail.configure(
+            text="Enable clipboard transfers between devices." if on else
+            "Require PIN is off. Transfers are unavailable.")
         if self._compact is not None:
             self._resize_idle_if_needed()
 
@@ -492,7 +760,7 @@ class PcRemoteWindow:
         if len(ips) == 1:
             self.more_ips.pack_forget()
         else:
-            detail = ("Also available on " + ", ".join(ips[1:3]) if ips else
+            detail = ("Other interfaces: " + ", ".join(ips[1:3]) if ips else
                       f"Port {port}\nConnect this PC to Wi-Fi or Ethernet.")
             self.more_ips.configure(text=detail)
             self.more_ips.pack(before=self.separator, fill="x", pady=(4, 0))
@@ -518,8 +786,14 @@ class PcRemoteWindow:
                 detail += " Input is simulated."
         else:
             detail = "Open PcRemote on your phone on the same Wi-Fi and choose this PC."
-        self.dot.configure(fg_color=TONES[status.tone])
-        self.headline.configure(text=status.headline, text_color=TONES[status.tone])
+        tone = status.tone
+        accent = TONES[tone]
+        card_bg, card_border, badge_bg = STATUS_SURFACES[tone]
+        self.status_card.configure(fg_color=card_bg, border_color=card_border)
+        self.status_badge.configure(fg_color=badge_bg)
+        self.status_icon.configure(image=self._ui_image(STATUS_ICONS[tone], accent, 18))
+        self.dot.configure(fg_color=accent)
+        self.headline.configure(text=status.headline, text_color=accent)
         self.subline.configure(text=detail)
         if port_changed:
             self.refresh_addresses()

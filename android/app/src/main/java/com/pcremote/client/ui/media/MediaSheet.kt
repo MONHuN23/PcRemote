@@ -1,8 +1,10 @@
 package com.pcremote.client.ui.media
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
@@ -10,6 +12,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -86,81 +89,140 @@ fun MediaSheet(
         }
     }
 
+    val blocked = LocalBlocked.current
+    var showVideoControls by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(connected, blocked) {
+        if (!connected || blocked) showVideoControls = false
+    }
+    BackHandler(enabled = showVideoControls && connected && !blocked) {
+        showVideoControls = false
+    }
+
     BoxWithConstraints(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
         val width = minOf(maxWidth, 560.dp) - if (maxWidth < 360.dp) 24.dp else 32.dp
         val measure = widths()
-        val spare = width - widths(Title)("Media") - maxOf(48.dp, measure("Video") + 24.dp) - 60.dp
+        val compactMeasure = widths(Compact)
+        val videoWidth = maxOf(48.dp, measure("Video") + 52.dp)
+        val jumpWidth = maxOf(48.dp, measure("Jump") + 52.dp)
+        val spare = width - widths(Title)("Media") - videoWidth - 60.dp
         val sessions = if (ready) media.sessions else emptyList()
         val jump: (String) -> Unit = { if (onJumpMedia(it)) tick() }
-        WorkPanel(Modifier.testTag("media_sheet"), header = {
-            if (spare >= 0.dp) Text("Media", Modifier.weight(1f), style = Title)
-            else Spacer(Modifier.weight(1f))
-            if (spare >= 48.dp) JumpToMedia(sessions, panel = true, onJump = jump)
-            VideoMenu(focusVideoForFullscreen || (media.multipleSources && media.canTargetFullscreen), connected) {
-                if (onVideoKey(it)) tick()
-            }
-            Close("btn_close_media", onClose)
-        }) {
-            if (spare < 0.dp) Text("Media", style = Title)
-            if (spare < 48.dp) JumpToMedia(sessions, "Jump to Media", panel = true, onJump = jump)
-            val message = when {
-                !connected -> "Connect to a PC"
-                !media.supported -> "Update PcRemote on the PC to control videos"
-                media.loading -> "Looking for videos and music…"
-                !media.available -> "Media control unavailable on this PC"
-                target == null -> "Nothing is playing. Start a video on the PC."
-                else -> null
-            }
-            if (message != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (connected && media.supported && media.loading) CircularProgressIndicator(Modifier.size(16.dp))
-                Text(message, Modifier.testTag("media_message"), style = Detail)
-            }
-            if (target != null) {
-                NowPlaying(target, mediaPositionNow(target, media.receivedAtMs, nowMs))
-            }
-            key(target?.id) {
-                Transport(target, width) { action, offset -> if (onCommand(action, offset)) tick() }
-            }
-            val hint = mediaResultHint(media.lastResult)
-                ?: "This player doesn't report a timeline, so −15s/+15s are off.".takeIf { target != null && !target.canSeek }
-            if (hint != null) Text(hint, Modifier.testTag("media_hint").semantics { liveRegion = LiveRegionMode.Polite },
-                TextSecondary, style = Detail)
-            if (ready && (sessions.size > 1 || media.pinnedSession != null)) {
-                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = SlateBorder)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("PLAYER", color = TextSecondary, style = Category)
-                    SessionChips(media) { if (onSelectSession(it)) tick() }
-                    if (media.pinnedSession != null) {
-                        Text("Using ${target?.app} until you choose Auto or the player closes.",
-                            color = TextSecondary, style = Detail)
-                    } else if (media.multipleSources) {
-                        Text("Follows playback on the cursor’s display when available.",
-                            color = TextSecondary, style = Detail)
-                    }
+        val sendVideoKey: (KeyMessage) -> Unit = { if (onVideoKey(it)) tick() }
+        val videoOpen = showVideoControls && connected && !blocked
+        val workPanelModifier = if (videoOpen) {
+            val workMax = maxOf(maxHeight * 0.56f, maxHeight - 240.dp).coerceAtMost(maxHeight)
+            Modifier.heightIn(max = workMax).testTag("media_sheet")
+        } else {
+            Modifier.testTag("media_sheet")
+        }
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
+            if (videoOpen) {
+                Box(Modifier.weight(1f, fill = false), contentAlignment = Alignment.BottomCenter) {
+                    VideoControlsPanel(
+                        targeted = focusVideoForFullscreen || (media.multipleSources && media.canTargetFullscreen),
+                        enabled = connected,
+                        onClose = { showVideoControls = false },
+                        send = sendVideoKey,
+                    )
                 }
             }
-            target?.appVolume?.takeIf { it in 0..100 }?.let {
-                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = SlateBorder)
-                Column {
-                    PercentSlider(target.id, "${target.app} volume", it, "slider_app_volume") {
-                        onAppVolume(target.id, it)
-                    }
-                    Text("Changes all audio from this app on the current output.", style = Detail,
-                        color = TextSecondary)
+            WorkPanel(workPanelModifier, header = {
+                if (spare >= 0.dp) Text("Media", Modifier.weight(1f), style = Title)
+                else Spacer(Modifier.weight(1f))
+                if (spare >= jumpWidth) JumpToMedia(sessions, label = "Jump", panel = true, onJump = jump)
+                else if (spare >= 48.dp) JumpToMedia(sessions, panel = true, onJump = jump)
+                VideoMenuButton(expanded = videoOpen, enabled = connected) {
+                    showVideoControls = !showVideoControls
                 }
-            }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = SlateBorder)
-            Text("PC volume", style = Section)
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                val labels = listOf("Vol −", "Mute", "Vol +")
-                val icons = listOf(Icons.AutoMirrored.Filled.VolumeDown, Icons.AutoMirrored.Filled.VolumeOff,
-                    Icons.AutoMirrored.Filled.VolumeUp)
-                val tags = listOf("vol_down", "mute", "vol_up")
-                val commands = listOf(MediaAction.VOLUME_DOWN, MediaAction.VOLUME_MUTE, MediaAction.VOLUME_UP)
-                val fits = labels.all { measure(it) + 8.dp <= (width - 8.dp) / 3 }
-                for (i in labels.indices) ActionTile(labels[i], Modifier.weight(1f).testTag("btn_media_${tags[i]}"),
-                    icons[i].takeUnless { fits }, labels[i].takeIf { fits }, enabled = connected, padding = 4.dp) {
-                    if (onVolume(commands[i])) tick()
+                Close("btn_close_media", onClose)
+            }) {
+                if (spare < 0.dp) Text("Media", style = Title)
+                if (spare < 48.dp) JumpToMedia(sessions, label = "Jump to Media", panel = true, onJump = jump)
+                val message = when {
+                    !connected -> "Connect to a PC"
+                    !media.supported -> "Update PcRemote on the PC to control videos"
+                    media.loading -> "Looking for videos and music…"
+                    !media.available -> "Media control unavailable on this PC"
+                    target == null -> "Nothing is playing. Start a video on the PC."
+                    else -> null
+                }
+                if (message != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (connected && media.supported && media.loading) CircularProgressIndicator(Modifier.size(16.dp))
+                    Text(message, Modifier.testTag("media_message"), style = Detail)
+                }
+                if (target != null) {
+                    NowPlaying(target, mediaPositionNow(target, media.receivedAtMs, nowMs))
+                }
+                key(target?.id) {
+                    Transport(target, width) { action, offset -> if (onCommand(action, offset)) tick() }
+                }
+                val hint = mediaResultHint(media.lastResult)
+                    ?: "This player doesn't report a timeline, so −15s/+15s are off.".takeIf { target != null && !target.canSeek }
+                if (hint != null) Text(hint, Modifier.testTag("media_hint").semantics { liveRegion = LiveRegionMode.Polite },
+                    TextSecondary, style = Detail)
+                if (ready && (sessions.size > 1 || media.pinnedSession != null)) {
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp), color = SlateBorder)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("PLAYER", color = TextSecondary, style = Category)
+                        SessionChips(media) { if (onSelectSession(it)) tick() }
+                        if (media.pinnedSession != null) {
+                            Text("Using ${target?.app} until you choose Auto or the player closes.",
+                                color = TextSecondary, style = Detail)
+                        } else if (media.multipleSources) {
+                            Text("Follows playback on the cursor’s display when available.",
+                                color = TextSecondary, style = Detail)
+                        }
+                    }
+                }
+                target?.appVolume?.takeIf { it in 0..100 }?.let {
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp), color = SlateBorder)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = null,
+                                modifier = Modifier.padding(bottom = 15.dp).size(18.dp),
+                                tint = TextPrimary,
+                            )
+                            Box(Modifier.weight(1f)) {
+                                PercentSlider(target.id, "${target.app} volume", it, "slider_app_volume") {
+                                    onAppVolume(target.id, it)
+                                }
+                            }
+                        }
+                        Text("Changes all audio from this app on the current output.", style = Detail,
+                            color = TextSecondary)
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp), color = SlateBorder)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("PC volume", style = Section)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val labels = listOf("Vol −", "Mute", "Vol +")
+                        val icons = listOf(Icons.AutoMirrored.Filled.VolumeDown, Icons.AutoMirrored.Filled.VolumeOff,
+                            Icons.AutoMirrored.Filled.VolumeUp)
+                        val tags = listOf("vol_down", "mute", "vol_up")
+                        val commands = listOf(MediaAction.VOLUME_DOWN, MediaAction.VOLUME_MUTE, MediaAction.VOLUME_UP)
+                        val tileWidth = (width - 12.dp) / 3
+                        val fitsWithIcon = labels.all { compactMeasure(it) + 36.dp <= tileWidth }
+                        for (i in labels.indices) ActionTile(
+                            labels[i],
+                            Modifier.weight(1f).testTag("btn_media_${tags[i]}"),
+                            icon = icons[i],
+                            label = labels[i].takeIf { fitsWithIcon },
+                            enabled = connected,
+                            padding = 4.dp,
+                            style = Compact,
+                            fill = ControlSurface,
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            if (onVolume(commands[i])) tick()
+                        }
+                    }
                 }
             }
         }
@@ -201,7 +263,7 @@ private fun NowPlaying(target: MediaSessionInfo, position: Double?) {
         val duration = target.duration
         if (position != null && duration != null && duration > 0) {
             val fraction = (position / duration).toFloat().coerceIn(0f, 1f)
-            Box(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp).height(4.dp)
+            Box(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp).height(4.dp)
                 .progressSemantics(fraction).testTag("media_progress").background(SlateBorder, CircleShape)) {
                 Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(AccentBlue, CircleShape))
             }
@@ -243,7 +305,7 @@ private fun SessionChips(media: MediaUiState, select: (String?) -> Unit) {
 private fun Transport(target: MediaSessionInfo?, width: androidx.compose.ui.unit.Dp, send: (MediaSessionAction, Float) -> Unit) {
     val wrap = width < 256.dp
     val measure = widths()
-    val fits = maxOf(measure("−15s"), measure("+15s")) + 4.dp <= if (wrap) (width - 8.dp) / 3 else (width - 16.dp) / 5
+    val fits = maxOf(measure("−15s"), measure("+15s")) + 4.dp <= if (wrap) (width - 12.dp) / 3 else (width - 24.dp) / 5
     val tags = listOf("previous", "back15", "play_pause", "fwd15", "next")
     val names = listOf("Previous", "Back 15 seconds", if (target?.isPlaying == true) "Pause" else "Play",
         "Forward 15 seconds", "Next")
@@ -255,7 +317,7 @@ private fun Transport(target: MediaSessionInfo?, width: androidx.compose.ui.unit
         MediaSessionAction.SEEK, MediaSessionAction.NEXT)
     CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
         for (group in if (wrap) listOf(listOf(1,2,3), listOf(0,4)) else listOf(tags.indices.toList())) {
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) {
                 for (i in group) {
                     val label = when {
                         fits && i == 1 -> "−15s"
@@ -264,7 +326,10 @@ private fun Transport(target: MediaSessionInfo?, width: androidx.compose.ui.unit
                     }
                     ActionTile(names[i], Modifier.weight(1f).testTag("btn_media_${tags[i]}"),
                         icons[i].takeIf { label == null }, label, can[i] == true,
-                        primary = i == 2, padding = 0.dp, style = Action) {
+                        primary = i == 2, flat = i == 0 || i == 4,
+                        ink = if (i == 0 || i == 4) TextSecondary else TextPrimary,
+                        padding = 0.dp, style = Action, fill = ControlSurface,
+                        shape = RoundedCornerShape(if (i == 2) 14.dp else 12.dp)) {
                         send(actions[i], when (i) {
                             1 -> -MEDIA_SEEK_STEP_SECONDS
                             3 -> MEDIA_SEEK_STEP_SECONDS

@@ -32,6 +32,17 @@ val OnSelected = TextPrimary
 val OnAccent = Color(0xFF06162A)
 val PressBlue = Color(0xFF4898ED)
 val HintDot = Color(0xFF64D2FF)
+val PanelSurface = Color(0xFF151A24)
+val ControlSurface = Color(0xFF202735)
+val WarningColor = Color(0xFFD8AD65)
+val OnSelectedBlue = Color(0xFFD6E8FF)
+val SelectedBorder = Color(0xFF385B83)
+val BrightnessDivider = Color(0xFF35445A)
+val DisplayDetailText = Color(0xFFA9B6CA)
+val StatusNoteBlue = Color(0xFF8BC4FF)
+val GrabHandle = Color(0xFF586579)
+val TransferBorder = Color(0xFF3A4965)
+val WarningText = Color(0xFFB2BDCF)
 
 private fun type(size: Int, line: Int, weight: FontWeight = FontWeight.Normal) =
     TextStyle(fontSize = size.sp, lineHeight = line.sp, fontWeight = weight, fontFeatureSettings = "tnum")

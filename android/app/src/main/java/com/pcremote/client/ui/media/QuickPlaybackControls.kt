@@ -48,20 +48,23 @@ internal fun QuickPlaybackControls(
     fullscreen: Boolean?,
     onCommand: (MediaSessionAction, Float) -> Unit,
     onVideoKey: (KeyMessage) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = Modifier.testTag("quick_playback"),
+        modifier = modifier.testTag("quick_playback"),
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
-
+        color = PanelSurface,
+        contentColor = TextPrimary,
+        border = BorderStroke(1.dp, SlateBorder),
     ) {
         CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides
             androidx.compose.ui.unit.LayoutDirection.Ltr) {
             val main: @Composable () -> Unit = {
                 Seek(false, glyph, if (glyph) 48.dp else seekWidth, target.canSeek, onCommand)
                 IconButton(enabled = target.canPlayPause,
+                    modifier = Modifier.size(48.dp),
                     onClick = { onCommand(MediaSessionAction.PLAY_PAUSE, 0f) }) {
-                    Box(Modifier.requiredSize(44.dp)
+                    Box(Modifier.requiredSize(40.dp)
                         .background(if (target.canPlayPause) AccentBlue else ButtonSurface, CircleShape),
                         Alignment.Center) {
                         Icon(if (target.isPlaying) PlaybackPauseIcon else Icons.Default.PlayArrow,
@@ -73,7 +76,8 @@ internal fun QuickPlaybackControls(
             }
             val extra: @Composable () -> Unit = {
                 val isFullscreen = fullscreen == true
-                IconButton(onClick = { onVideoKey(KeyMessage(if (isFullscreen) "escape" else "f")) }) {
+                IconButton(modifier = Modifier.size(48.dp),
+                    onClick = { onVideoKey(KeyMessage(if (isFullscreen) "escape" else "f")) }) {
                     Icon(
                         imageVector = if (isFullscreen) ExitFullscreenIcon else EnterFullscreenIcon,
                         contentDescription = when (fullscreen) {
@@ -82,11 +86,15 @@ internal fun QuickPlaybackControls(
                             null -> "Toggle fullscreen"
                         },
                         modifier = Modifier.size(20.dp),
+                        tint = TextPrimary,
                     )
                 }
                 JumpToMedia(sessions, onJump = onJump)
             }
-            if (wrap) Column { Row { main() }; Row { extra() } } else Row { main(); extra() }
+            if (wrap) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row { main() }
+                Row { extra() }
+            } else Row { main(); extra() }
         }
     }
 }

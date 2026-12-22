@@ -85,13 +85,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The backend workflow may still be creating the release: wait for it.
-          for i in $(seq 1 60); do
-            if gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-              gh release upload "${{ github.ref_name }}" PcRemote.apk --clobber --repo "${{ github.repository }}"
-              exit 0
+          TAG="${{ github.ref_name }}"
+          PRERELEASE_FLAG=()
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG+=(--prerelease)
+          fi
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" PcRemote.apk --clobber --repo "${{ github.repository }}"
+          else
+            if ! gh release create "$TAG" PcRemote.apk \
+              --repo "${{ github.repository }}" \
+              --title "PcRemote $TAG" \
+              --generate-notes \
+              "${PRERELEASE_FLAG[@]}"; then
+              # Handle race if the Backend workflow created the release concurrently.
+              gh release upload "$TAG" PcRemote.apk --clobber --repo "${{ github.repository }}"
             fi
-            sleep 20
-          done
-          echo "No release named ${{ github.ref_name }} appeared within 20 minutes" >&2
-          exit 1
+          fi

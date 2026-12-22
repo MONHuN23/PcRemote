@@ -125,7 +125,7 @@ def window(root: Any, cfg: ServerConfig | None = None, auto: bool = True,
                                      lambda: root.events.append("quit"), icon)
 
 
-@pytest.mark.parametrize("size", ["360x400", "480x720", "640x800", "900x720"])
+@pytest.mark.parametrize("size", ["400x500", "480x780", "640x800", "900x720"])
 def test_layout_and_status(root: Any, monkeypatch: pytest.MonkeyPatch, size: str) -> None:
     from pcremote import gui_window
 
@@ -154,6 +154,10 @@ def test_layout_and_status(root: Any, monkeypatch: pytest.MonkeyPatch, size: str
         assert win.headline.cget("text") == status.headline
         assert win.subline.cget("text").startswith(detail)
         assert win.dot.cget("fg_color") == gui_window.TONES[status.tone]
+        exp_bg, exp_border, exp_badge = gui_window.STATUS_SURFACES[status.tone]
+        assert win.status_card.cget("fg_color") == exp_bg
+        assert win.status_card.cget("border_color") == exp_border
+        assert win.status_badge.cget("fg_color") == exp_badge
         offset = canvas.canvasy(0)
         win.show_status(status)
         root.update_idletasks()
@@ -199,7 +203,7 @@ def test_endpoint_refresh_and_timers(root: Any, monkeypatch: pytest.MonkeyPatch)
     ips.extend(["192.0.2.2", "192.0.2.3"])
     for _ in range(2):
         win.refresh_addresses()
-        assert win.more_ips.cget("text") == "Also available on 192.0.2.2, 192.0.2.3"
+        assert win.more_ips.cget("text") == "Other interfaces: 192.0.2.2, 192.0.2.3"
         ips.append("192.0.2.4")
     assert root.writes == []
     timers: dict[str, Any] = {}
@@ -220,10 +224,10 @@ def test_endpoint_refresh_and_timers(root: Any, monkeypatch: pytest.MonkeyPatch)
     assert set(timers) == {"copy-2", "copy-3"}
     assert root.writes == ["192.0.2.1:9876", "0123", "192.0.2.1:9876"]
     timers.pop("copy-3")()
-    assert win.copy_addr.cget("text") == "Copy address"
+    assert win.copy_addr.cget("text") == "Copy"
     assert win.copy_pin.cget("text") == "Copied"
     win.new_pin.invoke()
-    assert not timers and win.copy_pin.cget("text") == "Copy PIN"
+    assert not timers and win.copy_pin.cget("text") == "Copy"
     win.copy_addr.invoke()
     win.show_status(ServerStatus("running", 1789))
     assert not timers and win.address.cget("text") == "192.0.2.1:1789"
@@ -245,7 +249,7 @@ def test_keyboard_and_fallback(root: Any) -> None:
     win.new_pin.invoke()
     win.copy_pin.invoke()
     assert win.actions.calls == [] and not root.writes
-    root.geometry("360x400")
+    root.geometry("400x500")
     root.deiconify()
     root.update()
     win.copy_addr._canvas.focus_force()
@@ -337,6 +341,92 @@ def test_failed_copy_and_new_pin(root: Any, monkeypatch: pytest.MonkeyPatch) -> 
                       (root, "Could not save the new PIN\nnot saved")]
 
 
+def test_window_visual_structure_and_geometry(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pcremote import gui_window
+
+    scale = root._get_window_scaling()
+    monkeypatch.setattr(gui_window, "_work_area", lambda _: (0, 0, int(1280 * scale), int(1024 * scale)))
+    win = window(root)
+    root.deiconify()
+    root.update()
+
+    # Target initial geometry 480x800 and minsize 400x500
+    assert win.header.master is root and win.footer.master is root
+    assert win.scroll._parent_frame.master is root
+    assert round(root.winfo_width() / scale) == 480
+    assert round(root.winfo_height() / scale) == 800
+    assert (root._min_width, root._min_height) == (400, 500)
+    root.geometry("300x300")
+    root.update()
+    assert round(root.winfo_width() / scale) >= 400
+    assert round(root.winfo_height() / scale) >= 500
+
+    # Three distinct bordered cards inside scrollable body
+    for card in (win.status_card, win.connection_card, win.settings_card):
+        assert card.master is win.body
+        assert card.cget("border_width") == 1
+        assert card.cget("corner_radius") == 10
+
+    # Side-by-side Copy and New PIN buttons at both 480x800 and min 400x500
+    for geom in ("480x800", "400x500"):
+        root.geometry(geom)
+        root.update()
+        assert win.copy_pin.grid_info()["row"] == win.new_pin.grid_info()["row"] == 0
+        assert win.copy_pin.grid_info()["column"] == 0
+        assert win.new_pin.grid_info()["column"] == 1
+        assert win.hide.cget("fg_color") == gui_window.ACCENT
+        assert win.quit.cget("fg_color") == "transparent"
+        assert win.quit.cget("border_width") == 1
+        assert win.quit.cget("border_color") == gui_window.QUIT_BORDER
+
+    # Eyebrows, warning callout, and restart info note
+    assert win.general_eyebrow.cget("text") == "GENERAL"
+    assert win.security_eyebrow.cget("text") == "SECURITY & PRIVACY"
+    assert win.transfer_warning.cget("fg_color") == gui_window.WARN_BG
+    assert win.transfer_warning_label.cget("text_color") == gui_window.WARN_TEXT
+    assert "unencrypted" in win.transfer_warning_label.cget("text").lower()
+    assert "restarts the server" in win.restart_note_label.cget("text").lower()
+
+
+def test_pin_off_preserves_clipboard_preference(root: Any) -> None:
+    cfg = ServerConfig(pin="1234", auth_enabled=True, clipboard_enabled=True)
+    win = window(root, cfg)
+    assert win.sw_clipboard.get() == 1
+    assert win.sw_clipboard.cget("state") == "normal"
+
+    # Turning PIN off disables clipboard switch visually without erasing cfg preference
+    win.sw_pin.toggle()
+    assert not cfg.auth_enabled
+    assert cfg.clipboard_enabled is True
+    assert win.sw_clipboard.cget("state") == "disabled"
+    assert win.sw_clipboard.get() == 0
+    assert win.copy_pin.cget("state") == "disabled"
+    assert win.new_pin.cget("state") == "disabled"
+
+    # Turning PIN back on restores the retained preference
+    win.sw_pin.toggle()
+    assert cfg.auth_enabled is True
+    assert cfg.clipboard_enabled is True
+    assert win.sw_clipboard.cget("state") == "normal"
+    assert win.sw_clipboard.get() == 1
+    assert win.copy_pin.cget("state") == "normal"
+    assert win.new_pin.cget("state") == "normal"
+
+
+def test_make_ui_icon_all_names() -> None:
+    pytest.importorskip("PIL")
+    from pcremote.app_icon import UI_ICON_NAMES, make_ui_icon
+
+    for name in UI_ICON_NAMES:
+        img = make_ui_icon(name, "#5CA9FF", 16)
+        assert img.mode == "RGBA"
+        assert img.size == (16, 16)
+        assert img.getbbox() is not None
+
+    with pytest.raises(ValueError, match="Unknown UI icon"):
+        make_ui_icon("does_not_exist", "#FFFFFF", 16)
+
+
 if os.environ.get("PCREMOTE_CAPTURE_DIR") and sys.platform == "win32":
     def test_synthetic_captures(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         """Opt-in evidence. Capture only the fake Tk window by HWND."""
@@ -361,7 +451,7 @@ if os.environ.get("PCREMOTE_CAPTURE_DIR") and sys.platform == "win32":
             image.save(folder / name)
             print(name, image.size, root._get_window_scaling(), win._area)
 
-        for size in ["360x400", "392x952", "480x720", "640x800"]:
+        for size in ["400x500", "480x780", "640x800"]:
             root.geometry(size)
             for name, status in [
                 ("starting", ServerStatus("starting")),

@@ -157,6 +157,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          TAG="${{ github.ref_name }}"
+          PRERELEASE_FLAG=()
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG+=(--prerelease)
+          fi
           cat > notes.md <<'EOF'
           **Download `PcRemote.exe` below and double-click it.** No Python needed.
 
@@ -167,13 +172,17 @@ jobs:
           - Settings and the PIN are kept in `%APPDATA%\PcRemote\config.json`.
           - Optional flags (from a terminal or a shortcut): `--no-gui` (console only, no window), `--minimized` (start in the tray), `--no-pin`, `--dry-run`, `--verbose`, `--no-focus-detect` (don't open the phone keyboard automatically), `--no-media-control` (don't let the phone pause/seek browser videos).
           EOF
-          if gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            # Release was made by hand on GitHub (which also created the tag): just attach the exe.
-            gh release upload "${{ github.ref_name }}" PcRemote.exe --clobber --repo "${{ github.repository }}"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            # Release already exists (created by hand or by the Android workflow): attach the exe.
+            gh release upload "$TAG" PcRemote.exe --clobber --repo "${{ github.repository }}"
           else
-            gh release create "${{ github.ref_name }}" PcRemote.exe \
+            if ! gh release create "$TAG" PcRemote.exe \
               --repo "${{ github.repository }}" \
-              --title "PcRemote ${{ github.ref_name }}" \
+              --title "PcRemote $TAG" \
               --notes-file notes.md \
-              --generate-notes
+              --generate-notes \
+              "${PRERELEASE_FLAG[@]}"; then
+              # Handle race if the Android workflow created the release concurrently.
+              gh release upload "$TAG" PcRemote.exe --clobber --repo "${{ github.repository }}"
+            fi
           fi

@@ -33,11 +33,18 @@ import com.pcremote.client.data.transport.LoopbackMockTransport
 import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.KeyModifier
 import com.pcremote.client.protocol.TextMessage
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.ui.test.assertTextContains
+import com.pcremote.client.ui.keyboard.EscapeIcon
 import com.pcremote.client.ui.keyboard.KeyboardSheet
 import com.pcremote.client.ui.keyboard.LIVE_SENTINEL
+import com.pcremote.client.ui.keyboard.UndoKeyIcon
 import com.pcremote.client.ui.keyboard.diffLiveInput
 import com.pcremote.client.ui.theme.PcRemoteTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -155,14 +162,17 @@ class KeyboardSheetTest {
             "key_ctrl_t" to KeyMessage("t", listOf(KeyModifier.CTRL)),
             "key_ctrl_w" to KeyMessage("w", listOf(KeyModifier.CTRL)),
         )
+        composeRule.onNodeWithTag("pc_edit").performClick()
+        composeRule.onNodeWithTag("pc_edit_panel").assertExists()
         for ((tag, _) in expectedPills) {
             if (tag in listOf("key_left", "key_backspace")) {
                 composeRule.onNodeWithTag(tag).performClick()
             } else {
-                composeRule.onNodeWithTag("pc_edit").performClick()
                 composeRule.onNodeWithTag(tag.replace("key_", "menu_")).performScrollTo().performClick()
             }
         }
+        composeRule.onNodeWithTag("btn_close_pc_edit").performClick()
+        composeRule.onNodeWithTag("pc_edit_panel").assertDoesNotExist()
         assertEquals(expectedPills.map { it.second }, transport.getSentMessages())
 
         // Verify Backspace hold-repeat
@@ -196,8 +206,9 @@ class KeyboardSheetTest {
         }
 
         // On by default and visibly selected
+        composeRule.onNodeWithText("Auto Enter").assertIsDisplayed()
         composeRule.onNodeWithTag("keyboard_send_enter_toggle").assertIsSelected()
-        composeRule.onNodeWithTag("keyboard_mode_hint").assertExists()
+        composeRule.onNodeWithTag("keyboard_mode_hint").assertTextContains("Send text and press Enter on PC")
 
         // Empty field + Send presses just Enter while the toggle is on
         composeRule.onNodeWithTag("keyboard_send_button").performClick()
@@ -207,6 +218,7 @@ class KeyboardSheetTest {
         transport.clearSentMessages()
         composeRule.onNodeWithTag("keyboard_send_enter_toggle").performClick()
         composeRule.onNodeWithTag("keyboard_send_enter_toggle").assertIsNotSelected()
+        composeRule.onNodeWithTag("keyboard_mode_hint").assertTextContains("Send text without Enter")
         composeRule.onNodeWithTag("keyboard_smart_input").performTextReplacement("hello")
         composeRule.onNodeWithTag("keyboard_send_button").performClick()
         assertEquals(listOf(TextMessage("hello")), transport.getSentMessages())
@@ -322,12 +334,13 @@ class KeyboardSheetTest {
         }
         val field = composeRule.onNodeWithTag("keyboard_smart_input")
         field.performTextReplacement("draft")
+        composeRule.onNodeWithTag("pc_edit").performClick()
         for (action in listOf("Copy", "Paste", "Cut", "Undo")) {
-            composeRule.onNodeWithTag("pc_edit").performClick()
-            composeRule.onNodeWithText("Phone → PC").assertIsNotEnabled()
-            composeRule.onNodeWithText("PC → phone").assertIsNotEnabled()
-            composeRule.onNodeWithTag("menu_${action.lowercase()}").performClick()
+            composeRule.onNodeWithText("Phone to PC").performScrollTo().assertIsNotEnabled()
+            composeRule.onNodeWithText("PC to phone").performScrollTo().assertIsNotEnabled()
+            composeRule.onNodeWithTag("menu_${action.lowercase()}").performScrollTo().performClick()
         }
+        composeRule.onNodeWithTag("btn_close_pc_edit").performClick()
         field.assertTextEquals("draft")
         assertEquals(listOf("c", "v", "x", "z").map { KeyMessage(it, listOf(KeyModifier.CTRL)) }, sent)
     }
@@ -346,6 +359,7 @@ class KeyboardSheetTest {
         assertEquals("aa", preview())
         composeRule.onNodeWithTag("pc_edit").performClick()
         composeRule.onNodeWithTag("menu_backspace").performScrollTo().performClick()
+        composeRule.onNodeWithTag("btn_close_pc_edit").performClick()
         assertEquals("a", preview())
         session.value = "B"
         assertEquals("", preview())
@@ -387,12 +401,14 @@ class KeyboardSheetTest {
             )
         }
         composeRule.onNodeWithTag("pc_edit").performClick()
-        composeRule.onNodeWithText("Phone → PC").performClick()
+        composeRule.onNodeWithText("Phone to PC").performScrollTo().performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pc_edit_panel").assertDoesNotExist()
         assertEquals(listOf(true), transfers)
         composeRule.onNodeWithTag("pc_edit").performClick()
-        composeRule.onNodeWithText("PC → phone").performClick()
+        composeRule.onNodeWithText("PC to phone").performScrollTo().performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pc_edit_panel").assertDoesNotExist()
         assertEquals(listOf(true, false), transfers)
         feedback.value = "Copied to phone clipboard"
         composeRule.onNodeWithText("Copied to phone clipboard").assertIsDisplayed()
@@ -460,5 +476,125 @@ class KeyboardSheetTest {
         composeRule.mainClock.advanceTimeBy(100)
         assertEquals(List(2) { KeyMessage("backspace") }, attempts)
         composeRule.mainClock.autoAdvance = true
+    }
+
+    @Test
+    fun pcEditPanel_usesDedicatedEscapeIconDistinctTransferTilesBoundedScrollAndBackDismiss() {
+        assertNotEquals(EscapeIcon, UndoKeyIcon)
+        assertNotEquals(EscapeIcon.name, UndoKeyIcon.name)
+
+        var keyboardClosed = 0
+        var backDispatcher: OnBackPressedDispatcher? = null
+        composeRule.setContent {
+            PcRemoteTheme {
+                backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+                Box(Modifier.width(320.dp).height(340.dp)) {
+                    KeyboardSheet(
+                        hapticsEnabled = false,
+                        onSendMessage = { true },
+                        onClose = { keyboardClosed += 1 },
+                        clipboardAvailable = true,
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("pc_edit").performClick()
+        composeRule.onNodeWithTag("pc_edit_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("pc_edit").assertIsSelected()
+        composeRule.onNodeWithTag("btn_close_pc_edit").assertIsDisplayed()
+        composeRule.onNodeWithText("EDIT ACTIONS").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("CLIPBOARD TRANSFER").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(
+            "Replaces the destination clipboard once. Unencrypted transfer — avoid sensitive text.",
+        ).performScrollTo().assertIsDisplayed()
+        for (tag in listOf("transfer_phone_to_pc", "transfer_pc_to_phone")) {
+            val config = composeRule.onNodeWithTag(tag).performScrollTo().fetchSemanticsNode().config
+            assertFalse("Transfer tile $tag must not be toggle-selected", config.contains(SemanticsProperties.Selected))
+        }
+        composeRule.onNodeWithText("NAVIGATION & KEYS").performScrollTo().assertIsDisplayed()
+        for (tag in listOf("menu_up", "menu_left", "menu_down", "menu_right", "menu_escape", "menu_tab", "menu_backspace", "menu_enter")) {
+            composeRule.onNodeWithTag(tag).performScrollTo().assertIsDisplayed()
+        }
+
+        // Back closes PcEditPanel and returns to the keyboard panel instead of closing the sheet
+        composeRule.runOnIdle { requireNotNull(backDispatcher).onBackPressed() }
+        composeRule.onNodeWithTag("pc_edit_panel").assertDoesNotExist()
+        composeRule.onNodeWithTag("keyboard_sheet").assertIsDisplayed()
+        assertEquals(0, keyboardClosed)
+    }
+
+    @Test
+    fun pcEditPanel_arrowKeyHoldRepeatsAndStopsOnRelease() {
+        val transport = LoopbackMockTransport()
+        transport.connect("127.0.0.1", 9876, null)
+
+        composeRule.setContent {
+            PcRemoteTheme {
+                KeyboardSheet(hapticsEnabled = false, onSendMessage = transport::send, onClose = {})
+            }
+        }
+
+        composeRule.onNodeWithTag("pc_edit").performClick()
+        composeRule.onNodeWithTag("menu_left").performScrollTo()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithTag("menu_left").performTouchInput { down(center) }
+        composeRule.mainClock.advanceTimeBy(600L)
+        val leftCount = transport.getSentMessages().count { it == KeyMessage("left") }
+        assertTrue("Expected repeated left arrow inside PcEditPanel, got $leftCount", leftCount >= 4)
+        composeRule.onNodeWithTag("menu_left").performTouchInput { up() }
+        composeRule.mainClock.advanceTimeBy(50L)
+        val atRelease = transport.getSentMessages().size
+        composeRule.mainClock.advanceTimeBy(400L)
+        assertEquals(atRelease, transport.getSentMessages().size)
+        composeRule.mainClock.autoAdvance = true
+    }
+
+    @Test
+    fun pcEditPanel_preservesKeyboardControlsAtImeOpenHeight376dp() {
+        val sent = mutableListOf<ClientMessage>()
+        composeRule.setContent {
+            PcRemoteTheme {
+                Box(Modifier.width(390.dp).height(376.dp)) {
+                    KeyboardSheet(
+                        hapticsEnabled = false,
+                        onSendMessage = { sent.add(it); true },
+                        onClose = {},
+                        clipboardAvailable = true,
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("pc_edit").performClick()
+        composeRule.onNodeWithTag("pc_edit_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu_enter").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_close_keyboard").assertIsDisplayed()
+        composeRule.onNodeWithTag("keyboard_smart_input").assertIsDisplayed().performTextInput("hi")
+        composeRule.onNodeWithTag("keyboard_send_button").assertIsDisplayed().performClick()
+        assertEquals(listOf(TextMessage("hi"), KeyMessage("enter")), sent)
+    }
+
+    @Test
+    fun pcEditPanel_preservesKeyboardControlsAtShortLandscapeHeight160dp() {
+        val sent = mutableListOf<ClientMessage>()
+        composeRule.setContent {
+            PcRemoteTheme {
+                Box(Modifier.width(320.dp).height(160.dp)) {
+                    KeyboardSheet(
+                        hapticsEnabled = false,
+                        onSendMessage = { sent.add(it); true },
+                        onClose = {},
+                        clipboardAvailable = true,
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("pc_edit").performScrollTo().performClick()
+        composeRule.onNodeWithTag("btn_close_keyboard").assertIsDisplayed()
+        composeRule.onNodeWithTag("keyboard_smart_input").performScrollTo().assertIsDisplayed().performTextInput("ok")
+        composeRule.onNodeWithTag("keyboard_send_button").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(listOf(TextMessage("ok"), KeyMessage("enter")), sent)
     }
 }
