@@ -189,12 +189,14 @@ class MediaControlTest {
         assertEquals(chrome, vm.uiState.value.media.targetSession)
 
         vm.setMediaSheetOpen(true)
+        runPending()
+        assertEquals("opening the sheet asks at once", 2, mediaSent(transport).size)
         advance(RemoteViewModel.MEDIA_POLL_INTERVAL_MS)
-        assertEquals(2, mediaSent(transport).size)
+        assertEquals(3, mediaSent(transport).size)
 
         vm.setMediaSheetOpen(false)
         advance(RemoteViewModel.MEDIA_POLL_INTERVAL_MS)
-        assertEquals(3, mediaSent(transport).size)
+        assertEquals(4, mediaSent(transport).size)
         vm.sendMediaCommand(MediaSessionAction.PLAY_PAUSE)
         assertEquals(MediaSessionMessage(MediaSessionAction.PLAY_PAUSE, session = chrome.id), mediaSent(transport).last())
         assertEquals("paused", vm.uiState.value.media.targetSession?.status)

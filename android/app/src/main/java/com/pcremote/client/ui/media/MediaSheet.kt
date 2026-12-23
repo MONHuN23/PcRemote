@@ -86,14 +86,6 @@ fun MediaSheet(
 
     val ready = connected && media.supported && media.available && !media.loading
     val target = media.targetSession.takeIf { ready }
-    var nowMs by remember { mutableLongStateOf(monotonicMs()) }
-    LaunchedEffect(liveClock, target?.isPlaying, media.receivedAtMs) {
-        nowMs = if (liveClock) monotonicMs() else media.receivedAtMs
-        while (liveClock && target?.isPlaying == true) {
-            delay(500)
-            nowMs = if (liveClock) monotonicMs() else media.receivedAtMs
-        }
-    }
 
     val blocked = LocalBlocked.current
     var showVideoControls by rememberSaveable { mutableStateOf(false) }
@@ -173,7 +165,7 @@ fun MediaSheet(
                     Text(message, Modifier.testTag("media_message"), style = Detail)
                 }
                 if (target != null) {
-                    NowPlaying(target, mediaPositionNow(target, media.receivedAtMs, nowMs))
+                    NowPlaying(target, media.receivedAtMs, liveClock)
                 }
                 key(target?.id) {
                     Transport(target, width) { action, offset -> if (onCommand(action, offset)) tick() }
@@ -376,7 +368,7 @@ internal fun statusLabel(s: MediaSessionInfo): String = when (s.status) {
 }
 
 @Composable
-private fun NowPlaying(target: MediaSessionInfo, position: Double?) {
+private fun NowPlaying(target: MediaSessionInfo, receivedAtMs: Long, liveClock: Boolean) {
     Column {
         Text("${target.app} · ${statusLabel(target)}", Modifier.testTag("media_status"), TextSecondary,
             style = Detail)
@@ -398,7 +390,24 @@ private fun NowPlaying(target: MediaSessionInfo, position: Double?) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        val duration = target.duration
+        Progress(target, receivedAtMs, liveClock)
+    }
+}
+
+/** Owns the clock, so only this row is redrawn twice a second. */
+@Composable
+private fun Progress(target: MediaSessionInfo, receivedAtMs: Long, liveClock: Boolean) {
+    var nowMs by remember { mutableLongStateOf(if (liveClock) monotonicMs() else receivedAtMs) }
+    LaunchedEffect(liveClock, target.isPlaying, receivedAtMs) {
+        nowMs = if (liveClock) monotonicMs() else receivedAtMs
+        while (liveClock && target.isPlaying) {
+            delay(500)
+            nowMs = monotonicMs()
+        }
+    }
+    val position = mediaPositionNow(target, receivedAtMs, nowMs)
+    val duration = target.duration
+    Column {
         if (position != null && duration != null && duration > 0) {
             val fraction = (position / duration).toFloat().coerceIn(0f, 1f)
             Box(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp).height(4.dp)

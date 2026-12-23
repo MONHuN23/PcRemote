@@ -84,6 +84,8 @@ data class DisplayUiState(
     val locked: String? = null,
     /** Result of the last display command. */
     val lastResult: String? = null,
+    /** Counts results, so the same error twice is shown twice. */
+    val resultCount: Int = 0,
 ) {
     /** More than one display: worth a button in the top bar. */
     val hasChoice: Boolean get() = supported && available && displays.size > 1
@@ -97,6 +99,8 @@ data class UiState(
     val discoveredHosts: List<DiscoveredHost> = emptyList(),
     val isScanning: Boolean = false,
     val scanFailed: Boolean = false,
+    /** The lost PC's name answered at another address: offered to the user, never used by itself. */
+    val movedHost: DiscoveredHost? = null,
     val sensitivity: Float = 1.0f,
     val scrollSpeed: Float = 1.0f,
     val naturalScroll: Boolean = true,
@@ -200,6 +204,7 @@ class RemoteViewModel(
     private var wasPausedByLifecycle = false
     private var previousConnectionState: ConnectionState = ConnectionState.Disconnected
     private var discoverJob: Job? = null
+    private var findMovedJob: Job? = null
     private var mediaPollJob: Job? = null
     private var reportedDisplays: List<DisplayInfo> = emptyList()
     private var renameUnsupported = false
@@ -303,10 +308,19 @@ class RemoteViewModel(
                             errorMessage = newState.errorMessage,
                         )
 
+                        // The saved PIN stays until the user agrees to go on without it.
+                        is ConnectionState.NoPinConfirmation -> state.copy(
+                            connectionState = newState,
+                            isConnectionSheetOpen = true,
+                            isSettingsSheetOpen = false,
+                            errorMessage = null,
+                        )
+
                         is ConnectionState.Connected -> state.copy(
                             connectionState = newState,
                             isConnectionSheetOpen = false,
                             errorMessage = null,
+                            movedHost = null,
                         )
 
                         is ConnectionState.ReplacedElsewhere -> state.copy(
@@ -337,7 +351,7 @@ class RemoteViewModel(
                     val target = _uiState.value
                     val verified = candidatePin
                     target.currentHost?.let { host ->
-                        launch { settingsStore.saveLastHost(host, target.currentPort, verified) }
+                        launch { settingsStore.saveLastHost(host, target.currentPort, verified, newState.hostname) }
                     }
                     sendTransportMessage(currentConfig())
                     // Ask for the PC's displays once: the top bar shows a Displays button for 2+.
@@ -347,6 +361,36 @@ class RemoteViewModel(
                     sendTransportMessage(GetDisplaysMessage)
                 }
                 updateMediaPolling()
+                if (newState == ConnectionState.Reconnecting(FIND_MOVED_PC_ATTEMPT)) findMovedPc()
+            }
+        }
+    }
+
+    /**
+     * The router may have given the PC a new address: look for its name once per outage.
+     * A name is easy to fake, so the user decides, and the saved PIN never goes to the new address.
+     */
+    private fun findMovedPc() {
+        val host = _uiState.value.currentHost
+        val port = _uiState.value.currentPort
+        val name = latestSettings.lastHostname
+        if (name.isNullOrBlank() || latestSettings.lastHost != host || latestSettings.lastPort != port) return
+        findMovedJob?.cancel()
+        findMovedJob = viewModelScope.launch {
+            val hosts = try {
+                discoverHostsFn()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                return@launch
+            }
+            val found = hosts.filter { it.hostname == name }.distinctBy { it.host to it.port }.singleOrNull() ?: return@launch
+            if (found.host == host && found.port == port) return@launch
+            _uiState.update {
+                val stillLost = it.connectionState is ConnectionState.Reconnecting ||
+                    it.connectionState == ConnectionState.Connecting
+                if (!stillLost || it.currentHost != host || it.currentPort != port) return@update it
+                it.copy(movedHost = found, discoveredHosts = hosts, isConnectionSheetOpen = true, isSettingsSheetOpen = false)
             }
         }
     }
@@ -485,6 +529,11 @@ class RemoteViewModel(
         reconnect()
     }
 
+    /** Wi-Fi is back: don't sit out the rest of the reconnect wait. */
+    fun onNetworkAvailable() = transport.retryNow()
+
+    fun acceptNoPin() = transport.acceptNoPin()
+
     fun discoverHosts() {
         discoverJob?.cancel()
         _uiState.update { it.copy(isScanning = true, scanFailed = false) }
@@ -534,6 +583,7 @@ class RemoteViewModel(
                 currentHost = trimmedHost,
                 currentPort = port,
                 errorMessage = null,
+                movedHost = null,
             )
         }
 
@@ -559,6 +609,7 @@ class RemoteViewModel(
     fun disconnect() {
         leaveContext()
         wasPausedByLifecycle = false
+        _uiState.update { it.copy(movedHost = null) }
         transport.disconnect()
     }
 
@@ -632,6 +683,10 @@ class RemoteViewModel(
                 isDisplaySheetOpen = it.isDisplaySheetOpen && !open,
                 media = if (open) it.media.copy(loading = it.media.receivedAtMs == 0L, lastResult = null) else it.media,
             )
+        }
+        if (open) { // show the current state at once, not at the next slow idle poll
+            mediaPollJob?.cancel()
+            updateMediaPolling()
         }
     }
 
@@ -779,21 +834,23 @@ class RemoteViewModel(
             val target = pinned ?: msg.target
             // A command's result stays visible for a few seconds, not just until the next poll.
             val keepOld = now - state.media.lastResultAtMs < MEDIA_RESULT_SHOWN_MS
-            state.copy(
-                media = state.media.copy(
-                    supported = true,
-                    available = msg.available,
-                    canTargetFullscreen = msg.canTargetFullscreen,
-                    loading = false,
-                    sessions = msg.sessions,
-                    target = target,
-                    videoFullscreen = msg.videoFullscreen.takeIf { target != null && target == msg.target },
-                    pinnedSession = pinned,
-                    lastResult = msg.result ?: state.media.lastResult.takeIf { keepOld },
-                    lastResultAtMs = if (msg.result != null) now else state.media.lastResultAtMs,
-                    receivedAtMs = now,
-                ),
+            val media = state.media.copy(
+                supported = true,
+                available = msg.available,
+                canTargetFullscreen = msg.canTargetFullscreen,
+                loading = false,
+                sessions = msg.sessions,
+                target = target,
+                videoFullscreen = msg.videoFullscreen.takeIf { target != null && target == msg.target },
+                pinnedSession = pinned,
+                lastResult = msg.result ?: state.media.lastResult.takeIf { keepOld },
+                lastResultAtMs = if (msg.result != null) now else state.media.lastResultAtMs,
+                receivedAtMs = now,
             )
+            // Nothing plays and nothing changed: keep the old object, so the screen isn't redrawn.
+            val same = media.sessions.none { it.isPlaying } &&
+                media.copy(receivedAtMs = state.media.receivedAtMs) == state.media
+            if (same) state else state.copy(media = media)
         }
     }
 
@@ -886,7 +943,7 @@ class RemoteViewModel(
         if (nickname != null && nickname.codePointCount(0, nickname.length) > ProtocolConstants.MAX_DISPLAY_NICKNAME_LENGTH) return
 
         if (!sendTransportMessage(RenameDisplayMessage(id, nickname))) {
-            _uiState.update { it.copy(displays = it.displays.copy(lastResult = "failed")) }
+            _uiState.update { it.copy(displays = it.displays.copy(lastResult = "failed", resultCount = it.displays.resultCount + 1)) }
             return
         }
         _uiState.update { state ->
@@ -901,7 +958,8 @@ class RemoteViewModel(
 
     private fun onDisplays(msg: DisplaysMessage) {
         if (!msg.available && msg.result == "failed" && _uiState.value.displays.displays.isNotEmpty()) {
-            _uiState.update { it.copy(displays = it.displays.copy(loading = false, lastResult = "failed")) }
+            _uiState.update { it.copy(displays = it.displays.copy(loading = false, lastResult = "failed",
+                resultCount = it.displays.resultCount + 1)) }
             return
         }
         reportedDisplays = if (renameUnsupported) msg.displays.map { it.copy(canRename = false) } else msg.displays
@@ -914,6 +972,7 @@ class RemoteViewModel(
                     displays = reportedDisplays,
                     locked = msg.locked,
                     lastResult = msg.result ?: it.displays.lastResult,
+                    resultCount = it.displays.resultCount + if (msg.result != null) 1 else 0,
                 ),
             )
         }
@@ -936,7 +995,14 @@ class RemoteViewModel(
     private fun isMediaUnsupportedError(msg: ErrorMessage): Boolean =
         msg.code == "UNKNOWN_TYPE" && msg.message.contains("media_session")
 
-    /** Keep playback controls current while the app is connected in the foreground. */
+    private fun mediaBusy(): Boolean = _uiState.value.let { state ->
+        state.isMediaSheetOpen || state.media.sessions.any { it.isPlaying }
+    }
+
+    /**
+     * Keep playback controls current while the app is connected in the foreground:
+     * every 1.5 s while something plays or the media sheet is open, otherwise every 5 s.
+     */
     private fun updateMediaPolling() {
         val state = _uiState.value
         val session = (state.connectionState as? ConnectionState.Connected)?.sessionId
@@ -953,6 +1019,7 @@ class RemoteViewModel(
                     session,
                 )
                 delay(MEDIA_POLL_INTERVAL_MS)
+                if (!mediaBusy()) delay(MEDIA_IDLE_POLL_INTERVAL_MS - MEDIA_POLL_INTERVAL_MS)
             }
         }
     }
@@ -1037,6 +1104,10 @@ class RemoteViewModel(
 
     companion object {
         const val MEDIA_POLL_INTERVAL_MS = 1500L
+        const val MEDIA_IDLE_POLL_INTERVAL_MS = 5000L
+
+        /** Reconnect attempt that also looks for the PC at a new address. */
+        const val FIND_MOVED_PC_ATTEMPT = 4
         const val MEDIA_RESULT_SHOWN_MS = 4000L
 
         /** No automatic re-open this soon after the user closed the keyboard sheet. */

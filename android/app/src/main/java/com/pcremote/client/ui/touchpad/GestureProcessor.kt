@@ -234,7 +234,10 @@ class GestureProcessor(
                     else -> now
                 }
                 canEmitTwoFingerTapOnAllUp = false
+                // A click still waiting for a second tap was really made: send it first.
+                if (dragLockEnabled && (hasLastTap || isDoubleTapCandidate)) emitClick(events)
                 hasLastTap = false
+                isDoubleTapCandidate = false
                 if (pressedCount == 3 && eligible && now - threeStartedMs < TWO_FINGER_TAP_MAX_MS) {
                     threeStarts = pressedPointers
                     threeTapPossible = true
@@ -499,10 +502,9 @@ class GestureProcessor(
 
                             val span = twoFingerSpanMm(ptrA, ptrB)
                             val spanChange = abs(span - zoomStepSpanMm)
-                            val centerTravel = hypot(
-                                pxToMmX((ptrA.xPx - fingerAStartXpx + ptrB.xPx - fingerBStartXpx) * 0.5f),
-                                pxToMmY((ptrA.yPx - fingerAStartYpx + ptrB.yPx - fingerBStartYpx) * 0.5f),
-                            )
+                            val centerDxMm = pxToMmX((ptrA.xPx - fingerAStartXpx + ptrB.xPx - fingerBStartXpx) * 0.5f)
+                            val centerDyMm = pxToMmY((ptrA.yPx - fingerAStartYpx + ptrB.yPx - fingerBStartYpx) * 0.5f)
+                            val centerTravel = hypot(centerDxMm, centerDyMm)
                             val travelA = hypot(pxToMmX(ptrA.xPx - fingerAStartXpx), pxToMmY(ptrA.yPx - fingerAStartYpx))
                             val travelB = hypot(pxToMmX(ptrB.xPx - fingerBStartXpx), pxToMmY(ptrB.yPx - fingerBStartYpx))
                             val anchoredPinch = minOf(travelA, travelB) < ANCHOR_MAX_MM &&
@@ -513,9 +515,6 @@ class GestureProcessor(
                                 emitZoomSteps(span, events)
                                 continue
                             }
-
-                            val avgDxMm = (pxToMmX(ptrA.xPx - fingerAPrevXpx) + pxToMmX(ptrB.xPx - fingerBPrevXpx)) * 0.5f
-                            val avgDyMm = (pxToMmY(ptrA.yPx - fingerAPrevYpx) + pxToMmY(ptrB.yPx - fingerBPrevYpx)) * 0.5f
 
                             fingerAPrevXpx = ptrA.xPx
                             fingerAPrevYpx = ptrA.yPx
@@ -529,7 +528,8 @@ class GestureProcessor(
                             ) {
                                 state = State.TWO_FINGER_SCROLL
                                 canEmitTwoFingerTapOnAllUp = false
-                                val (sdx, sdy) = computeScrollDelta(avgDxMm, avgDyMm, scrollSpeed, naturalScroll)
+                                // Include the distance used to tell a scroll from a tap.
+                                val (sdx, sdy) = computeScrollDelta(centerDxMm, centerDyMm, scrollSpeed, naturalScroll)
                                 scrollDx += sdx
                                 scrollDy += sdy
                             }

@@ -30,7 +30,13 @@ import com.pcremote.client.ui.theme.*
 internal fun widths(style: TextStyle = Action): (String) -> Dp {
     val measure = rememberTextMeasurer()
     val density = LocalDensity.current
-    return { with(density) { measure.measure(it, style, maxLines = 1).size.width.toDp() } }
+    return remember(measure, density, style) {
+        val known = HashMap<String, Dp>()
+        val width: (String) -> Dp = { text ->
+            known.getOrPut(text) { with(density) { measure.measure(text, style, maxLines = 1).size.width.toDp() } }
+        }
+        width
+    }
 }
 
 @Composable
@@ -100,6 +106,7 @@ internal val ConnectionState.status get() = when (this) {
     is ConnectionState.Authenticating -> "Authenticating"
     is ConnectionState.Reconnecting -> "Reconnecting"
     is ConnectionState.PinRequired -> "PIN required"
+    is ConnectionState.NoPinConfirmation -> "PIN is off"
     ConnectionState.ReplacedElsewhere -> "Connected elsewhere"
     ConnectionState.Disconnected -> "Disconnected"
 }
@@ -108,6 +115,7 @@ internal val UiState.hostname get() = when (val c = connectionState) {
     is ConnectionState.Connected -> c.hostname
     is ConnectionState.Authenticating -> c.hostname
     is ConnectionState.PinRequired -> c.hostname
+    is ConnectionState.NoPinConfirmation -> c.hostname
     else -> null
 } ?: currentHost
 

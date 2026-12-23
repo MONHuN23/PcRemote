@@ -16,6 +16,8 @@ sealed interface ConnectionState {
         val clipboardText: Boolean = false,
     ) : ConnectionState
     data class PinRequired(val hostname: String? = null, val errorMessage: String? = null) : ConnectionState
+    /** A PC we have a PIN for says it needs none: nothing is sent until the user agrees. */
+    data class NoPinConfirmation(val hostname: String? = null) : ConnectionState
     data object ReplacedElsewhere : ConnectionState
     data class Reconnecting(val attempt: Int) : ConnectionState
 }
@@ -25,6 +27,10 @@ interface RemoteTransport {
     val incomingMessages: Flow<ServerMessage>
     fun connect(host: String, port: Int, pin: String?)
     fun submitPin(pin: String)
+    /** Answer to [ConnectionState.NoPinConfirmation]: connect without a PIN. */
+    fun acceptNoPin()
+    /** The network is back: end a reconnect wait early. Does nothing in any other state. */
+    fun retryNow() {}
     fun disconnect(expectedSession: String? = null)
     fun send(message: ClientMessage, expectedSession: String? = null): Boolean
 }

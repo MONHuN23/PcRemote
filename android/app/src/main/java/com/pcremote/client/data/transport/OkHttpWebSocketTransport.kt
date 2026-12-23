@@ -10,10 +10,14 @@ import com.pcremote.client.protocol.ErrorMessage
 import com.pcremote.client.protocol.FocusMessage
 import com.pcremote.client.protocol.HelloMessage
 import com.pcremote.client.protocol.MediaStateMessage
+import com.pcremote.client.protocol.MoveMessage
+import com.pcremote.client.protocol.PingMessage
 import com.pcremote.client.protocol.PongMessage
 import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.protocol.ProtocolJson
+import com.pcremote.client.protocol.ScrollMessage
 import com.pcremote.client.protocol.ServerMessage
+import com.pcremote.client.protocol.bounded
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +48,7 @@ class OkHttpWebSocketTransport(
     private val backoffDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val backoffDelaysMs: List<Long> = DEFAULT_BACKOFF_DELAYS_MS,
     private val connector: WebSocketConnector = defaultConnector(),
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) : RemoteTransport {
 
     private val lock = Any()
@@ -69,12 +74,17 @@ class OkHttpWebSocketTransport(
     private var currentHostname: String? = null
     private var lastAuthErrorMessage: String? = null
 
+    /** When the unanswered ping was sent; null = none outstanding. */
+    private var pingSentAtMs: Long? = null
+    private var pingJob: Job? = null
+
     override fun connect(host: String, port: Int, pin: String?) {
         val oldSocket: WebSocket?
         val gen: Long
         synchronized(lock) {
             reconnectJob?.cancel()
             reconnectJob = null
+            stopPingLocked()
             oldSocket = activeSocket
             activeSocket = null
             activeGen += 1L
@@ -125,6 +135,32 @@ class OkHttpWebSocketTransport(
         }
     }
 
+    override fun acceptNoPin() {
+        val host: String
+        val port: Int
+        synchronized(lock) {
+            if (_connectionState.value !is ConnectionState.NoPinConfirmation) return
+            host = targetHost ?: return
+            port = targetPort
+        }
+        connect(host, port, null)
+    }
+
+    override fun retryNow() {
+        val host: String
+        val port: Int
+        val gen: Long
+        synchronized(lock) {
+            if (_connectionState.value !is ConnectionState.Reconnecting) return
+            host = targetHost ?: return
+            port = targetPort
+            reconnectJob?.cancel()
+            reconnectAttempt = 0
+            gen = beginAttemptLocked(activeGen) ?: return
+        }
+        openWebSocket(host, port, gen)
+    }
+
     override fun disconnect(expectedSession: String?) {
         val socketToClose: WebSocket?
         synchronized(lock) {
@@ -136,6 +172,7 @@ class OkHttpWebSocketTransport(
             reconnectAttempt = 0
             reconnectJob?.cancel()
             reconnectJob = null
+            stopPingLocked()
             activeGen += 1L
             socketToClose = activeSocket
             activeSocket = null
@@ -149,6 +186,11 @@ class OkHttpWebSocketTransport(
             val state = _connectionState.value
             if (expectedSession != null && (state as? ConnectionState.Connected)?.sessionId != expectedSession) return false
             if (state !is ConnectionState.Connected) return false
+            // The PC stopped answering. Old movement is worthless later, so don't queue it.
+            // Everything else (releases, clicks, keys, text) still goes out.
+            if ((message is MoveMessage || message is ScrollMessage) &&
+                pingSentAtMs?.let { clockMs() - it > STALE_AFTER_MS } == true
+            ) return true
             activeSocket ?: return false
         }
         val encoded = ProtocolJson.encodeToString(ClientMessage.serializer(), message)
@@ -181,6 +223,42 @@ class OkHttpWebSocketTransport(
         }
     }
 
+    /** Ping once a second; a PC silent for [DEAD_AFTER_MS] gets the socket cut, so onFailure reconnects. */
+    private fun startPingLocked(socket: WebSocket) {
+        stopPingLocked()
+        pingJob = scope.launch(backoffDispatcher) {
+            while (true) {
+                delay(PING_INTERVAL_MS)
+                val now = clockMs()
+                val sentAt = synchronized(lock) {
+                    if (activeSocket !== socket) return@launch
+                    pingSentAtMs.also { if (it == null) pingSentAtMs = now }
+                }
+                if (sentAt == null) {
+                    socket.send(ProtocolJson.encodeToString(ClientMessage.serializer(), PingMessage(ts = now)))
+                } else if (now - sentAt > DEAD_AFTER_MS) {
+                    socket.cancel()
+                    return@launch
+                }
+            }
+        }
+    }
+
+    private fun stopPingLocked() {
+        pingJob?.cancel()
+        pingJob = null
+        pingSentAtMs = null
+    }
+
+    /** Turns the reconnect wait of [scheduledGen] into an attempt; null if it was superseded. */
+    private fun beginAttemptLocked(scheduledGen: Long): Long? {
+        if (activeGen != scheduledGen || manualDisconnect || reconnectHalted) return null
+        reconnectJob = null
+        activeGen += 1L
+        _connectionState.value = ConnectionState.Connecting
+        return activeGen
+    }
+
     private fun scheduleReconnectLocked() {
         val host = targetHost ?: return
         val port = targetPort
@@ -199,15 +277,7 @@ class OkHttpWebSocketTransport(
         _connectionState.value = ConnectionState.Reconnecting(attempt)
         reconnectJob = scope.launch(backoffDispatcher) {
             delay(delayMs)
-            val nextGen: Long? = synchronized(lock) {
-                if (activeGen != scheduledGen || manualDisconnect || reconnectHalted) {
-                    null
-                } else {
-                    activeGen += 1L
-                    _connectionState.value = ConnectionState.Connecting
-                    activeGen
-                }
-            }
+            val nextGen = synchronized(lock) { beginAttemptLocked(scheduledGen) }
             if (nextGen != null) {
                 openWebSocket(host, port, nextGen)
             }
@@ -228,8 +298,9 @@ class OkHttpWebSocketTransport(
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            if (text.length > MAX_MESSAGE_CHARS) return
             val msg = try {
-                ProtocolJson.decodeFromString(ServerMessage.serializer(), text)
+                ProtocolJson.decodeFromString(ServerMessage.serializer(), text).bounded()
             } catch (_: Exception) {
                 return
             }
@@ -245,9 +316,15 @@ class OkHttpWebSocketTransport(
                 when (msg) {
                     is HelloMessage -> {
                         requiresPin = msg.authRequired
-                        if (!requiresPin) targetPin = null
                         currentHostname = msg.hostname
-                        if (!msg.authRequired) {
+                        if (!msg.authRequired && !targetPin.isNullOrBlank()) {
+                            reconnectHalted = true
+                            activeGen += 1L // ignores the auth_ok that follows at once
+                            activeSocket = null
+                            _connectionState.value = ConnectionState.NoPinConfirmation(msg.hostname)
+                            socketToCloseForPin = webSocket
+                        } else if (!msg.authRequired) {
+                            targetPin = null
                             _connectionState.value = ConnectionState.Authenticating(msg.hostname)
                         } else if (!targetPin.isNullOrBlank()) {
                             _connectionState.value = ConnectionState.Authenticating(msg.hostname)
@@ -292,9 +369,12 @@ class OkHttpWebSocketTransport(
                             pinAuthenticated = requiresPin,
                             clipboardText = requiresPin && msg.clipboardText,
                         )
+                        startPingLocked(webSocket)
                     }
 
-                    is ClipboardResultMessage, is PongMessage, is FocusMessage, is MediaStateMessage, is DisplaysMessage -> Unit
+                    is PongMessage -> pingSentAtMs = null
+
+                    is ClipboardResultMessage, is FocusMessage, is MediaStateMessage, is DisplaysMessage -> Unit
                 }
                 _incomingMessages.tryEmit(gen to msg)
             }
@@ -325,6 +405,7 @@ class OkHttpWebSocketTransport(
                 if (gen != activeGen) return
                 closedGen = gen
                 activeSocket = null
+                stopPingLocked()
                 if (manualDisconnect) {
                     _connectionState.value = ConnectionState.Disconnected
                     return
@@ -361,6 +442,7 @@ class OkHttpWebSocketTransport(
                 if (gen != activeGen) return
                 closedGen = gen
                 activeSocket = null
+                stopPingLocked()
                 if (manualDisconnect || reconnectHalted) return
                 scheduleReconnectLocked()
             }
@@ -369,6 +451,17 @@ class OkHttpWebSocketTransport(
 
     companion object {
         val DEFAULT_BACKOFF_DELAYS_MS: List<Long> = listOf(500L, 1000L, 2000L, 5000L)
+
+        const val PING_INTERVAL_MS = 1000L
+
+        /** No pong for this long: drop movement instead of letting it arrive in a burst. */
+        const val STALE_AFTER_MS = 700L
+
+        /** No pong for this long: the link is dead. Slow PC commands may delay a pong, so not shorter. */
+        const val DEAD_AFTER_MS = 5000L
+
+        /** Far above anything a real PC sends. */
+        const val MAX_MESSAGE_CHARS = 262_144
 
         fun defaultClientName(): String {
             return try {

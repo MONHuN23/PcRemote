@@ -1,5 +1,10 @@
 package com.pcremote.client
 
+import com.pcremote.client.protocol.ScrollMessage
+import com.pcremote.client.protocol.MouseButtonMessage
+import com.pcremote.client.protocol.MouseButton
+import com.pcremote.client.protocol.MouseAction
+import com.pcremote.client.data.transport.NoDelaySocketFactory
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.LoopbackMockTransport
 import com.pcremote.client.data.transport.OkHttpWebSocketTransport
@@ -64,7 +69,7 @@ class TransportTest {
         }
 
         override fun cancel() {
-            isClosed = true
+            simulateFailure(IOException("Canceled"))
         }
 
         fun receiveServer(msg: ServerMessage) {
@@ -101,7 +106,23 @@ class TransportTest {
             clientName = "TestPhone",
             backoffDispatcher = dispatcher,
             connector = connector,
+            clockMs = { testScheduler.currentTime },
         )
+    }
+
+    private fun FakeWebSocket.sent() = sentTexts.map { ProtocolJson.decodeFromString(ClientMessage.serializer(), it) }
+
+    private fun TestScope.advance(ms: Long) {
+        testScheduler.advanceTimeBy(ms)
+        testScheduler.runCurrent()
+    }
+
+    private fun TestScope.connected(connector: RecordingConnector): OkHttpWebSocketTransport {
+        val transport = createTransport(connector)
+        transport.connect("192.168.1.50", 9876, null)
+        connector.latest.receiveServer(HelloMessage(1, "TV-PC", false))
+        connector.latest.receiveServer(AuthOkMessage("s1"))
+        return transport
     }
 
     @Test
@@ -369,5 +390,128 @@ class TransportTest {
         mock.disconnect()
         assertEquals(ConnectionState.Disconnected, mock.connectionState.value)
         collectJob.cancel()
+    }
+
+    @Test
+    fun fe04_socketsDisableNagle() {
+        NoDelaySocketFactory.createSocket().use { assertTrue(it.tcpNoDelay) }
+    }
+
+    @Test
+    fun fe11_silentPcDropsOldMovementThenReconnects() = runTest {
+        val connector = RecordingConnector()
+        val transport = connected(connector)
+        val ws = connector.latest
+
+        advance(1000)
+        assertEquals(1, ws.sent().count { it is PingMessage })
+        advance(600) // a slow answer is no reason to drop anything yet
+        assertTrue(transport.send(MoveMessage(1f, 1f, 8)))
+        assertEquals(1, ws.sent().count { it is MoveMessage })
+
+        advance(200)
+        val release = MouseButtonMessage(MouseButton.LEFT, MouseAction.UP)
+        assertTrue("dropped, but not an error", transport.send(MoveMessage(2f, 2f, 8)))
+        assertTrue(transport.send(ScrollMessage(0f, 1f)))
+        assertTrue(transport.send(release))
+        assertEquals(1, ws.sent().count { it is MoveMessage })
+        assertTrue(ws.sent().none { it is ScrollMessage })
+        assertEquals(release, ws.sent().last())
+
+        advance(4000)
+        assertTrue(transport.connectionState.value is ConnectionState.Connected)
+        advance(1300)
+        assertEquals(ConnectionState.Reconnecting(1), transport.connectionState.value)
+        assertEquals("one unanswered ping at a time", 1, ws.sent().count { it is PingMessage })
+    }
+
+    @Test
+    fun fe11_answeredPingsKeepTheSessionAndStopWithIt() = runTest {
+        val connector = RecordingConnector()
+        val transport = connected(connector)
+        val ws = connector.latest
+        repeat(20) {
+            advance(1000)
+            ws.receiveServer(PongMessage(1))
+        }
+        assertTrue(transport.connectionState.value is ConnectionState.Connected)
+        assertEquals(20, ws.sent().count { it is PingMessage })
+        transport.disconnect()
+        advance(20_000)
+        assertEquals(20, ws.sent().count { it is PingMessage })
+        assertEquals(ConnectionState.Disconnected, transport.connectionState.value)
+    }
+
+    @Test
+    fun fe13_retryNowEndsTheWaitAndIsIgnoredOtherwise() = runTest {
+        val connector = RecordingConnector()
+        val transport = createTransport(connector)
+        transport.retryNow()
+        assertEquals(ConnectionState.Disconnected, transport.connectionState.value)
+        assertEquals(0, connector.connections.size)
+
+        transport.connect("192.168.1.50", 9876, null)
+        repeat(3) {
+            connector.latest.simulateFailure()
+            advance(5000)
+        }
+        connector.latest.simulateFailure()
+        assertEquals(ConnectionState.Reconnecting(4), transport.connectionState.value)
+        transport.retryNow()
+        assertEquals(ConnectionState.Connecting, transport.connectionState.value)
+        assertEquals(5, connector.connections.size)
+        advance(10_000) // the cancelled wait must not open a second socket
+        assertEquals(5, connector.connections.size)
+
+        connector.latest.receiveServer(HelloMessage(1, "TV-PC", false))
+        connector.latest.receiveServer(AuthOkMessage("s1"))
+        transport.retryNow()
+        assertEquals(ConnectionState.Connected("TV-PC", "s1"), transport.connectionState.value)
+        assertEquals(5, connector.connections.size)
+        connector.latest.simulateFailure()
+        assertEquals("attempts start over", ConnectionState.Reconnecting(1), transport.connectionState.value)
+
+        transport.connect("192.168.1.50", 9876, null)
+        connector.latest.receiveServer(HelloMessage(1, "TV-PC", true))
+        transport.retryNow()
+        assertTrue(transport.connectionState.value is ConnectionState.PinRequired)
+    }
+
+    @Test
+    fun sec03_pcThatStopsAskingForThePinNeedsConsent() = runTest {
+        val connector = RecordingConnector()
+        val transport = createTransport(connector)
+        transport.connect("192.168.1.50", 9876, "4829")
+        val first = connector.latest
+        first.receiveServer(HelloMessage(1, "TV-PC", false))
+        first.receiveServer(AuthOkMessage("s1"))
+        assertEquals(ConnectionState.NoPinConfirmation("TV-PC"), transport.connectionState.value)
+        assertTrue(first.isClosed)
+        assertTrue("nothing is sent, least of all the PIN", first.sentTexts.isEmpty())
+        advance(30_000)
+        assertEquals(1, connector.connections.size)
+
+        transport.acceptNoPin()
+        connector.latest.receiveServer(HelloMessage(1, "TV-PC", false))
+        connector.latest.receiveServer(AuthOkMessage("s2"))
+        assertEquals(ConnectionState.Connected("TV-PC", "s2"), transport.connectionState.value)
+
+        // The consent also covers automatic reconnects.
+        connector.latest.simulateFailure()
+        advance(500)
+        connector.latest.receiveServer(HelloMessage(1, "TV-PC", false))
+        connector.latest.receiveServer(AuthOkMessage("s3"))
+        assertEquals(ConnectionState.Connected("TV-PC", "s3"), transport.connectionState.value)
+    }
+
+    @Test
+    fun sec13_oversizedMessageIsIgnored() = runTest {
+        val connector = RecordingConnector()
+        val transport = createTransport(connector)
+        transport.connect("192.168.1.50", 9876, null)
+        connector.latest.receiveServer(HelloMessage(1, "x".repeat(300_000), false))
+        assertEquals(ConnectionState.Connecting, transport.connectionState.value)
+        connector.latest.receiveServer(HelloMessage(1, "x".repeat(1000), false))
+        assertEquals(ConnectionState.Authenticating("x".repeat(64)), transport.connectionState.value)
     }
 }

@@ -5,6 +5,7 @@ import com.pcremote.client.protocol.DiscoverProbe
 import com.pcremote.client.protocol.DiscoveryMessage
 import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.protocol.ProtocolJson
+import com.pcremote.client.protocol.boundedHostname
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -102,7 +103,7 @@ class UdpDiscoveryClient(
             for (end in ends) {
                 probe()
                 val deadline = start + end
-                while (true) {
+                while (discovered.size < MAX_RESULTS) {
                     val remainingMs = deadline - clockMs()
                     if (remainingMs <= 0L) break
 
@@ -127,7 +128,8 @@ class UdpDiscoveryClient(
 
                     if (msg is AnnounceReply &&
                         msg.app == ProtocolConstants.APP_NAME &&
-                        msg.version == ProtocolConstants.PROTOCOL_VERSION
+                        msg.version == ProtocolConstants.PROTOCOL_VERSION &&
+                        msg.wsPort in 1..65535
                     ) {
                         val rawAddress = packet.address?.hostAddress ?: continue
                         val cleanHost = rawAddress.substringBefore('%')
@@ -137,7 +139,7 @@ class UdpDiscoveryClient(
                             DiscoveredHost(
                                 host = cleanHost,
                                 port = msg.wsPort,
-                                hostname = msg.hostname,
+                                hostname = boundedHostname(msg.hostname),
                                 authRequired = msg.authRequired,
                             ),
                         )
@@ -150,6 +152,7 @@ class UdpDiscoveryClient(
     }
 }
 
+private const val MAX_RESULTS = 32
 private val PROBE_AT_MS = listOf(0L, 300L, 700L)
 
 fun defaultBroadcastAddresses(): List<InetAddress> {

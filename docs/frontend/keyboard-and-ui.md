@@ -9,11 +9,11 @@
 Reuses Android's native IME (Gboard / Samsung Keyboard) — **no custom soft keyboard layout**. Docks cleanly above the IME so part of the touchpad remains usable.
 
 ### Two Input Modes
-Smart keeps a local draft for swipe, prediction and dictation. **Send** queues text and optionally Enter (on by default). A rejected chunk leaves the unsent suffix in the field. If only Enter failed, tap Send with an empty draft and Enter enabled. Automatic focus loss preserves a draft. Switching PCs discards it.
+Smart keeps a local draft for swipe, prediction and dictation. **Send** queues text and optionally Enter (on by default). A rejected chunk leaves the unsent suffix in the field. If only Enter failed, tap Send with an empty draft and Enter enabled. Automatic focus loss preserves a draft. Switching PCs discards it. The draft, the mode and the Enter choice survive rotation.
 
-**Live** sends ordinary typing immediately and waits for composing text to commit. **Typed here** estimates the last 128 code points locally. It cannot track the PC document or caret. Hide clears the preview. Show resumes it for subsequent typing.
+**Live** sends ordinary typing immediately and waits for composing text to commit. **Typed here** estimates the last 128 code points locally. It cannot track the PC document or caret. Hide clears the preview. Show resumes it for subsequent typing. While hidden, the field asks for a password keyboard, so the keyboard app shouldn't suggest or learn the text. An unfinished word is sent once before the switch.
 
-**PC edit** sends Copy, Paste, Cut or Undo to the focused PC app. **Phone → PC** and **PC → phone** replace the destination clipboard once. Wait for the source app to finish copying. Transfer requires Allow text transfer on Windows and reconnecting with a PIN. Use trusted Wi-Fi and avoid sensitive text. The link is unencrypted.
+**PC edit** sends Copy, Paste, Cut or Undo to the focused PC app. **Phone → PC** and **PC → phone** replace the destination clipboard once. Wait for the source app to finish copying. If the app can't get window focus within 2 s, it says so instead of doing nothing. Transfer requires Allow text transfer on Windows and reconnecting with a PIN. Use trusted Wi-Fi and avoid sensitive text. The link is unencrypted.
 
 ### Automatic Opening (`focus` hint, Auto Keyboard modes, M5.1)
 Settings > **Auto keyboard** has three choices. The app saves the choice in `SettingsStore` (`keyboard_popup_mode`, default **Smart**) and sends it to the PC in every `config` message (`ConfigMessage.keyboardPopupMode`).
@@ -37,7 +37,7 @@ A pinned arrow or Backspace repeats after 350 ms and then every 50 ms. A quick t
 
 Tap the status in the header to open **Connect to PC**. Use **Reconnect** after another phone takes over. **Disconnect** stops automatic retries. A discovery lock reports the advertised PIN policy. Only a challenge from the PC opens the masked field. Enter four ASCII digits, including any leading zero, and tap **Verify PIN**. Rescan retains the last results. An empty port uses 9876. Invalid ports block Connect.
 
-**Settings** applies touchpad, gesture, keyboard and fullscreen preferences immediately. **Keyboard shortcuts** keeps a local draft until Save. Cancel and Back discard edits. **Displays** also works with a single monitor. **Switch PC** opens the connection sheet.
+**Settings** applies touchpad, gesture, keyboard and fullscreen preferences immediately. The two sliders save once, on release. **Keyboard shortcuts** keeps a local draft until Save. Cancel and Back discard edits. **Displays** also works with a single monitor. **Switch PC** opens the connection sheet.
 
 ---
 
@@ -47,7 +47,7 @@ Tap the status in the header to open **Connect to PC**. Use **Reconnect** after 
 * **`Theme.kt`:** Low-glare OLED / dark-slate Material 3 palette tuned for dark living-room TV viewing.
 
 ### Media Card (`ui/media/MediaSheet.kt`)
-While connected in the foreground, the app polls the PC every 1.5 s for media state. A playing or paused session shows **−15s**, **Play/Pause**, **+15s**, **Fullscreen** and **Jump to Media** in the group at the left below the pad. When Drag Lock is enabled, **Double click** has its own button on the right. The controls hide when another panel opens or the phone disconnects.
+While connected in the foreground, the app polls the PC for media state: every 1.5 s while something plays or the Media card is open, otherwise every 5 s. Opening the card asks at once. An unchanged idle answer causes no redraw. A playing or paused session shows **−15s**, **Play/Pause**, **+15s**, **Fullscreen** and **Jump to Media** in the group at the left below the pad. When Drag Lock is enabled, **Double click** has its own button on the right. The controls hide when another panel opens or the phone disconnects.
 
 One fullscreen button sits beside playback. It switches between **Enter fullscreen** and **Exit fullscreen** as the PC reports the state of the video window. It shows **Toggle fullscreen** when the state is unknown. The Media card keeps both fullscreen actions in the Video menu and previous and next in the playback row.
 
@@ -59,7 +59,7 @@ Under **Auto**, a supported PC with several active players resolves the target o
 
 ### Touchpad zoom
 
-Spread or pinch two fingers on the touchpad to zoom the focused browser page using Ctrl+Plus or Ctrl+Minus. Slide both fingers together to scroll. The gesture keeps its selected mode until the fingers lift.
+Spread or pinch two fingers on the touchpad to zoom the focused browser page using Ctrl+Plus or Ctrl+Minus. Resting one finger and moving the other towards or away from it zooms too. Slide both fingers together to scroll. The gesture keeps its selected mode until the fingers lift.
 
 ![Media card on the main screen](img/media-card.png)
 
