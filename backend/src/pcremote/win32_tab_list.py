@@ -12,7 +12,7 @@ import ctypes
 import logging
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Container, Sequence
 from typing import Any
 
 from .browser_tabs import RawTab, parse_tab_name, refind
@@ -48,6 +48,7 @@ MAX_NODES = 1500  # per window; the browser itself has about 270, plus 3 for eac
 WINDOW_DEADLINE_S = 0.8
 TOTAL_DEADLINE_S = 2.0
 EMPTY_RETRY_S = 0.15  # a browser can show its tab strip only after the first question
+PAGE_WAIT_S = 0.8  # a window that was covered or minimized shows its page a moment later
 
 
 def _int_array(ptr: int) -> tuple[int, ...]:
@@ -154,8 +155,27 @@ class Win32TabList(Win32TabFinder):
 
         return tabs, self._walk(walker, root, deadline, visit)
 
-    def list_tabs(self, windows: Sequence[tuple[int, str]]) -> tuple[list[RawTab], bool]:
-        """(tabs of all ``(hwnd, app)`` windows, whether everything was searched)."""
+    def _window_as_tab(self, uia: int, hwnd: int, app: str) -> list[RawTab]:
+        """The visible tab of a minimized window, from the window's own accessible name.
+
+        Brave and Chrome leave the tab strip out of a minimized window (seen in Brave 159), but
+        they name the window like its visible tab, sound marker included.
+        """
+        root = self._element_from_handle(uia, hwnd)
+        if root is None:
+            return []
+        try:
+            name = str(self._property(root, UIA_NAME_PROPERTY_ID) or "")
+        finally:
+            com_release(root)
+        return [RawTab(hwnd, 0, name, True, app=app)] if parse_tab_name(name)[1] else []
+
+    def list_tabs(self, windows: Sequence[tuple[int, str]],
+                  minimized: Container[int] = ()) -> tuple[list[RawTab], bool]:
+        """(tabs of all ``(hwnd, app)`` windows, whether everything was searched).
+
+        Background tabs of ``minimized`` windows can't be seen, so those count as not searched.
+        """
         uia = self._ensure_uia() if windows else None
         walker = self._control_walker(uia) if uia is not None else None
         if uia is None or walker is None:
@@ -165,7 +185,7 @@ class Win32TabList(Win32TabFinder):
         done: dict[int, bool] = {}
         try:
             for attempt in range(2):
-                again = [w for w in windows if not found.get(w[0])]
+                again = [w for w in windows if not found.get(w[0]) and (not attempt or w[0] not in minimized)]
                 if attempt and again:
                     self._sleep(EMPTY_RETRY_S)
                 for hwnd, app in again:
@@ -175,6 +195,9 @@ class Win32TabList(Win32TabFinder):
                         continue
                     found[hwnd], done[hwnd] = self._window_tabs(
                         uia, walker, hwnd, app, min(end, now + self._window_deadline_s))
+            for hwnd, app in windows:
+                if hwnd in minimized and not found.get(hwnd):
+                    found[hwnd], done[hwnd] = self._window_as_tab(uia, hwnd, app), False
         finally:
             com_release(walker)
         return [t for tabs in found.values() for t in tabs], all(done.values())
@@ -189,6 +212,8 @@ class Win32TabList(Win32TabFinder):
         try:
             tabs, complete = self._window_tabs(uia, walker, wanted.hwnd, wanted.app,
                                                self._clock() + self._window_deadline_s, elems)
+            if not tabs:  # minimized: only its visible tab was listed, and that needs no select
+                return refind(wanted, self._window_as_tab(uia, wanted.hwnd, wanted.app))
             tab = refind(wanted, tabs)
             if tab is None or (not complete and tab.runtime_id != wanted.runtime_id):
                 return None  # gone, or a second match may be in the part we didn't see
@@ -217,9 +242,14 @@ class Win32TabList(Win32TabFinder):
             return True
 
         try:
-            root = self._element_from_handle(uia, hwnd)
-            if root is not None:
-                self._walk(walker, root, self._clock() + self._window_deadline_s, visit)
+            end = self._clock() + PAGE_WAIT_S
+            while not pages and self._clock() < end:
+                root = self._element_from_handle(uia, hwnd)
+                if root is None:
+                    break
+                self._walk(walker, root, end, visit)
+                if not pages:
+                    self._sleep(0.05)
             return bool(pages) and com_method(pages[0], SLOT_SET_FOCUS)(pages[0]) >= 0
         finally:
             for elem in pages:
@@ -238,11 +268,13 @@ class Win32BrowserTabs:
 
     def scan(self) -> tuple[list[RawTab], bool]:
         complete, windows = chromium_windows()
-        responding = [w for w in windows if not _window_api().user32.IsHungAppWindow(w[0])]
+        user32 = _window_api().user32
+        responding = [w for w in windows if not user32.IsHungAppWindow(w[0])]
         complete = complete and len(responding) == len(windows)
         finder = Win32TabList()
         try:
-            tabs, searched = finder.list_tabs(responding)
+            tabs, searched = finder.list_tabs(
+                responding, minimized={h for h, _ in responding if user32.IsIconic(h)})
         finally:
             finder.close()
         return tabs, complete and searched

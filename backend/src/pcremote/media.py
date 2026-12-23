@@ -24,7 +24,15 @@ from datetime import UTC, datetime
 from threading import Lock
 from typing import Any, Protocol
 
-from .browser_tabs import BrowserTabs, RawTab, TabJump, sounding_tabs, tab_of_session
+from .browser_tabs import (
+    BrowserTabs,
+    RawTab,
+    TabJump,
+    parse_tab_name,
+    sounding_tabs,
+    tab_of_session,
+    tab_title_matches,
+)
 from .protocol import (
     FULLSCREEN_ACTIONS,
     MAX_SEEK_OFFSET_S,
@@ -574,7 +582,10 @@ class MediaController:
             return None
         try:
             tabs, complete = self._tabs.scan()
-            tab = tab_of_session(tabs, session.app, session.title) if complete else None
+            tab = tab_of_session(tabs, session.app, session.title)
+            if tab is not None and not complete and not (
+                    parse_tab_name(tab.name)[1] == "playing" and tab_title_matches(tab.name, session.title)):
+                tab = None  # an unseen tab could fit better
             if tab is not None and not tab.selected:
                 tab = self._tabs.select(tab)
             place = self._tabs.monitor(tab.hwnd) if tab is not None else None

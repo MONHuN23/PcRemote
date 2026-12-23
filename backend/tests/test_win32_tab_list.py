@@ -227,6 +227,21 @@ def test_closed_window_is_incomplete_and_a_late_tab_strip_is_asked_again() -> No
     browser.assert_no_leaks()
 
 
+def test_minimized_window_gives_its_visible_tab_by_the_window_name() -> None:
+    song = Node(PANE, "Song - YouTube - Audio playing - Brave", Node(PANE))
+    quiet = Node(PANE, "Mail - Brave", Node(PANE))
+    browser = FakeBrowser({10: song, 20: quiet})
+    windows = [(10, "Brave"), (20, "Brave")]
+    tabs, complete = browser.client().list_tabs(windows, minimized={10, 20})
+    assert tabs == [RawTab(10, 0, "Song - YouTube - Audio playing - Brave", True, app="Brave")]
+    assert not complete  # its background tabs can't be seen
+    assert [title for _, title, _ in sounding_tabs(tabs)] == ["Song - YouTube"]
+    assert browser.client().select_tab(tabs[0]) == tabs[0]
+    song.name = "Mail - Brave"
+    assert browser.client().select_tab(tabs[0]) is None
+    browser.assert_no_leaks()
+
+
 def test_select_finds_the_tab_again_by_id_even_with_a_new_title() -> None:
     browser, nodes = two_windows()
     listed = RawTab(10, 1, "Song - YouTube - Audio playing", False, runtime_id=(42, 2), app="Brave")
@@ -254,6 +269,7 @@ def test_select_refuses_a_closed_tab_and_a_guess_after_a_cut_search() -> None:
 def test_focus_page_picks_the_visible_document() -> None:
     hidden, page = Node(DOCUMENT, "devtools", offscreen=True), Node(DOCUMENT, "page")
     browser = FakeBrowser({10: Node(PANE, "", Node(PANE, "", hidden), Node(PANE, "", page)), 20: Node(PANE)})
+    browser.step = 0.01
     client = browser.client()
     assert client.focus_page(10)
     assert (hidden.focused, page.focused) == (0, 1)

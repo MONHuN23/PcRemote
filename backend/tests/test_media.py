@@ -349,20 +349,22 @@ async def test_controller_timeout_and_query_coalescing(controllers: list[MediaCo
 
 # ---- server wiring -----------------------------------------------------------------
 
-async def _server(media: MediaController | None) -> PcRemoteServer:
+async def _server(media: MediaController | None, **kwargs: Any) -> PcRemoteServer:
     cfg = ServerConfig(host="127.0.0.1", ws_port=0, auth_enabled=False)
-    srv = PcRemoteServer(cfg, LoggingMockInputController(), hostname="TEST-PC", media=media)
+    srv = PcRemoteServer(cfg, LoggingMockInputController(), hostname="TEST-PC", media=media, **kwargs)
     await srv.start()
     return srv
 
 
-async def _session_frames(srv: PcRemoteServer, *frames: dict[str, Any]) -> list[dict[str, Any]]:
+async def _session_frames(srv: PcRemoteServer, *frames: dict[str, Any], replies: int = 0) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     async with connect(f"ws://127.0.0.1:{srv.port}/ws", proxy=None, open_timeout=5) as ws:
         for _ in range(2):  # hello + auth_ok
             await asyncio.wait_for(ws.recv(), 5)
         for frame in frames:
             await ws.send(json.dumps(frame))
+            out.append(json.loads(await asyncio.wait_for(ws.recv(), 5)))
+        while len(out) < replies:  # a request can have more than one reply
             out.append(json.loads(await asyncio.wait_for(ws.recv(), 5)))
     return out
 
