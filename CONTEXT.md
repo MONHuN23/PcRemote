@@ -600,6 +600,8 @@ PcRemote/
 
 ## 10. Current Project Status
 
+**M7.9 — Jump to browser tabs with sound (23 December 2026).** The phone's Jump list shows every browser tab that makes sound, on every display, also in the background. A tap shows that tab on the PC, moves the cursor there and focuses the page. The frame button also makes the video fullscreen. New optional messages: `list_tabs`, `jump_tab`, `media_tabs`, `can_list_tabs` (§6). Checked with fakes, in Windows CI with real Chrome and Edge, and with a read-only run in Brave on the user's PC. Jumping in Brave and the phone side still need the user's check.
+
 **23 December 2026 — PC server and window fixes (no new fields).** The window and tray keep working through settings changes, which no longer restart the server. Repeated wrong PINs have to wait, clients outside the local network are refused, and a new PIN disconnects the phone. The cursor lock follows a changed display, a slow monitor no longer hides the display list, and a drag ends within seconds when the phone is lost. Checked with fake input on Linux; Windows and phone checks are pending.
 
 **M7.8 — Targeted UI/UX refinement.** Android now uses the approved touchpad playback row, flat Settings, compact connection card, display cards with inline brightness and separated Media sections. The Windows companion uses distinct status, pairing and settings cards. Compared five 393 dp Android renders and the 392 × 952 logical-unit Windows capture. The Android controls use 48 dp minimum targets, and both apps retain their native sheet or window behavior.

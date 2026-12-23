@@ -30,6 +30,7 @@ No cloud accounts, no subscriptions, no custom kernel drivers, and no bloat—ju
 * **App volume and brightness** — Media shows a separate slider for the playing app when Windows can match its audio. This affects all active streams for that app on the default output. In Displays, tap a card to adjust hardware brightness without moving the cursor. Unsupported displays hide the slider. Some monitors require DDC/CI to be enabled in their own menu.
 * **Now Playing & System Volume:** Control browser videos and media apps via Windows SMTC without needing window focus. View the source app, title, channel, and live progress bar, skip tracks, seek `±15s`, and adjust system volume (`Vol -`, `Mute`, `Vol +`).
 * **Video & Magnifier Menu:** Toggle or exit fullscreen (with an optional setting to bring the playing video window forward) and zoom around the cursor using Windows Magnifier (`Zoom in`, `Zoom out`, `Zoom off`).
+* **Jump to a playing browser tab:** Pick any browser tab that makes sound from a list, even a background tab on another monitor. The PC shows it, moves the cursor there and, if you like, makes the video fullscreen.
 * **Multi-Monitor Jump, Lock & Nicknames:** View your live display layout map with cursor location, resolution, refresh rate (Hz), and DPI scaling (%). Jump the cursor directly to your TV, lock phone cursor movement to a single display (while keeping your physical desk mouse free), and assign custom nicknames (e.g., *"TCL TV"*).
 
 ### Networking & Security

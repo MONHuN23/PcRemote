@@ -47,7 +47,7 @@ ALERT_ICON_CLASS = "AlertIndicatorButton"
 # Browsers leave the tab strip out of minimized (seen in Brave and Chrome) and fullscreen windows
 # (seen in Chrome) and of web app windows. But the view with this class, just inside the window, is
 # named like the visible tab, sound marker included. The window's own name has no marker.
-ROOT_VIEW_CLASS = "BrowserRootView"
+ROOT_VIEW_CLASS = "BrowserRootView"  # the end of it: Brave puts its name before some classes
 
 MAX_DEPTH = 16  # vertical tabs sit deeper than horizontal ones
 MAX_NODES = 1500  # per window; the browser itself has about 270, plus 3 for each tab
@@ -153,7 +153,7 @@ class Win32TabList(Win32TabFinder):
                 return False  # never walk web page DOM
             nonlocal named
             if (not named and control_type == UIA_PANE_CONTROL_TYPE_ID
-                    and self._property(elem, UIA_CLASS_NAME_PROPERTY_ID) == ROOT_VIEW_CLASS):
+                    and str(self._property(elem, UIA_CLASS_NAME_PROPERTY_ID) or "").endswith(ROOT_VIEW_CLASS)):
                 named = True
                 name = str(self._property(elem, UIA_NAME_PROPERTY_ID) or "")
                 if parse_tab_name(name)[1] is not None:
