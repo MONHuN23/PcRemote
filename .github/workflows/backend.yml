@@ -67,6 +67,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           pip install --no-deps --no-build-isolation .
 
+      # The runner starts at 1024x768, and Windows caps windows at the screen height,
+      # so the 480x800 app window would not get its real size in the window tests.
+      - name: Use a normal screen size
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+
       - name: All tests on real Windows (fake input, read-only UIA/CCD, test registry value)
         run: python -m pytest -v
 
