@@ -359,7 +359,7 @@ fun TouchpadScreen(
                     isKeyboardOpen = uiState.isKeyboardSheetOpen,
                     keyboardHint = uiState.showKeyboardHint,
                     onSendMessage = { message -> reset(true) && send(message) },
-                    onToggleKeyboard = { if (reset()) onToggleKeyboard() },
+                    onToggleKeyboard = { if (reset(true)) onToggleKeyboard() },
                 )
             }
         }

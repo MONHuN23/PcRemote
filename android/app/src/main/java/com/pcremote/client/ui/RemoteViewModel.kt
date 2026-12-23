@@ -12,6 +12,7 @@ import com.pcremote.client.data.SettingsStore
 import com.pcremote.client.data.UdpDiscoveryClient
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.RemoteTransport
+import com.pcremote.client.data.transport.wsUrlOrNull
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.ClickMessage
 import com.pcremote.client.protocol.KeyMessage
@@ -33,6 +34,7 @@ import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.protocol.RenameDisplayMessage
 import com.pcremote.client.protocol.SetAppVolumeMessage
 import com.pcremote.client.protocol.SetBrightnessMessage
+import com.pcremote.client.ui.media.autoJumpPreview
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -504,7 +506,7 @@ class RemoteViewModel(
         pin: String? = null,
     ) {
         val trimmedHost = host.trim()
-        if (trimmedHost.isEmpty() || port !in 1..65535) {
+        if (port !in 1..65535 || wsUrlOrNull(trimmedHost, port) == null) {
             _uiState.update { it.copy(errorMessage = "Enter a valid host and port (1-65535)") }
             return
         }
@@ -655,7 +657,7 @@ class RemoteViewModel(
                             position = currentPosition(s, state.media.receivedAtMs),
                         )
                     } else {
-                        s
+                        s.copy(position = currentPosition(s, state.media.receivedAtMs))
                     }
                 }
                 state.copy(media = state.media.copy(sessions = sessions, receivedAtMs = clockMs()))
@@ -706,16 +708,9 @@ class RemoteViewModel(
         return true
     }
 
-    fun autoJumpTarget(sessions: List<MediaSessionInfo> = _uiState.value.media.sessions): MediaSessionInfo? {
-        val eligible = sessions.filter { it.isEligibleForJump }
-        val pool = eligible.filter { it.canJump }.ifEmpty { eligible }
-        return pool.firstOrNull { it.underCursor && it.isPlaying }
-            ?: pool.firstOrNull { it.underCursor }
-            ?: pool.firstOrNull { it.isPlaying && it.current }
-            ?: pool.firstOrNull { it.isPlaying }
-            ?: pool.firstOrNull { it.current }
-            ?: pool.firstOrNull()
-    }
+    /** Same choice as the Jump button shows, so the label and the jump can't disagree. */
+    fun autoJumpTarget(sessions: List<MediaSessionInfo> = _uiState.value.media.sessions): MediaSessionInfo? =
+        autoJumpPreview(sessions.filter { it.isEligibleForJump })
 
     fun jumpToAutoMedia(expectedSession: String?): Boolean {
         val state = _uiState.value
@@ -779,7 +774,8 @@ class RemoteViewModel(
         }
         val now = clockMs()
         _uiState.update { state ->
-            val pinned = state.media.pinnedSession?.takeIf { id -> msg.sessions.any { it.id == id } }
+            // "Not available" may be a one-off hiccup: only a real list can end a pin.
+            val pinned = state.media.pinnedSession?.takeIf { id -> !msg.available || msg.sessions.any { it.id == id } }
             val target = pinned ?: msg.target
             // A command's result stays visible for a few seconds, not just until the next poll.
             val keepOld = now - state.media.lastResultAtMs < MEDIA_RESULT_SHOWN_MS
@@ -835,8 +831,8 @@ class RemoteViewModel(
         if (!displays.supported) return false
         val keepLock = displays.locked == id
         if (!sendTransportMessage(FocusDisplayMessage(id = id, lock = keepLock, jump = true))) return false
-        if (!keepLock && displays.locked != null) {
-            _uiState.update { it.copy(displays = it.displays.copy(locked = null)) }
+        _uiState.update {
+            it.copy(displays = it.displays.copy(locked = displays.locked.takeIf { keepLock }, lastResult = null))
         }
         return true
     }
@@ -851,7 +847,7 @@ class RemoteViewModel(
         }
         if (!sendTransportMessage(message)) return false
         // Instant feedback; the PC's answer has the final word.
-        _uiState.update { it.copy(displays = it.displays.copy(locked = if (lock) id else null)) }
+        _uiState.update { it.copy(displays = it.displays.copy(locked = if (lock) id else null, lastResult = null)) }
         return true
     }
 
@@ -904,6 +900,10 @@ class RemoteViewModel(
     }
 
     private fun onDisplays(msg: DisplaysMessage) {
+        if (!msg.available && msg.result == "failed" && _uiState.value.displays.displays.isNotEmpty()) {
+            _uiState.update { it.copy(displays = it.displays.copy(loading = false, lastResult = "failed")) }
+            return
+        }
         reportedDisplays = if (renameUnsupported) msg.displays.map { it.copy(canRename = false) } else msg.displays
         _uiState.update {
             it.copy(

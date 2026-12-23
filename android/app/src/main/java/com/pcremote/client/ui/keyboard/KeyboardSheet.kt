@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.SpaceBar
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -159,10 +160,10 @@ fun KeyboardSheet(
     val currentHapticsEnabled by rememberUpdatedState(hapticsEnabled)
     val currentOnSendMessage by rememberUpdatedState(onSendMessage)
 
-    var isLiveMode by remember { mutableStateOf(false) }
-    var sendWithEnter by remember { mutableStateOf(true) }
-    var smartText by remember { mutableStateOf("") }
-    var live by remember(sessionId, focusRequest, isLiveMode, previewEpoch) { mutableStateOf(LiveInput()) }
+    var isLiveMode by rememberSaveable { mutableStateOf(false) }
+    var sendWithEnter by rememberSaveable { mutableStateOf(true) }
+    var smartText by rememberSaveable { mutableStateOf("") }
+    var live by remember(sessionId, focusRequest, isLiveMode) { mutableStateOf(LiveInput()) }
     var preview by remember(sessionId, focusRequest, isLiveMode, previewEpoch) { mutableStateOf("") }
     var hidden by remember { mutableStateOf(false) }
     var showPcEdit by remember { mutableStateOf(false) }

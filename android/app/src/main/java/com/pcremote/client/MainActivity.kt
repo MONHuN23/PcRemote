@@ -74,7 +74,8 @@ class MainActivity : ComponentActivity() {
                 }
 
                 override fun onStop(owner: LifecycleOwner) {
-                    viewModel.onAppBackground()
+                    // Rotation, theme or fold changes recreate the activity: keep the session.
+                    if (!isChangingConfigurations) viewModel.onAppBackground()
                 }
             },
         )

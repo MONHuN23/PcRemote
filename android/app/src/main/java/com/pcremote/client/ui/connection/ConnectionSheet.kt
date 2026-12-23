@@ -80,6 +80,11 @@ fun ConnectionSheetContent(
                         }
                     }
                 }
+                if (state !is ConnectionState.PinRequired && state != ConnectionState.ReplacedElsewhere) {
+                    uiState.errorMessage?.let {
+                        Text(it, Modifier.testTag("connection_error"), StatusErrorColor, style = Detail)
+                    }
+                }
                 if (state is ConnectionState.Reconnecting) Text("Attempt ${state.attempt}", style = Detail)
                 if (state == ConnectionState.ReplacedElsewhere) {
                     Text("Reconnect to take control.", color = TextSecondary, style = Detail)

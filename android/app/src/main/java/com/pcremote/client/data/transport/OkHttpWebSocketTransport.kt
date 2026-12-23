@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -155,10 +156,17 @@ class OkHttpWebSocketTransport(
     }
 
     private fun openWebSocket(host: String, port: Int, gen: Long) {
-        val formattedHost = if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
-        val request = Request.Builder()
-            .url("ws://$formattedHost:$port/ws")
-            .build()
+        val url = wsUrlOrNull(host, port)
+        if (url == null) { // never throw on the UI thread: a bad address is just "not connected"
+            synchronized(lock) {
+                if (activeGen == gen) {
+                    reconnectHalted = true
+                    _connectionState.value = ConnectionState.Disconnected
+                }
+            }
+            return
+        }
+        val request = Request.Builder().url(url).build()
         val ws = connector.connect(request, TransportListener(gen))
         var shouldCloseSuperseded = false
         synchronized(lock) {
@@ -373,10 +381,33 @@ class OkHttpWebSocketTransport(
 
         fun defaultOkHttpClient(): OkHttpClient =
             OkHttpClient.Builder()
+                .socketFactory(NoDelaySocketFactory)
+                .connectTimeout(3, TimeUnit.SECONDS)
                 .pingInterval(15, TimeUnit.SECONDS)
                 .build()
 
         fun defaultConnector(client: OkHttpClient = defaultOkHttpClient()): WebSocketConnector =
             WebSocketConnector { request, listener -> client.newWebSocket(request, listener) }
     }
+}
+
+/** OkHttp leaves Nagle on; small move frames then wait for the previous ACK. */
+internal object NoDelaySocketFactory : javax.net.SocketFactory() {
+    private val delegate = getDefault()
+    private fun java.net.Socket.noDelay() = apply { tcpNoDelay = true }
+    override fun createSocket() = delegate.createSocket().noDelay()
+    override fun createSocket(host: String?, port: Int) = delegate.createSocket(host, port).noDelay()
+    override fun createSocket(host: String?, port: Int, localHost: java.net.InetAddress?, localPort: Int) =
+        delegate.createSocket(host, port, localHost, localPort).noDelay()
+    override fun createSocket(host: java.net.InetAddress?, port: Int) = delegate.createSocket(host, port).noDelay()
+    override fun createSocket(address: java.net.InetAddress?, port: Int, localAddress: java.net.InetAddress?, localPort: Int) =
+        delegate.createSocket(address, port, localAddress, localPort).noDelay()
+}
+
+/** ws:// URL for [host]:[port], or null when OkHttp can't parse it. */
+internal fun wsUrlOrNull(host: String, port: Int): okhttp3.HttpUrl? {
+    val h = host.trim()
+    if (h.isEmpty() || h.any { it.isWhitespace() || it in "/?#@\\" }) return null
+    val literal = if (h.contains(':') && !h.startsWith('[')) "[$h]" else h
+    return "http://$literal:$port/ws".toHttpUrlOrNull()
 }

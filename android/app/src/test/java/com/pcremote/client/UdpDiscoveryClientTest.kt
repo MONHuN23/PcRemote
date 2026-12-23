@@ -103,7 +103,8 @@ class UdpDiscoveryClientTest {
 
         assertTrue(fakeSocket.broadcast)
         assertTrue(fakeSocket.closed)
-        assertEquals(listOf(bcast1, bcast2), fakeSocket.sentPackets.map { it.first })
+        // Three rounds: Wi-Fi may drop a single broadcast.
+        assertEquals(List(3) { listOf(bcast1, bcast2) }.flatten(), fakeSocket.sentPackets.map { it.first })
         for ((_, payload) in fakeSocket.sentPackets) {
             assertEquals(DiscoverProbe(), ProtocolJson.decodeFromString(DiscoveryMessage.serializer(), payload))
         }
@@ -225,8 +226,8 @@ class UdpDiscoveryClientTest {
         )
 
         val hosts = client.discover()
-        assertEquals(1, fakeSocket.sentPackets.size)
-        assertEquals(lanBcast, fakeSocket.sentPackets.single().first)
+        assertEquals(3, fakeSocket.sentPackets.size)
+        assertTrue(fakeSocket.sentPackets.all { it.first == lanBcast })
         assertEquals(listOf(DiscoveredHost("192.168.1.88", 9876, "DEN-PC", true)), hosts)
 
         // Empty broadcast list returns immediately without opening a socket
