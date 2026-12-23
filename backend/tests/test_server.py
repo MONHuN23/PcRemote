@@ -203,7 +203,7 @@ async def test_wrong_pin_closes_4001_after_three_attempts(make_server: ServerFac
             err = await recv_json(ws)
             assert err["type"] == "error" and err["code"] == "AUTH_FAILED"
         closed = await wait_closed(ws)
-        assert loop.time() - t0 >= 0.05  # delay applied before the close
+        assert loop.time() - t0 >= 0.04  # delay applied before the close (Windows timers can fire ~15 ms early)
         assert closed.rcvd is not None and closed.rcvd.code == 4001
     assert srv.active is None
 
