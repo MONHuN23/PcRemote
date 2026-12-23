@@ -10,7 +10,7 @@ import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 from .display_backend import MOCK_DISPLAYS, display_center, display_rect
 
@@ -126,13 +126,20 @@ class TabJump:
     window: VideoWindow | None = None  # for fullscreen
 
 
+class TabScan(NamedTuple):
+    tabs: list[RawTab]
+    searched: bool  # every tab strip was read to the end
+    # A minimized or fullscreen window has no tab strip: its background tabs can't be seen.
+    hidden: bool = False
+
+
 class BrowserTabs(Protocol):
     """Blocking access to the tabs of the open browsers (always called from one thread)."""
 
     apps: frozenset[str]  # names of the browsers it knows, as in ``MediaSession.app``
 
-    def scan(self) -> tuple[list[RawTab], bool]:
-        """Every tab, and whether all windows were searched to the end."""
+    def scan(self) -> TabScan:
+        """Every tab that can be seen now."""
 
     def select(self, tab: RawTab) -> RawTab | None:
         """Find ``tab`` again and show it in its window. Returns the tab as it was just before
@@ -177,8 +184,8 @@ class DemoBrowserTabs:
             RawTab(2, 2, "Tomato soup recipe", False, app="Brave"),
         ]
 
-    def scan(self) -> tuple[list[RawTab], bool]:
-        return list(self._tabs), True
+    def scan(self) -> TabScan:
+        return TabScan(list(self._tabs), True)
 
     def select(self, tab: RawTab) -> RawTab | None:
         found = refind(tab, [t for t in self._tabs if t.hwnd == tab.hwnd])

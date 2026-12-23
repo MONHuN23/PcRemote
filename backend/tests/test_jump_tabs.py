@@ -12,7 +12,7 @@ from test_media import FakeProvider, _server, _session_frames
 from websockets.asyncio.client import connect
 
 from pcremote import server as server_mod
-from pcremote.browser_tabs import DemoBrowserTabs, RawTab, TabJump, refind
+from pcremote.browser_tabs import DemoBrowserTabs, RawTab, TabJump, TabScan, refind
 from pcremote.display_backend import MOCK_DISPLAYS, MockDisplayController, display_center, display_rect
 from pcremote.focus_rules import FocusInfo
 from pcremote.media import DemoMediaProvider, MediaController
@@ -77,6 +77,7 @@ class Desk:
     def __init__(self, log: list[Any]) -> None:
         self.log = log
         self.complete = True
+        self.hidden = False
         self.activates = True
         self.foreground = 0
         self.full: list[bool | None] = [False]  # states, the last one stays
@@ -90,11 +91,11 @@ class Desk:
             RawTab(20, 1, "Mix - YouTube", True, runtime_id=(4,), app="Brave"),
         ]
 
-    def scan(self) -> tuple[list[RawTab], bool]:
+    def scan(self) -> TabScan:
         self.scans += 1
         if self.gate is not None:
             self.gate.wait(5)
-        return list(self.tabs), self.complete
+        return TabScan(list(self.tabs), self.complete, self.hidden)
 
     def select(self, tab: RawTab) -> RawTab | None:
         found = refind(tab, [t for t in self.tabs if t.hwnd == tab.hwnd])
@@ -359,6 +360,21 @@ async def _main_jump(desk: Desk, session: MediaSession) -> tuple[MediaStateMessa
         controller.close()
 
 
+async def test_hidden_tabs_are_reported_only_when_a_playing_one_is_missing() -> None:
+    for title, complete in (("Mix", True), ("Elsewhere", True), ("Paused", True)):
+        desk = Desk([])
+        desk.hidden = True
+        controller = MediaController(lambda t=title: FakeProvider([replace(
+            BRAVE, title=t, status="paused" if t == "Paused" else "playing")]), tabs=desk)
+        listed = await controller.list_tabs()
+        # "Elsewhere": the only tab with sound must be it, whatever the site calls itself
+        assert listed is not None and listed.complete is complete
+        desk.tabs = desk.tabs[:1]
+        listed = await controller.list_tabs()
+        assert listed is not None and listed.complete is (title == "Paused")
+        controller.close()
+
+
 async def test_main_jump_shows_the_playing_one_of_two_equal_tabs() -> None:
     located = replace(BRAVE, monitor_center=display_center(MAIN), can_jump=True)
     log: list[Any] = []
@@ -373,7 +389,7 @@ async def test_main_jump_keeps_the_older_look_up_when_unsure_or_paused() -> None
     for session, scans in ((replace(located, title="Other title"), 1), (replace(located, status="paused"), 0)):
         log: list[Any] = []
         desk = Desk(log)
-        desk.complete = False  # e.g. a minimized window
+        desk.hidden = True
         state, _ = await _main_jump(desk, session)
         assert state is not None and state.sessions[0].monitor_center == display_center(MAIN)
         assert log == [] and desk.scans == scans

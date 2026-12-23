@@ -474,7 +474,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    ```
 
    **5a. Browser tabs with sound (`media_tabs`)** *(M7.9; reply to `media_session` `list_tabs`)*
-   * `available`: `false` when the PC can't list tabs. `complete`: `false` when tabs may be missing: the time or size limit was reached, or a minimized or fullscreen window hides its tab strip (then only its visible tab can be listed).
+   * `available`: `false` when the PC can't list tabs. `complete`: `false` when tabs may be missing: the time or size limit was reached, or a browser plays something that no visible tab matches. (Minimized and fullscreen windows hide their tab strip, so only their visible tab can be listed.)
    * `tabs`: only tabs with sound, sorted by display, window and tab order: `id` (valid until the next list), `app`, `title`, `state` (`"playing"`, or `"muted"` = muted in the browser), `selected` (it is the visible tab of its window). `under_cursor: true` (omitted when `false`) = its window is on the display that holds the cursor. `display_id` and `display_name` are omitted when unknown. Paused videos and videos muted inside their own player make no sound, so they are not listed. The PC never sends or logs the names of silent tabs.
    ```json
    {

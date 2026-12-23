@@ -15,7 +15,7 @@ from collections import deque
 from collections.abc import Callable, Container, Sequence
 from typing import Any
 
-from .browser_tabs import RawTab, parse_tab_name, refind
+from .browser_tabs import RawTab, TabScan, parse_tab_name, refind
 from .media import VideoWindow
 from .win32_focus import SAFEARRAY, UIA_CONTROL_TYPE_PROPERTY_ID, com_method, com_release
 from .win32_tabs import (
@@ -173,19 +173,16 @@ class Win32TabList(Win32TabFinder):
         return [RawTab(hwnd, 0, name, True, app=app)] if parse_tab_name(name)[1] else []
 
     def list_tabs(self, windows: Sequence[tuple[int, str]],
-                  no_strip: Container[int] = ()) -> tuple[list[RawTab], bool]:
-        """(tabs of all ``(hwnd, app)`` windows, whether everything was searched).
-
-        ``no_strip``: windows that hide their tab strip now (minimized, fullscreen). Their
-        background tabs can't be seen, so those windows count as not searched.
-        """
+                  no_strip: Container[int] = ()) -> TabScan:
+        """The tabs of all ``(hwnd, app)`` windows; ``no_strip`` = the minimized and fullscreen ones."""
         uia = self._ensure_uia() if windows else None
         walker = self._control_walker(uia) if uia is not None else None
         if uia is None or walker is None:
-            return [], not windows
+            return TabScan([], not windows)
         end = self._clock() + self._total_deadline_s
         found: dict[int, list[RawTab]] = {}
         done: dict[int, bool] = {}
+        hidden = False
         try:
             for attempt in range(2):
                 again = [w for w in windows if not found.get(w[0]) and (not attempt or w[0] not in no_strip)]
@@ -201,10 +198,10 @@ class Win32TabList(Win32TabFinder):
             for hwnd, app in windows:
                 if not found.get(hwnd):
                     found[hwnd] = self._window_as_tab(uia, hwnd, app)
-                    done[hwnd] = done[hwnd] and hwnd not in no_strip
+                    hidden = hidden or hwnd in no_strip
         finally:
             com_release(walker)
-        return [t for tabs in found.values() for t in tabs], all(done.values())
+        return TabScan([t for tabs in found.values() for t in tabs], all(done.values()), hidden)
 
     def select_tab(self, wanted: RawTab) -> RawTab | None:
         """Find ``wanted`` in its window again and show it. Returns it as it was before that."""
@@ -270,7 +267,7 @@ class Win32BrowserTabs:
 
     apps = CHROMIUM_APPS
 
-    def scan(self) -> tuple[list[RawTab], bool]:
+    def scan(self) -> TabScan:
         complete, windows = chromium_windows()
         api = _window_api()
         user32 = api.user32
@@ -278,11 +275,11 @@ class Win32BrowserTabs:
         complete = complete and len(responding) == len(windows)
         finder = Win32TabList()
         try:
-            tabs, searched = finder.list_tabs(
+            tabs, searched, hidden = finder.list_tabs(
                 responding, no_strip={h for h, _ in responding if user32.IsIconic(h) or is_fullscreen(h, api)})
         finally:
             finder.close()
-        return tabs, complete and searched
+        return TabScan(tabs, complete and searched, hidden)
 
     def select(self, tab: RawTab) -> RawTab | None:
         if (tab.hwnd, tab.app) not in chromium_windows()[1]:

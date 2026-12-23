@@ -201,8 +201,8 @@ def test_sounding_tabs_are_listed(exe: str, tmp_path: Path) -> None:
 
     def ours() -> dict[str, RawTab]:
         started = time.monotonic()
-        tabs, complete = client.scan()
-        print(f"scan: {len(tabs)} tabs, complete={complete}, {time.monotonic() - started:.3f} s")
+        tabs, complete, hidden = client.scan()
+        print(f"scan: {len(tabs)} tabs, complete={complete}, hidden={hidden}, {time.monotonic() - started:.3f} s")
         return {title: t for t in tabs for title in titles if title in t.name}
 
     def wait_for(ready, seconds: float) -> dict[str, RawTab]:  # type: ignore[no-untyped-def]

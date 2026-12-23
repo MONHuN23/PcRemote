@@ -581,9 +581,9 @@ class MediaController:
         if self._tabs is None or session.app not in self._tabs.apps or session.status != "playing":
             return None
         try:
-            tabs, complete = self._tabs.scan()
+            tabs, searched, hidden = self._tabs.scan()
             tab = tab_of_session(tabs, session.app, session.title)
-            if tab is not None and not complete and not (
+            if tab is not None and (hidden or not searched) and not (
                     parse_tab_name(tab.name)[1] == "playing" and tab_title_matches(tab.name, session.title)):
                 tab = None  # an unseen tab could fit better
             if tab is not None and not tab.selected:
@@ -639,7 +639,8 @@ class MediaController:
 
     def _list_tabs(self, tabs: BrowserTabs) -> MediaTabsMessage:
         started = self._clock()
-        scanned, complete = tabs.scan()
+        scanned, searched, hidden = tabs.scan()
+        complete = searched and not (hidden and self._sound_unseen(tabs, scanned))
         found: list[tuple[RawTab, BrowserTab]] = []
         places: dict[int, Any] = {}
         for raw, title, state in sounding_tabs(scanned):
@@ -658,6 +659,13 @@ class MediaController:
         log.debug("%d tabs, %d with sound, complete=%s, %.2f s",
                   len(scanned), len(named), complete, self._clock() - started)
         return MediaTabsMessage(True, tuple(tab for _, tab in named), complete)
+
+    def _sound_unseen(self, tabs: BrowserTabs, scanned: list[RawTab]) -> bool:
+        """A browser says that it plays something, but no tab we can see is the one."""
+        provider = self._ensure_provider()
+        return provider is not None and any(
+            s.app in tabs.apps and s.status == "playing" and tab_of_session(scanned, s.app, s.title) is None
+            for s in provider.sessions())
 
     def _select_tab(self, tabs: BrowserTabs, tab_id: str) -> TabJump | None:
         self._volume_target = None  # the jump may change which player is meant
