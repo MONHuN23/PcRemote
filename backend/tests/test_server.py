@@ -5,6 +5,7 @@ import asyncio
 import json
 import socket
 import threading
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import replace
 from typing import Any
@@ -203,7 +204,9 @@ async def test_wrong_pin_closes_4001_after_three_attempts(make_server: ServerFac
             err = await recv_json(ws)
             assert err["type"] == "error" and err["code"] == "AUTH_FAILED"
         closed = await wait_closed(ws)
-        assert loop.time() - t0 >= 0.04  # delay applied before the close (Windows timers can fire ~15 ms early)
+        # asyncio may wake a timer one clock tick early (about 16 ms on Windows).
+        tick = time.get_clock_info("monotonic").resolution
+        assert loop.time() - t0 >= 0.05 - tick  # delay applied before the close
         assert closed.rcvd is not None and closed.rcvd.code == 4001
     assert srv.active is None
 
