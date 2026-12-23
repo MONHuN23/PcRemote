@@ -14,6 +14,7 @@ from typing import Any
 
 from .protocol import MediaSession
 from .win32_display import MONITORINFOEXW, RECT
+from .win32_dll import system_dll
 
 BROWSER_EXES = {
     "Brave": "brave.exe",
@@ -33,6 +34,8 @@ MONITOR_DEFAULTTONEAREST = 2
 SW_RESTORE = 9
 VK_MENU = 0x12
 KEYEVENTF_KEYUP = 0x0002
+PID_CACHE_S = 5.0  # short: Windows reuses process ids
+RESTORE_WAIT_S = 0.15
 
 
 class WINDOWPLACEMENT(ctypes.Structure):
@@ -46,12 +49,12 @@ class WINDOWPLACEMENT(ctypes.Structure):
     ]
 
 
-def _normalized(title: str) -> str:
+def normalized_title(title: str) -> str:
     return " ".join(unicodedata.normalize("NFC", title).casefold().split())
 
 
 def _title_matches(window_title: str, media_title: str) -> bool:
-    caption, title = _normalized(window_title), _normalized(media_title)
+    caption, title = normalized_title(window_title), normalized_title(media_title)
     if not title:
         return False
 
@@ -63,18 +66,36 @@ def _title_matches(window_title: str, media_title: str) -> bool:
     return matches(caption) or matches(re.sub(r"^\(\d+\+?\) ", "", caption))
 
 
+def _edge_title_matches(window_title: str, media_title: str) -> bool:
+    """Edge with several tabs: ``<title> and 3 more pages - Personal - Microsoft Edge``.
+
+    The words are translated, so only their shape is checked: words, a number, words,
+    then at most a profile name before the browser name.
+    """
+    caption, title = normalized_title(window_title), normalized_title(media_title)
+    caption = caption if caption.startswith(title) else re.sub(r"^\(\d+\+?\) ", "", caption)
+    return bool(title) and caption.startswith(title) and re.fullmatch(
+        r" [^\d-]{1,20}\d+ [^\d-]{1,30} - (?:(?! - ).)*(?: - )?microsoft\W*edge",
+        caption[len(title):]) is not None
+
+
 @dataclass(frozen=True)
 class MatchedVideoWindow:
     api: _WindowApi
     hwnd: int
     pid: int
     title: str
+    edge: bool = False  # also accept Edge's "and 3 more pages" caption
 
     def _still_matches(self) -> bool:
-        return self.api.pid(self.hwnd) == self.pid and _title_matches(self.api.title(self.hwnd), self.title)
+        caption = self.api.title(self.hwnd)
+        return self.api.pid(self.hwnd) == self.pid and (
+            _title_matches(caption, self.title)
+            or (self.edge and _edge_title_matches(caption, self.title)))
 
     def activate(self) -> bool:
-        return self._still_matches() and bool(self.api.user32.SetForegroundWindow(self.hwnd))
+        """Same focus fallbacks as Jump. Can wait ~0.5 s: don't call it on the event loop."""
+        return self._still_matches() and activate_window(self.hwnd, self.api, alt_key_event=send_alt_key)
 
     def is_foreground(self) -> bool:
         return self.api.user32.GetForegroundWindow() == self.hwnd and self._still_matches()
@@ -106,8 +127,10 @@ class MatchedVideoWindow:
 
 class _WindowApi:
     def __init__(self) -> None:
-        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
-        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.user32 = system_dll("user32.dll", use_last_error=True)
+        self.kernel32 = system_dll("kernel32.dll", use_last_error=True)
+        self._exe_cache: dict[int, tuple[float, str]] = {}
+        self._app_id_cache: dict[int, tuple[float, str]] = {}
         hwnd, dword, boolean = wintypes.HWND, wintypes.DWORD, wintypes.BOOL
         self.callback_type = ctypes.WINFUNCTYPE(boolean, hwnd, wintypes.LPARAM)
         for dll, name, args, result in (
@@ -126,7 +149,8 @@ class _WindowApi:
             (self.user32, "GetMonitorInfoW", [wintypes.HMONITOR, ctypes.POINTER(MONITORINFOEXW)], boolean),
             (self.user32, "SetForegroundWindow", [hwnd], boolean),
             (self.user32, "GetForegroundWindow", [], hwnd),
-            (self.user32, "ShowWindow", [hwnd, ctypes.c_int], boolean),
+            (self.user32, "ShowWindowAsync", [hwnd, ctypes.c_int], boolean),
+            (self.user32, "IsHungAppWindow", [hwnd], boolean),
             (self.user32, "BringWindowToTop", [hwnd], boolean),
             (self.user32, "AttachThreadInput", [dword, dword, boolean], boolean),
             (self.user32, "SendInput", [wintypes.UINT, ctypes.c_void_p, ctypes.c_int], wintypes.UINT),
@@ -151,7 +175,25 @@ class _WindowApi:
         count = self.user32.GetWindowTextW(hwnd, title, len(title))
         return title.value if 0 < count < len(title) - 1 else ""
 
+    @staticmethod
+    def _cached(cache: dict[int, tuple[float, str]], pid: int, read: Callable[[int], str]) -> str:
+        now = time.monotonic()
+        hit = cache.get(pid)
+        if hit is not None and now - hit[0] < PID_CACHE_S:
+            return hit[1]
+        name = read(pid)
+        if len(cache) > 512:
+            cache.clear()
+        cache[pid] = (now, name)
+        return name
+
     def app_id(self, pid: int) -> str:
+        return self._cached(self._app_id_cache, pid, self._read_app_id)
+
+    def executable(self, pid: int) -> str:
+        return self._cached(self._exe_cache, pid, self._read_executable)
+
+    def _read_app_id(self, pid: int) -> str:
         process = self.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not process:
             return ""
@@ -164,7 +206,7 @@ class _WindowApi:
         finally:
             self.kernel32.CloseHandle(process)
 
-    def executable(self, pid: int) -> str:
+    def _read_executable(self, pid: int) -> str:
         process = self.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not process:
             return ""
@@ -199,22 +241,33 @@ def _find_window(session: MediaSession, executable: str | None, api: Any) -> Mat
     api = api if api is not None else _window_api()
     user32 = api.user32
     matches: list[MatchedVideoWindow] = []
+    edge_matches: list[MatchedVideoWindow] = []  # second choice, only if nothing else matched
+    edge = session.app == "Edge"
 
     @api.callback_type
     def inspect(hwnd: int, _lparam: int) -> bool:
         if (user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd)
-                and not user32.GetWindow(hwnd, GW_OWNER)
-                and (not browser or _title_matches(api.title(hwnd), session.title))):
+                and not user32.GetWindow(hwnd, GW_OWNER)):
+            caption = api.title(hwnd) if browser else ""
+            exact = not browser or _title_matches(caption, session.title)
+            if not exact and not (edge and _edge_title_matches(caption, session.title)):
+                return True
             pid = api.pid(hwnd)
             # Standalone players often show artist first or only the app name.
             # Accept only a unique visible window of the matching app.
             if pid and ((executable and api.executable(pid) == executable)
                         or (package and api.app_id(pid) == package)):
-                matches.append(MatchedVideoWindow(api, hwnd, pid, session.title))
+                (matches if exact else edge_matches).append(
+                    MatchedVideoWindow(api, hwnd, pid, session.title, edge))
         return len(matches) < 2
 
     completed = user32.EnumWindows(inspect, 0)
-    return matches[0] if completed and len(matches) == 1 else None
+    unique = matches or edge_matches
+    return unique[0] if completed and len(unique) == 1 else None
+
+
+# (enumeration completed, [(hwnd, pid, caption, minimized)])
+AppWindows = tuple[bool, list[tuple[int, int, str, bool]]]
 
 
 @dataclass(frozen=True)
@@ -251,20 +304,34 @@ def _enum_app_windows(
     return completed, found
 
 
-def find_jump_target(session: MediaSession, *, api: Any = None) -> JumpCandidate | None:
-    """Resolve a unique target window for explicit Jump (includes minimized windows)."""
+def _session_windows(session: MediaSession, api: Any) -> AppWindows:
+    """(complete, windows) of the session's app, minimized ones included."""
     from .win32_audio import audio_executable
 
+    executable = BROWSER_EXES.get(session.app) or audio_executable(session)
+    return _enum_app_windows(session, executable, api, include_minimized=True)
+
+
+def find_jump_target(session: MediaSession, *, api: Any = None,
+                     windows: AppWindows | None = None) -> JumpCandidate | None:
+    """Resolve a unique target window for explicit Jump (includes minimized windows).
+
+    ``windows``: a list the caller already has, to save a second scan.
+    """
+    return _jump_target(session, *(windows or _session_windows(session, api or _window_api())))
+
+
+def _jump_target(session: MediaSession, completed: bool,
+                 windows: list[tuple[int, int, str, bool]]) -> JumpCandidate | None:
     browser = session.app in BROWSER_EXES
-    executable = BROWSER_EXES.get(session.app) if browser else audio_executable(session)
-    api = api if api is not None else _window_api()
-    completed, windows = _enum_app_windows(session, executable, api, include_minimized=True)
     if not completed or not windows:
         return None
     if browser:
         if not session.title.strip():
             return None
         matches = [w for w in windows if _title_matches(w[2], session.title)]
+        if not matches and session.app == "Edge":
+            matches = [w for w in windows if _edge_title_matches(w[2], session.title)]
         if len(matches) == 1:
             hwnd, pid, title, iconic = matches[0]
             return JumpCandidate(hwnd, pid, title, True, iconic, True)
@@ -273,26 +340,23 @@ def find_jump_target(session: MediaSession, *, api: Any = None) -> JumpCandidate
         hwnd, pid, title, iconic = windows[0]
         return JumpCandidate(hwnd, pid, title, False, iconic, False)
     # Multiple standalone windows (e.g. two VLC instances): tie-break by title substring.
-    norm_title = _normalized(session.title)
+    norm_title = normalized_title(session.title)
     if not norm_title:
         return None
-    narrowed = [w for w in windows if norm_title in _normalized(w[2])]
+    narrowed = [w for w in windows if norm_title in normalized_title(w[2])]
     if len(narrowed) == 1:
         hwnd, pid, title, iconic = narrowed[0]
         return JumpCandidate(hwnd, pid, title, False, iconic, False)
     return None
 
 
-def find_browser_windows(session: MediaSession, *, api: Any = None, limit: int = 4) -> list[int]:
+def find_browser_windows(session: MediaSession, *, api: Any = None, limit: int = 4,
+                         windows: AppWindows | None = None) -> list[int]:
     """Return up to ``limit`` top-level visible/minimized windows for a browser session."""
-    executable = BROWSER_EXES.get(session.app)
-    if executable is None:
+    if session.app not in BROWSER_EXES:
         return []
-    api = api if api is not None else _window_api()
-    completed, windows = _enum_app_windows(session, executable, api, include_minimized=True)
-    if not completed:
-        return []
-    return [w[0] for w in windows[:limit]]
+    completed, found = windows or _session_windows(session, api or _window_api())
+    return [w[0] for w in found[:limit]] if completed else []
 
 
 def _wait_for_foreground(
@@ -321,13 +385,20 @@ def activate_window(
     2. Direct ``SetForegroundWindow``.
     3. ``AttachThreadInput`` bridge (always detached in ``finally``).
     4. Guarded ``VK_MENU`` tap via ``alt_key_event(down)`` (always released in ``finally``).
+
+    Windows that don't respond are left alone: waiting for one could block this thread for good.
     """
     api = api if api is not None else _window_api()
     user32, kernel32 = api.user32, api.kernel32
-    end = clock() + timeout_s
+    if user32.IsHungAppWindow(hwnd):
+        return False
 
     if user32.IsIconic(hwnd):
-        user32.ShowWindow(hwnd, SW_RESTORE)
+        user32.ShowWindowAsync(hwnd, SW_RESTORE)  # doesn't wait for the other program
+        restored_by = clock() + RESTORE_WAIT_S
+        while user32.IsIconic(hwnd) and clock() < restored_by:
+            sleep(0.015)
+    end = clock() + timeout_s
 
     # Step 1: Direct SetForegroundWindow.
     try:
@@ -339,7 +410,7 @@ def activate_window(
 
     # Step 2: AttachThreadInput bridge.
     fg_hwnd = user32.GetForegroundWindow()
-    if fg_hwnd:
+    if fg_hwnd and not user32.IsHungAppWindow(fg_hwnd) and not user32.IsHungAppWindow(hwnd):
         fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None)
         cur_tid = kernel32.GetCurrentThreadId()
         if fg_tid and cur_tid and fg_tid != cur_tid:
@@ -380,7 +451,9 @@ def send_alt_key(down: bool) -> None:
 
     user32 = _window_api().user32
     item = keybd_input(VK_MENU, 0, 0 if down else KEYEVENTF_KEYUP)
-    user32.SendInput(1, ctypes.byref(item), ctypes.sizeof(INPUT))
+    for _ in range(1 if down else 2):  # a refused release would leave Alt pressed
+        if user32.SendInput(1, ctypes.byref(item), ctypes.sizeof(INPUT)) == 1:
+            return
 
 
 def _window_monitor_info(
@@ -417,13 +490,14 @@ def window_monitor_center(hwnd: int, *, api: Any = None) -> tuple[int, int] | No
 def locate_media(session: MediaSession, *, api: Any = None) -> MediaSession:
     """Resolve visible/minimized media on the worker without invoking UIA during polling."""
     api = api if api is not None else _window_api()
-    candidate = find_jump_target(session, api=api)
+    windows = _session_windows(session, api)
+    candidate = find_jump_target(session, api=api, windows=windows)
     hwnd: int | None = candidate.hwnd if candidate is not None else None
     multi_browser = False
     if hwnd is None and session.app in BROWSER_EXES:
         # Never guess display when 2+ browser windows exist; keep can_jump=True so
         # explicit jump can locate the exact background tab lazily via UIA.
-        browser_hwnds = find_browser_windows(session, api=api, limit=2)
+        browser_hwnds = find_browser_windows(session, api=api, limit=2, windows=windows)
         if len(browser_hwnds) == 1:
             hwnd = browser_hwnds[0]
         elif len(browser_hwnds) >= 2 and session.title.strip():

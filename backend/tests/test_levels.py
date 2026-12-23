@@ -13,7 +13,7 @@ from pcremote.protocol import (
     MediaSession, MediaSessionMessage, ProtocolError, SetAppVolumeMessage, SetBrightnessMessage,
     parse_client_message, serialize_client_message,
 )
-from pcremote.win32_brightness import brightness
+from pcremote.win32_brightness import brightness, forget_ranges
 
 
 @pytest.mark.parametrize("command,field", [
@@ -56,6 +56,7 @@ def test_panel_range_and_handle_cleanup() -> None:
     assert brightness(1, 75, api=panel) == 75
     assert panel.level == 70
     panel.level = 0
+    forget_ranges()
     assert brightness(1, 50, api=panel) is None
     assert panel.closed == 3
 

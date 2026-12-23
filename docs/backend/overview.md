@@ -41,6 +41,7 @@ flowchart TD
     Gui --> Tray
     Gui --> Single["single_instance.py"]
     Gui --> Auto["autostart.py<br/>(HKCU Run)"]
+    Win32 --> Dll["win32_dll.py<br/>(DLLs from System32 only)"]
     Main --> Win32["win32_input.py<br/>(ctypes SendInput)"]
     Main --> Mock["input_backend.py<br/>(InputBackend + Mock)"]
 

@@ -8,6 +8,7 @@ from typing import Any, Iterator
 
 from .clipboard import Allowed
 from .protocol import clipboard_text
+from .win32_dll import system_dll
 
 UNICODE = 13
 MAX_BYTES = (2 * 4096 + 1) * 2  # surrogate pairs or CRLF, plus terminator
@@ -15,7 +16,7 @@ MAX_BYTES = (2 * 4096 + 1) * 2  # surrogate pairs or CRLF, plus terminator
 
 class WindowsClipboard:
     def _apis(self) -> tuple[Any, Any]:
-        u, k = c.WinDLL("user32"), c.WinDLL("kernel32")
+        u, k = system_dll("user32.dll"), system_dll("kernel32.dll")
         ptr, uint, size = c.c_void_p, c.c_uint, c.c_size_t
         for fn, result, args in (
             (u.CreateWindowExW, ptr, [uint, c.c_wchar_p, c.c_wchar_p, uint,

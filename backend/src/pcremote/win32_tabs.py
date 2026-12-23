@@ -19,7 +19,6 @@ import ctypes
 import logging
 import re
 import time
-import unicodedata
 from collections import deque
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -36,6 +35,7 @@ from .win32_focus import (
     make_guid,
     variant_value,
 )
+from .win32_video import normalized_title
 
 log = logging.getLogger("pcremote.win32_tabs")
 
@@ -57,13 +57,9 @@ DEFAULT_WINDOW_DEADLINE_S = 0.8
 DEFAULT_TOTAL_DEADLINE_S = 1.2
 
 
-def _normalized(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFC", text).casefold().split())
-
-
 def tab_title_matches(tab_name: str, media_title: str) -> bool:
     """Locale-agnostic tab-title matcher stripping leading ``(N+) `` counters."""
-    raw, title = _normalized(tab_name), _normalized(media_title)
+    raw, title = normalized_title(tab_name), normalized_title(media_title)
     if not raw or not title:
         return False
 
@@ -74,6 +70,11 @@ def tab_title_matches(tab_name: str, media_title: str) -> bool:
         )
 
     return matches(raw) or matches(re.sub(r"^\(\d+\+?\) ", "", raw))
+
+
+def _exact_title(tab_name: str, media_title: str) -> bool:
+    raw, title = normalized_title(tab_name), normalized_title(media_title)
+    return title in (raw, re.sub(r"^\(\d+\+?\) ", "", raw))
 
 
 class Win32TabFinder:
@@ -185,16 +186,19 @@ class Win32TabFinder:
 
     def _find_matching_tab_in_window(
         self, uia: int, walker: int, hwnd: int, media_title: str, deadline: float,
-    ) -> list[int]:
+    ) -> tuple[list[int], bool]:
+        """(matching tabs, whether the whole window was searched)."""
         root = self._element_from_handle(uia, hwnd)
         if root is None:
-            return []
+            return [], False
+        complete = True
         matches: list[int] = []
         queue: deque[tuple[int, int]] = deque([(root, 0)])
         visited = 0
         try:
             while queue:
                 if visited >= self._max_nodes or self._clock() >= deadline:
+                    complete = False
                     break
                 elem, depth = queue.popleft()
                 visited += 1
@@ -214,6 +218,7 @@ class Win32TabFinder:
                         while child is not None:
                             if visited + len(queue) >= self._max_nodes or self._clock() >= deadline:
                                 com_release(child)
+                                complete = False
                                 break
                             queue.append((child, depth + 1))
                             child = self._next_sibling(walker, child)
@@ -224,13 +229,15 @@ class Win32TabFinder:
             while queue:
                 rem, _ = queue.popleft()
                 com_release(rem)
-        return matches
+        return matches, complete
 
     def find_and_activate_tab(self, candidate_hwnds: Sequence[int], media_title: str) -> int | None:
         """Select a unique matching tab across ``candidate_hwnds``.
 
         Returns the owning ``hwnd`` if exactly one matching tab was found and
-        selected, or ``None`` if absent, ambiguous, or timed out.
+        selected, or ``None`` if absent, ambiguous, or timed out. A search that
+        was cut short counts only for a single window with the exact title,
+        because an unseen second match may exist.
         """
         if not candidate_hwnds or not media_title.strip():
             return None
@@ -242,13 +249,16 @@ class Win32TabFinder:
             return None
         total_deadline = self._clock() + self._total_deadline_s
         found: list[tuple[int, int]] = []  # (hwnd, elem)
+        complete = True
         try:
             for hwnd in candidate_hwnds:
                 now = self._clock()
                 if now >= total_deadline:
+                    complete = False
                     break
                 win_deadline = min(total_deadline, now + self._window_deadline_s)
-                tabs = self._find_matching_tab_in_window(uia, walker, hwnd, media_title, win_deadline)
+                tabs, searched = self._find_matching_tab_in_window(uia, walker, hwnd, media_title, win_deadline)
+                complete = complete and searched
                 for tab_elem in tabs:
                     found.append((hwnd, tab_elem))
                 if len(found) > 1:
@@ -256,6 +266,11 @@ class Win32TabFinder:
             if len(found) != 1:
                 return None
             hwnd, tab_elem = found[0]
+            if not complete:
+                name = self._property(tab_elem, UIA_NAME_PROPERTY_ID)
+                if len(candidate_hwnds) > 1 or not _exact_title(str(name or ""), media_title):
+                    log.debug("tab search was cut short; not guessing")
+                    return None
             return hwnd if self._select_tab(tab_elem) else None
         finally:
             for _, elem in found:
