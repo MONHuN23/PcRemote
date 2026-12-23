@@ -23,6 +23,7 @@ from collections import deque
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from .browser_tabs import normalized_title, tab_title_matches
 from .win32_focus import (
     CLSID_CUIAUTOMATION,
     CLSCTX_INPROC_SERVER,
@@ -35,7 +36,6 @@ from .win32_focus import (
     make_guid,
     variant_value,
 )
-from .win32_video import normalized_title
 
 log = logging.getLogger("pcremote.win32_tabs")
 
@@ -55,21 +55,6 @@ DEFAULT_MAX_DEPTH = 10
 DEFAULT_MAX_NODES = 500
 DEFAULT_WINDOW_DEADLINE_S = 0.8
 DEFAULT_TOTAL_DEADLINE_S = 1.2
-
-
-def tab_title_matches(tab_name: str, media_title: str) -> bool:
-    """Locale-agnostic tab-title matcher stripping leading ``(N+) `` counters."""
-    raw, title = normalized_title(tab_name), normalized_title(media_title)
-    if not raw or not title:
-        return False
-
-    def matches(value: str) -> bool:
-        return (
-            value == title
-            or value.startswith((title + " - ", title + " — ", title + " – "))
-        )
-
-    return matches(raw) or matches(re.sub(r"^\(\d+\+?\) ", "", raw))
 
 
 def _exact_title(tab_name: str, media_title: str) -> bool:

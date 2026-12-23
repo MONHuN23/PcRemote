@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from .auth_throttle import AuthThrottle
+from .browser_tabs import DemoBrowserTabs
 from .config import (
     ConfigError,
     ServerConfig,
@@ -61,11 +62,12 @@ def build_media_controller(cfg: ServerConfig) -> MediaController:
     if not cfg.media_control_enabled:
         factory = None
     elif cfg.dry_run:
-        factory = DemoMediaProvider
+        return MediaController(DemoMediaProvider, tabs=DemoBrowserTabs())
     elif sys.platform == "win32":
         from functools import partial
 
         from .win32_media import WinRtMediaProvider  # imports nothing from winrt until used
+        from .win32_tab_list import Win32BrowserTabs
         from .win32_tabs import find_and_activate_tab
         from .win32_video import (
             activate_window,
@@ -86,6 +88,7 @@ def build_media_controller(cfg: ServerConfig) -> MediaController:
             window_activator=partial(activate_window, alt_key_event=send_alt_key),
             tab_activator=find_and_activate_tab,
             window_monitor_center=window_monitor_center,
+            tabs=Win32BrowserTabs(),
         )
     return MediaController(factory)
 
