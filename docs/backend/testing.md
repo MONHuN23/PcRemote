@@ -22,6 +22,7 @@
 | `test_win32_media_live.py` | media control | Windows only (CI): real WinRT session list (read-only); with `PCREMOTE_LIVE_BROWSER=1` starts Edge/Chrome on a page playing a tone and pauses/seeks it through Windows, and opens two tabs and switches to the hidden one (best-effort CI step) |
 | `test_win32_focus_live.py` | auto keyboard | Windows only (CI `build-windows` job): real `CUIAutomation` against an own-process `EDIT` control; read-only, never moves the cursor |
 | `test_desktop.py`, `test_gui_window.py` | desktop app | `ServerThread` (health, connected client, port in use, restart), settings saving without CLI overrides, `main()` window/console routing, single-instance hand-off, Run-key fake (+ real registry on Windows CI), IPs, icon; the window itself only with customtkinter + a display (`xvfb-run` in CI) |
+| `test_auth_throttle.py` | pairing | PIN attempt limits, local-network check |
 | `test_discovery.py` | `M2.7` | UDP `discover` probe -> unicast `announce` reply (`< 50 ms`); resilience to non-UTF8, malformed JSON, and wrong `"app"` packets |
 
 ---
