@@ -236,6 +236,12 @@ class RemoteViewModel(
         viewModelScope.launch { settingsStore.saveMediaVolumeTarget(target) }
     }
 
+    private var revertCountdown: Job? = null
+    private var answeringConfirm = false
+
+    /** Until when a sent display change blocks another one; an answer clears it earlier. */
+    private var switchInFlightUntilMs = 0L
+
     init {
         observeSettings()
         observeConnectionState()
@@ -297,9 +303,14 @@ class RemoteViewModel(
                             pcTextFieldFocused = false,
                             clipboardAvailable = connected?.clipboardText == true,
                             media = MediaUiState(pinnedSession = it.media.pinnedSession),
-                            displays = it.displays.copy(locked = null, displays = reportedDisplays),
+                            displays = it.displays.copy(locked = null, displays = reportedDisplays,
+                                pendingRevertSeconds = null),
                         )
                     }
+                    // The PC reverts by itself when the session ends.
+                    revertCountdown?.cancel()
+                    switchInFlightUntilMs = 0L
+                    answeringConfirm = false
                 }
                 if (newState is ConnectionState.PinRequired) candidatePin = null
                 previousConnectionState = newState
@@ -867,6 +878,8 @@ class RemoteViewModel(
     fun toggleDisplaySheet() = setDisplaySheetOpen(!_uiState.value.isDisplaySheetOpen)
 
     fun setDisplaySheetOpen(open: Boolean) {
+        // Keep / Revert must stay reachable until the PC has answered.
+        if (!open && _uiState.value.displays.pendingRevertSeconds != null) return
         leaveContext()
         if (open) {
             restoreMediaSessionId = null
@@ -964,13 +977,13 @@ class RemoteViewModel(
         }
     }
 
-    private var revertCountdown: Job? = null
 
     /** Switch the Windows display setup; the PC reverts it unless [confirmDisplayChange] follows. */
     fun switchDisplays(action: String, id: String? = null): Boolean {
         val d = _uiState.value.displays
-        if (!d.supported || !d.available || d.pendingRevertSeconds != null) return false
+        if (!d.supported || !d.available || d.pendingRevertSeconds != null || clockMs() < switchInFlightUntilMs) return false
         if (!sendTransportMessage(SetDisplayConfigMessage(action, id))) return false
+        switchInFlightUntilMs = clockMs() + 25_000L
         _uiState.update { it.copy(displays = it.displays.copy(lastResult = null)) }
         return true
     }
@@ -978,20 +991,24 @@ class RemoteViewModel(
     /** Keep the changed layout, or undo it right now. */
     fun confirmDisplayChange(keep: Boolean) {
         if (_uiState.value.displays.pendingRevertSeconds == null) return
-        sendTransportMessage(ConfirmDisplayChangeMessage(keep))
+        answeringConfirm = sendTransportMessage(ConfirmDisplayChangeMessage(keep))
     }
 
     private fun onDisplayChangePending(seconds: Int) {
         revertCountdown?.cancel()
+        switchInFlightUntilMs = 0L
+        answeringConfirm = false
+        val total = seconds.coerceIn(1, 60)
         _uiState.update {
             it.copy(
+                isSettingsSheetOpen = false, isConnectionSheetOpen = false, // both would cover the buttons
                 isDisplaySheetOpen = true, // the screen may have gone dark: show Keep / Revert
                 isKeyboardSheetOpen = false, isMediaSheetOpen = false,
-                displays = it.displays.copy(pendingRevertSeconds = seconds, lastResult = null),
+                displays = it.displays.copy(pendingRevertSeconds = total, lastResult = null),
             )
         }
         revertCountdown = viewModelScope.launch {
-            var left = seconds
+            var left = total
             while (left > 0) {
                 delay(1000)
                 left--
@@ -1004,16 +1021,18 @@ class RemoteViewModel(
     }
 
     private fun onDisplays(msg: DisplaysMessage) {
+        val finished = msg.result == "confirmed" || msg.result == "reverted" ||
+            (answeringConfirm && msg.result == "no_change")
+        if (msg.result != null) switchInFlightUntilMs = 0L
+        if (finished) {
+            answeringConfirm = false
+            revertCountdown?.cancel()
+            _uiState.update { it.copy(displays = it.displays.copy(pendingRevertSeconds = null)) }
+        }
         if (!msg.available && msg.result == "failed" && _uiState.value.displays.displays.isNotEmpty()) {
             _uiState.update { it.copy(displays = it.displays.copy(loading = false, lastResult = "failed",
                 resultCount = it.displays.resultCount + 1)) }
             return
-        }
-        if (msg.result in setOf("confirmed", "reverted", "last_display", "rejected", "no_change", "busy") ||
-            msg.result == "failed" || msg.result == "unavailable"
-        ) {
-            revertCountdown?.cancel()
-            _uiState.update { it.copy(displays = it.displays.copy(pendingRevertSeconds = null)) }
         }
         reportedDisplays = if (renameUnsupported) msg.displays.map { it.copy(canRename = false) } else msg.displays
         _uiState.update {
