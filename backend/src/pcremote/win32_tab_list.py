@@ -39,10 +39,15 @@ log = logging.getLogger("pcremote.win32_tab_list")
 
 SLOT_SET_FOCUS = 3
 SLOT_GET_RUNTIME_ID = 4
+UIA_PANE_CONTROL_TYPE_ID = 50033
 UIA_CLASS_NAME_PROPERTY_ID = 30012
 UIA_IS_OFFSCREEN_PROPERTY_ID = 30022
 UIA_SELECTION_ITEM_IS_SELECTED_PROPERTY_ID = 30079
 ALERT_ICON_CLASS = "AlertIndicatorButton"
+# Browsers leave the tab strip out of minimized (seen in Brave and Chrome) and fullscreen windows
+# (seen in Chrome) and of web app windows. But the view with this class, just inside the window, is
+# named like the visible tab, sound marker included. The window's own name has no marker.
+ROOT_VIEW_CLASS = "BrowserRootView"
 
 MAX_DEPTH = 16  # vertical tabs sit deeper than horizontal ones
 MAX_NODES = 1500  # per window; the browser itself has about 270, plus 3 for each tab
@@ -130,16 +135,29 @@ class Win32TabList(Win32TabFinder):
                 com_release(elem)
 
     def _window_tabs(self, uia: int, walker: int, hwnd: int, app: str, deadline: float,
-                     keep: list[int] | None = None) -> tuple[list[RawTab], bool]:
-        """The window's tabs. With ``keep``, also their elements (the caller releases them)."""
+                     keep: list[int] | None = None) -> tuple[list[RawTab], bool, list[RawTab]]:
+        """(tabs in the tab strip, whether all was searched, the visible tab by the window's name).
+
+        With ``keep``, also the elements of the tabs in the strip (the caller releases them).
+        The visible tab is only given if it has a sound marker.
+        """
         root = self._element_from_handle(uia, hwnd)
         if root is None:
-            return [], False
+            return [], False, []
         tabs: list[RawTab] = []
+        visible: list[RawTab] = []
+        named = False
 
         def visit(elem: int, control_type: Any) -> bool | None:
             if control_type == UIA_DOCUMENT_CONTROL_TYPE_ID:
                 return False  # never walk web page DOM
+            nonlocal named
+            if (not named and control_type == UIA_PANE_CONTROL_TYPE_ID
+                    and self._property(elem, UIA_CLASS_NAME_PROPERTY_ID) == ROOT_VIEW_CLASS):
+                named = True
+                name = str(self._property(elem, UIA_NAME_PROPERTY_ID) or "")
+                if parse_tab_name(name)[1] is not None:
+                    visible.append(RawTab(hwnd, 0, name, True, app=app))
             if control_type != UIA_TAB_ITEM_CONTROL_TYPE_ID:
                 return None
             name = str(self._property(elem, UIA_NAME_PROPERTY_ID) or "")
@@ -154,23 +172,7 @@ class Win32TabList(Win32TabFinder):
                 keep.append(elem)
             return False
 
-        return tabs, self._walk(walker, root, deadline, visit)
-
-    def _window_as_tab(self, uia: int, hwnd: int, app: str) -> list[RawTab]:
-        """The visible tab of a window without a tab strip, from the window's accessible name.
-
-        Browsers leave the tab strip out of minimized (seen in Brave 159) and fullscreen windows
-        (seen in Chrome) and of web app windows, but they name the window like its visible tab,
-        sound marker included.
-        """
-        root = self._element_from_handle(uia, hwnd)
-        if root is None:
-            return []
-        try:
-            name = str(self._property(root, UIA_NAME_PROPERTY_ID) or "")
-        finally:
-            com_release(root)
-        return [RawTab(hwnd, 0, name, True, app=app)] if parse_tab_name(name)[1] else []
+        return tabs, self._walk(walker, root, deadline, visit), visible
 
     def list_tabs(self, windows: Sequence[tuple[int, str]],
                   no_strip: Container[int] = ()) -> TabScan:
@@ -181,6 +183,7 @@ class Win32TabList(Win32TabFinder):
             return TabScan([], not windows)
         end = self._clock() + self._total_deadline_s
         found: dict[int, list[RawTab]] = {}
+        visible: dict[int, list[RawTab]] = {}
         done: dict[int, bool] = {}
         hidden = False
         try:
@@ -193,11 +196,11 @@ class Win32TabList(Win32TabFinder):
                     if now >= end:
                         done.setdefault(hwnd, False)
                         continue
-                    found[hwnd], done[hwnd] = self._window_tabs(
+                    found[hwnd], done[hwnd], visible[hwnd] = self._window_tabs(
                         uia, walker, hwnd, app, min(end, now + self._window_deadline_s))
-            for hwnd, app in windows:
-                if not found.get(hwnd):
-                    found[hwnd] = self._window_as_tab(uia, hwnd, app)
+            for hwnd, _ in windows:
+                if not found.get(hwnd):  # no tab strip: at least the visible tab
+                    found[hwnd] = visible.get(hwnd, [])
                     hidden = hidden or hwnd in no_strip
         finally:
             com_release(walker)
@@ -211,10 +214,10 @@ class Win32TabList(Win32TabFinder):
             return None
         elems: list[int] = []
         try:
-            tabs, complete = self._window_tabs(uia, walker, wanted.hwnd, wanted.app,
-                                               self._clock() + self._window_deadline_s, elems)
+            tabs, complete, visible = self._window_tabs(uia, walker, wanted.hwnd, wanted.app,
+                                                        self._clock() + self._window_deadline_s, elems)
             if not tabs:  # no tab strip: only its visible tab was listed, and that needs no select
-                return refind(wanted, self._window_as_tab(uia, wanted.hwnd, wanted.app))
+                return refind(wanted, visible)
             tab = refind(wanted, tabs)
             if tab is None or (not complete and tab.runtime_id != wanted.runtime_id):
                 return None  # gone, or a second match may be in the part we didn't see

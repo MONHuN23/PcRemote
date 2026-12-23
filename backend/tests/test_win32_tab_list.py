@@ -227,10 +227,10 @@ def test_closed_window_is_incomplete_and_a_late_tab_strip_is_asked_again() -> No
     browser.assert_no_leaks()
 
 
-def test_window_without_tab_strip_gives_its_visible_tab_by_the_window_name() -> None:
-    song = Node(PANE, "Song - YouTube - Audio playing - Brave", Node(PANE))
-    quiet = Node(PANE, "Mail - Brave", Node(PANE))
-    browser = FakeBrowser({10: song, 20: quiet})
+def test_window_without_tab_strip_gives_its_visible_tab_by_the_root_view_name() -> None:
+    song = Node(PANE, "Song - YouTube - Audio playing - Brave", Node(PANE), cls=tl.ROOT_VIEW_CLASS)
+    quiet = Node(PANE, "Mail - Brave", Node(PANE), cls=tl.ROOT_VIEW_CLASS)
+    browser = FakeBrowser({10: Node(PANE, "Song - YouTube - Brave", Node(PANE), song), 20: Node(PANE, "", quiet)})
     windows = [(10, "Brave"), (20, "Brave")]
     tabs, searched, hidden = browser.client().list_tabs(windows, no_strip={10, 20})
     assert tabs == [RawTab(10, 0, "Song - YouTube - Audio playing - Brave", True, app="Brave")]
