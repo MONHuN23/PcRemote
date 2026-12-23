@@ -54,7 +54,7 @@ def root(monkeypatch: pytest.MonkeyPatch) -> Any:
     from pcremote import gui_window
 
     monkeypatch.setattr(gui_window.socket, "gethostname", lambda: "Living-room PC")
-    monkeypatch.setattr(gui_window, "local_ipv4_addresses", lambda: ["192.0.2.10"])
+    monkeypatch.setattr(gui_window.messagebox, "askyesno", lambda *a, **k: True)
     ctk.set_appearance_mode("dark")
     try:
         r = ctk.CTk()
@@ -121,8 +121,10 @@ def window(root: Any, cfg: ServerConfig | None = None, auto: bool = True,
     if not auto:
         actions.autostart = None
     root.events = []
-    return gui_window.PcRemoteWindow(root, cfg, actions, lambda: root.events.append("hide"),
-                                     lambda: root.events.append("quit"), icon)
+    win = gui_window.PcRemoteWindow(root, cfg, actions, lambda: root.events.append("hide"),
+                                    lambda: root.events.append("quit"), icon)
+    win.refresh_addresses(["192.0.2.10"])
+    return win
 
 
 @pytest.mark.parametrize("size", ["400x500", "480x780", "640x800", "900x720"])
@@ -188,21 +190,19 @@ def test_small_work_area_scrolls_footer(root: Any, monkeypatch: pytest.MonkeyPat
 
 
 def test_endpoint_refresh_and_timers(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    from pcremote import gui_window
-
     ips: list[str] = []
-    monkeypatch.setattr(gui_window, "local_ipv4_addresses", lambda: ips)
     win = window(root)
+    win.refresh_addresses(ips)
     assert "Port 9876" in win.more_ips.cget("text")
     win.copy_addr.invoke()
     assert win.address.cget("text") == "No network address"
     assert win.copy_addr.cget("state") == "disabled"
     ips.append("192.0.2.1")
-    win.refresh_addresses()
+    win.refresh_addresses(ips)
     assert not win.more_ips.winfo_manager()
     ips.extend(["192.0.2.2", "192.0.2.3"])
     for _ in range(2):
-        win.refresh_addresses()
+        win.refresh_addresses(ips)
         assert win.more_ips.cget("text") == "Other interfaces: 192.0.2.2, 192.0.2.3"
         ips.append("192.0.2.4")
     assert root.writes == []
@@ -385,7 +385,7 @@ def test_window_visual_structure_and_geometry(root: Any, monkeypatch: pytest.Mon
     assert win.transfer_warning.cget("fg_color") == gui_window.WARN_BG
     assert win.transfer_warning_label.cget("text_color") == gui_window.WARN_TEXT
     assert "unencrypted" in win.transfer_warning_label.cget("text").lower()
-    assert "restarts the server" in win.restart_note_label.cget("text").lower()
+    assert "disconnect the phone" in win.restart_note_label.cget("text").lower()
 
 
 def test_pin_off_preserves_clipboard_preference(root: Any) -> None:
@@ -411,6 +411,40 @@ def test_pin_off_preserves_clipboard_preference(root: Any) -> None:
     assert win.sw_clipboard.get() == 1
     assert win.copy_pin.cget("state") == "normal"
     assert win.new_pin.cget("state") == "normal"
+
+
+def test_pin_off_warns_and_asks_first(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pcremote import gui_window
+
+    asked: list[Any] = []
+    answer = False
+
+    def ask(_title: str, message: str, **kw: Any) -> bool:
+        asked.append((kw["parent"], message))
+        return answer
+
+    monkeypatch.setattr(gui_window.messagebox, "askyesno", ask)
+    win = window(root)
+    assert "disconnects the current phone" in win.pin_detail.cget("text")
+    win.sw_pin.toggle()  # cancelled: nothing changes
+    assert len(asked) == 1 and asked[0][0] is root and "control this PC" in asked[0][1]
+    assert win.sw_pin.get() == 1 and win.cfg.auth_enabled and win.actions.calls == []
+    answer = True
+    win.sw_pin.toggle()
+    assert not win.cfg.auth_enabled
+    assert win.pin_detail.cget("text") == gui_window.PIN_OFF
+    assert win.pin_detail.cget("text_color") == gui_window.WARNING
+    win.sw_pin.toggle()  # turning it on needs no question
+    assert len(asked) == 2 and win.cfg.auth_enabled
+    assert win.pin_detail.cget("text_color") == gui_window.MUTED
+
+
+def test_status_without_discovery_points_to_the_address(root: Any) -> None:
+    win = window(root)
+    win.show_status(ServerStatus("running", 9876, discovery=False))
+    assert "Enter the address" in win.subline.cget("text")
+    win.show_status(ServerStatus("running", 9876, client="192.0.2.5", discovery=False))
+    assert "192.0.2.5" in win.subline.cget("text")
 
 
 def test_make_ui_icon_all_names() -> None:
@@ -467,7 +501,7 @@ if os.environ.get("PCREMOTE_CAPTURE_DIR") and sys.platform == "win32":
                     win.sw_pin.toggle()
                 win.set_tray_available(name != "no-tray")
                 win.show_status(status)
-                win.refresh_addresses()
+                win.refresh_addresses(ips)
                 win.scroll._parent_canvas.yview_moveto(0)
                 save(f"{name}-{size}.png")
         win.set_tray_available(True)

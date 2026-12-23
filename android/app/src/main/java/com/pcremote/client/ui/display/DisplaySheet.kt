@@ -59,11 +59,11 @@ fun displayResultHint(result: String?): String? = when (result) {
 /** Display rectangles scaled into a [width] x [height] box, keeping the desktop's shape. */
 fun layoutRects(displays: List<DisplayInfo>, width: Float, height: Float, gap: Float = 4f): List<Rect> {
     if (displays.isEmpty() || width <= 0f || height <= 0f) return emptyList()
-    val left = displays.minOf { it.x }
-    val top = displays.minOf { it.y }
-    val right = displays.maxOf { it.x + it.width }
-    val bottom = displays.maxOf { it.y + it.height }
-    val scale = minOf(width / max(1, right - left), height / max(1, bottom - top))
+    val left = displays.minOf { it.x.toLong() }
+    val top = displays.minOf { it.y.toLong() }
+    val right = displays.maxOf { it.x.toLong() + it.width }
+    val bottom = displays.maxOf { it.y.toLong() + it.height }
+    val scale = minOf(width / max(1L, right - left), height / max(1L, bottom - top))
     val offsetX = (width - (right - left) * scale) / 2f
     val offsetY = (height - (bottom - top) * scale) / 2f
     return displays.map { d ->
@@ -136,10 +136,10 @@ fun DisplaySheet(
     }
 
     val result = displayResultHint(state.lastResult)
-    var error by remember(result) { mutableStateOf(result) }
+    var error by remember(result, state.resultCount) { mutableStateOf(result) }
     val timeout = androidx.compose.ui.platform.LocalAccessibilityManager.current
         ?.calculateRecommendedTimeoutMillis(4000L, containsText = true) ?: 4000L
-    LaunchedEffect(result) {
+    LaunchedEffect(result, state.resultCount) {
         kotlinx.coroutines.delay(timeout)
         error = null
     }

@@ -19,7 +19,7 @@ Isolates Win32 `ctypes` calls so protocol, ballistics, and WebSocket tests never
 * `warp_cursor(x: int, y: int) -> None` (M5.2: absolute jump to a virtual-desktop pixel, e.g. a display centre)
 * `set_cursor_lock(rect: tuple[int, int, int, int] | None) -> None` (M5.2: clamp every `move_cursor_pixels` into the rect; `release_all()` clears it; see [display.md](display.md))
 * `media_action(action: str) -> None`
-* `release_all() -> None` — Releases any currently held mouse buttons.
+* `release_all() -> None` — Releases any currently held mouse buttons and retries key releases that Windows refused.
 * `get_dpi_scale() -> float` — Returns active display DPI scale (e.g., `1.0`, `1.5`, `2.0`).
 * `cursor_position() -> tuple[int, int] | None` — Cursor position in physical screen pixels (`GetCursorPos`; `None` if unknown). Used by the M5.1 smart keyboard to check whether a click landed inside the focused text field. The mock returns its `cursor` attribute (default `None`).
 
@@ -40,7 +40,7 @@ Uses Python stdlib `ctypes` calling `user32.dll` directly (zero third-party inpu
 * Call `SetProcessDpiAwarenessContext(-4)` (Per-Monitor DPI Awareness V2) once at init.
 * Define `POINT`, `MOUSEINPUT`, `KEYBDINPUT`, `HARDWAREINPUT`, and `INPUT` union.
 * **Implementation notes (M2.2):** fields use fixed-width `c_int32`/`c_uint32`/`c_uint16` + `c_size_t` for `ULONG_PTR` (not `ctypes.wintypes`, whose `c_ulong` is 8 bytes on Linux), so the 40-byte layout is verified on Linux CI too. `Win32InputController(mouse_mode="absolute_delta", *, user32=None, shcore=None, init_dpi=True)` loads the real DLLs only when `user32` is `None` (raises `OSError` off Windows); tests inject fakes. `init_dpi_awareness(user32)` is guarded by a module-level once-flag.
-* `SendInput` short count (e.g. `0` when UIPI blocks an elevated window) logs a `WARNING` and returns `False` instead of raising, so the session keeps running.
+* `SendInput` short count (e.g. `0` when UIPI blocks an elevated window) logs a `WARNING` (the first one, then at most one line every 5 s with the number of refusals) and returns `False` instead of raising, so the session keeps running.
 * `get_dpi_scale()` = `GetDpiForMonitor(MonitorFromPoint(cursor, NEAREST), MDT_EFFECTIVE_DPI) / 96`, falling back to `1.0`.
 * **Critical:** On 64-bit Windows, `ctypes.sizeof(INPUT) == 40` bytes (`28` on 32-bit). Always check that `SendInput(n, arr, sizeof(INPUT)) == n`.
 
@@ -75,7 +75,7 @@ Uses Python stdlib `ctypes` calling `user32.dll` directly (zero third-party inpu
 ### Atomic Keys & Media (`send_key`, `media_action`)
 * Map canonical names to `VK_*` codes; set `KEYEVENTF_EXTENDEDKEY` for arrows, nav cluster (`home`, `end`, `page_up`, `page_down`, `delete`), and `VK_LWIN`.
 * Dispatch `[mods_down..., key_down, key_up, reversed_mods_up...]` in **one atomic `SendInput` array** so modifiers never stick.
-* **Implementation notes (M2.4):** tables live in `win32_keys.py` (`KEY_VK`, `MODIFIER_VK`, `EXTENDED_VKS`, `shortcut_sequence()`, `text_units()`). Modifiers: `ctrl`→`VK_CONTROL` `0x11`, `shift`→`VK_SHIFT` `0x10`, `alt`→`VK_MENU` `0x12`, `win`→`VK_LWIN` `0x5B`. `plus`/`minus` → `VK_OEM_PLUS` `0xBB` / `VK_OEM_MINUS` `0xBD`. Extended flag also set on `browser_back`/`browser_forward` (E0-prefixed scan codes). `wScan` is filled from `MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)` (0 if unavailable). If `SendInput` accepts only a prefix of the batch, every key whose down got through without its up is released (reverse order) in a follow-up batch.
+* **Implementation notes (M2.4):** tables live in `win32_keys.py` (`KEY_VK`, `MODIFIER_VK`, `EXTENDED_VKS`, `shortcut_sequence()`, `text_units()`). Modifiers: `ctrl`→`VK_CONTROL` `0x11`, `shift`→`VK_SHIFT` `0x10`, `alt`→`VK_MENU` `0x12`, `win`→`VK_LWIN` `0x5B`. `plus`/`minus` → `VK_OEM_PLUS` `0xBB` / `VK_OEM_MINUS` `0xBD`. Extended flag also set on `browser_back`/`browser_forward` (E0-prefixed scan codes). `wScan` is filled from `MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)` (0 if unavailable). If `SendInput` accepts only a prefix of the batch, every key whose down got through without its up is released (reverse order) in a follow-up batch. If Windows refuses that too (administrator window, lock screen), the keys stay in `_stuck_vks` and are released before the next key, text or media key and in `release_all()`.
 * Media keys: `VK_VOLUME_UP` (`0xAF`), `VK_VOLUME_DOWN` (`0xAE`), `VK_VOLUME_MUTE` (`0xAD`), `VK_MEDIA_PLAY_PAUSE` (`0xB3`), `VK_MEDIA_NEXT_TRACK` (`0xB0`), `VK_MEDIA_PREV_TRACK` (`0xB1`).
 
 ---

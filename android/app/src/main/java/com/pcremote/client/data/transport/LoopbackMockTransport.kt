@@ -61,6 +61,11 @@ class LoopbackMockTransport(
             ),
         )
 
+        if (!mockAuthRequired && !pin.isNullOrBlank()) {
+            _connectionState.value = ConnectionState.NoPinConfirmation(mockHostname)
+            return
+        }
+
         if (!mockAuthRequired) {
             _incomingMessages.tryEmit(AuthOkMessage(mockSessionId, mockClipboard && mockAuthRequired))
             _connectionState.value = ConnectionState.Connected(mockHostname, mockSessionId, mockAuthRequired, mockClipboard && mockAuthRequired)
@@ -89,6 +94,12 @@ class LoopbackMockTransport(
             _incomingMessages.tryEmit(err)
             _connectionState.value = ConnectionState.PinRequired(mockHostname, errorMessage = err.message)
         }
+    }
+
+    override fun acceptNoPin() {
+        val host = lastConnectedHost
+        if (_connectionState.value !is ConnectionState.NoPinConfirmation || host == null) return
+        connect(host, lastConnectedPort ?: ProtocolConstants.DEFAULT_WS_PORT, null)
     }
 
     override fun disconnect(expectedSession: String?) {

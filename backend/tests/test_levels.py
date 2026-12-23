@@ -13,7 +13,7 @@ from pcremote.protocol import (
     MediaSession, MediaSessionMessage, ProtocolError, SetAppVolumeMessage, SetBrightnessMessage,
     parse_client_message, serialize_client_message,
 )
-from pcremote.win32_brightness import brightness
+from pcremote.win32_brightness import brightness, forget_ranges
 
 
 @pytest.mark.parametrize("command,field", [
@@ -56,6 +56,7 @@ def test_panel_range_and_handle_cleanup() -> None:
     assert brightness(1, 75, api=panel) == 75
     assert panel.level == 70
     panel.level = 0
+    forget_ranges()
     assert brightness(1, 50, api=panel) is None
     assert panel.closed == 3
 
@@ -84,6 +85,7 @@ def test_exact_package_identity(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_all_active_browser_processes(monkeypatch: pytest.MonkeyPatch) -> None:
     names = ["chrome.exe", "brave.exe", "chrome.exe", "chrome.exe"]
     levels = [20, 45, 80, 95]
+    muted = [0, 0, 0, 0]
 
     @contextmanager
     def interface(parent: Any, slot: int, *args: Any) -> Iterator[Any]:
@@ -96,6 +98,8 @@ def test_all_active_browser_processes(monkeypatch: pytest.MonkeyPatch) -> None:
             args[0].contents.value = len(names)
         elif slot == 14:
             args[0].contents.value = obj + 1
+        elif slot == 6:
+            args[0].contents.value = muted[obj]
         elif slot == 4:
             args[0].contents.value = levels[obj] / 100
         elif len(args) == 2:
@@ -112,6 +116,9 @@ def test_all_active_browser_processes(monkeypatch: pytest.MonkeyPatch) -> None:
     assert audio.app_volume(target) == 80
     assert audio.app_volume(target, 10) == 10
     assert levels == [10, 45, 10, 95]
+    # Muting all active sessions for the app reports None so UI falls back cleanly.
+    muted[0] = muted[2] = 1
+    assert audio.app_volume(target) is None
 
 
 async def test_demo_volume_requires_exact_session() -> None:

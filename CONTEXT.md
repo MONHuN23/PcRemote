@@ -157,6 +157,7 @@ All messages are UTF-8 JSON objects containing a top-level `"type"` string (`sna
   }
   ```
 * **WebSocket Endpoint:** `ws://<ip>:9876/ws`
+  * Clients outside the local network get `403 Forbidden`.
   * Requests containing an HTTP `Origin` header are rejected during handshake with `403 Forbidden`.
   * Server sets `TCP_NODELAY = 1` on the accepted TCP socket.
   * Protocol-level WebSocket Ping/Pong keepalive runs every `15s` (`10s` timeout).
@@ -193,7 +194,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
      "session_id": "f47ac10b"
    }
    ```
-   *(On wrong PIN: server sends `error` with `"code": "AUTH_FAILED"`, delays 500 ms, and closes with WebSocket code `4001` after 3 failed attempts or auth timeout.)*
+   *(On wrong PIN: server delays 500 ms, sends `error` with `"code": "AUTH_FAILED"`, and closes with WebSocket code `4001` after 3 failed attempts or auth timeout. Wrong PINs are also counted across connections: an address that must wait gets the same code, a `message` with the remaining seconds, and `4001`, even for the right PIN.)*
 
 ### 6.4 Client -> Server Input & Control Messages
 
@@ -311,7 +312,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
 
    Automatic media routing prefers playing or paused sessions on the cursor monitor, then uses the existing playback/current-session order. Explicit selection wins. On `media_session` and `set_app_volume`, optional boolean `follow_cursor` (default false) asks Windows to recompute the target at command time. The supplied session remains the fallback for older servers. With multiple sources and targeted fullscreen support, Media uses targeted fullscreen automatically.
 
-   A playing or paused session may advertise `"can_jump":true` when Windows can identify its monitor. Send `{"type":"media_session","action":"jump","session":"chrome.exe"}`. The ID is required. Windows resolves it again and jumps to that display’s center, retaining a lock only on the destination. Success returns `displays` like `focus_display`. A stale or unresolved choice returns `media_state` with `result: "jump_failed"` without selecting a substitute.
+   A playing or paused session may advertise `"can_jump":true` when Windows can identify its monitor. Send `{"type":"media_session","action":"jump","session":"chrome.exe"}` (optionally with `"follow_cursor": true` from the primary Jump button). The ID is required. With `follow_cursor: false` (default), Windows resolves that exact ID again and jumps to that display’s center, retaining a lock only on the destination. With `follow_cursor: true`, Windows picks the best eligible locatable session (preferring the cursor's display) and falls back to `session` only if none is under the cursor. Windows also restores minimized windows, attempts foreground activation, and on explicit jump may activate a unique matching background browser tab. Success returns `displays` with optional `jump_detail`. A stale or unresolved choice returns `media_state` with `result: "jump_failed"` without selecting a substitute.
 
    * Controls an app's media session through Windows' System Media Transport Controls (the same list the Windows media flyout shows): the app itself plays/pauses/seeks, so a browser video stays in its tab, needs no fullscreen, no window focus and no keystrokes. A browser is **one** session that follows its most recently playing tab.
    * `action`: `"query" | "jump" | "play_pause" | "play" | "pause" | "next" | "previous" | "seek"`. When the server advertises `can_target_fullscreen: true`, `"toggle_fullscreen"` and `"exit_fullscreen"` are also available. They require an explicit session ID and use that exact player unless `follow_cursor` is true. Windows matches the selected media title and browser to a unique visible window, brings it forward on its current display, then sends F or Esc only while that same window is foreground. The pointer stays in place. A background tab, ambiguous title or denied activation can prevent the action.
@@ -338,7 +339,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
 12. **Cursor to Display (`focus_display`)** *(M5.2; optional, backward compatible)*
    * `id`: string (`1..128` chars) from the last `displays`, or `null` (only with `lock: false`: just unlock).
    * `jump`: `bool` (optional, default `true`; forced `false` when `id` is `null`): warp the cursor to the display's centre (absolute `SendInput`, physical pixels).
-   * `lock`: `bool` (optional, default `false`): `true` keeps every phone `move` inside that display's rectangle (software clamp in the input layer; the PC's own mouse stays free; the cursor jumps there first if it is on another display). `false` releases any lock. The lock always ends with the session (disconnect, `4002`, server stop) and when the locked display disappears.
+   * `lock`: `bool` (optional, default `false`): `true` keeps every phone `move` inside that display's rectangle (software clamp in the input layer; the PC's own mouse stays free; the cursor jumps there first if it is on another display). `false` releases any lock. The lock always ends with the session (disconnect, `4002`, server stop) and when the locked display disappears. If that display changes size or position the lock follows it. In both cases the server sends an unrequested `displays` message with `result: null`.
    * The server answers with `displays` carrying `result`. Cursor jump/lock never changes display settings (switching is `set_display_config`, item 16).
    ```json
    {
@@ -418,12 +419,13 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    ```
 
 3. **Custom WebSocket Close Codes**
-   * `4001`: Authentication failed or timed out (Android client must **not** auto-retry blindly; prompt user to check PIN).
+   * `4001`: Authentication failed, timed out or must wait, or the PIN was changed on the PC (Android client must **not** auto-retry blindly; prompt user to check PIN).
    * `4002`: Session replaced by a newer authenticated connection (Android client stops auto-reconnecting and shows `"Connected elsewhere / Disconnected"`).
+   * The standard codes `1001` (server closing, or a PC setting changed that the phone must notice) and `1013` (too many connections that have not logged in) are normal drops: the client may reconnect.
 
 4. **Text-Field Focus Hint (`focus`)** *(added after v0.1.0; optional, backward compatible)*
    * Sent to the authenticated session when keyboard focus on the PC moves into (`text_input: true`) or out of (`false`) an editable text control (search box, address bar, `<input>`/`<textarea>`, Notepad, ...).
-   * Detected on Windows with UI Automation (plus a system-caret fallback), sampled only shortly after the client sends `click`, `mouse_button` `up`, or `key`. `true` is re-sent after every `click` that lands in a text field (so the phone can reopen a keyboard the user closed); `false` only when it changes.
+   * Detected on Windows with UI Automation (plus a system-caret fallback), sampled only shortly after the client sends `click`, `mouse_button` `up`, or `key`. A right or middle click, or the end of a drag, never gives `"open"`. `true` is re-sent after every left `click` that lands in a text field (so the phone can reopen a keyboard the user closed); `false` only when it changes.
    * `intent` *(M5.1, only with `text_input: true`)*: `"open"` = the user meant to type (the click landed inside the focused element's UI Automation `BoundingRectangle`, the phone sent `Ctrl+T` / `Ctrl+L` / `Alt+D` / `F6`, or a click put focus into a native non-browser `Edit`); `"hint"` = focus moved there by itself (page script such as the ChatGPT sidebar button, `autofocus`, `Tab`/`Enter`). In `manual` mode every `true` is a `"hint"`. Servers before M5.1 omit it; clients read a missing `intent` as `"open"`.
    * Advisory only: the client may ignore it (clients that don't know the type drop the frame). The effective `keyboard_popup_mode` (stricter of the PC's `config.json` key and the phone's `config` field) `"disabled"` sends nothing and runs no UI Automation query at all; the legacy `"focus_detection_enabled": false` and `--no-focus-detect` map to `"disabled"`.
    * Android: in `smart` mode `intent: "open"` opens the keyboard sheet + IME (unless another sheet is open, or the user closed the sheet less than 1.5 s ago); every other `true` only shows a dot on the dock's Keyboard button. `false` clears the dot and closes the sheet only if it was opened by a `focus` message.
@@ -443,6 +445,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * Optional `can_target_fullscreen: true` on snapshots advertises targeted fullscreen. An absent field means unavailable.
    * Optional `video_fullscreen` describes the snapshot's `target`. It is `true` for a matched borderless browser window covering its monitor and `false` for a matched window in normal view. Omitted means Windows could not determine the state or the server does not report it. Reading the state does not request focus.
    * The target session may include `app_volume` (0–100), the highest matching active mixer level. Zero is a valid level.
+   * Optional session location fields (omitted when absent/`false`): `under_cursor` (`true` when the session's window is on the display currently holding the cursor), `display_id` (matching `displays[].id`), and `display_name` (nickname if configured, otherwise EDID friendly name). `can_activate_tab` is intentionally not advertised on poll.
    * Older servers answer `media_session` with `error` `UNKNOWN_TYPE`; clients should treat that as "media control not supported" (the Android app shows an update hint instead of an error banner).
    ```json
    {
@@ -458,11 +461,12 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    }
    ```
 
-6. **Displays (`displays`)** *(reply to `get_displays`, `focus_display`, or `rename_display`)*
+6. **Displays (`displays`)** *(reply to `get_displays`, `focus_display`, `rename_display`, or media `jump`)*
    * `available`: `false` when the PC can't list displays (not Windows outside `--dry-run`, or the query failed); `displays` is then empty.
    * `displays`: active displays sorted left to right, then top to bottom: `id` (adapter LUID + target id, e.g. `"1a2b3-1102"`; stable while Windows runs, may change after a reboot; the GDI name `\\.\DISPLAYn` only when the display configuration API failed), `name` (EDID friendly name, e.g. `"TCL TV"`; `"Display n"` when the monitor reports none; duplicates get `" 2"`), `x`, `y`, `width`, `height` (physical pixels on the virtual desktop), `scale` (Windows scale, `1.5` = 150 %), `refresh_hz` (`null` if unknown), `primary`, `cursor` (the cursor is on it now).
    * `locked`: id of the display the cursor is locked to, or `null`.
    * `result`: `null` for `get_displays`; for `focus_display` `"ok" | "not_found" | "failed" | "unavailable"`; for `set_display_config` / `confirm_display_change` also `"pending" | "confirmed" | "reverted" | "last_display" | "no_change" | "busy" | "rejected"` (item 16).
+   * Optional `jump_detail` (only on `media_session` `jump` replies when `result == "ok"`, omitted otherwise): `"tab_activated" | "focused" | "window_only" | "focus_denied" | "cursor_only"`.
    * `display_change_pending` (`{"type":"display_change_pending","seconds":15}`) precedes the `pending` reply: the countdown the phone shows as Keep / Revert.
    * Each display may include `brightness` (0–100) when its physical monitor supports hardware brightness.
    * M5.4 adds optional per-display `nickname` (string or `null`) and `can_rename` (boolean, defaults to `false`). Clients show `nickname ?: name`. The monitor's own `name` stays in the reply for older clients.
@@ -569,6 +573,8 @@ PcRemote/
 
 ## 10. Current Project Status
 
+**23 December 2026 — PC server and window fixes (no new fields).** The window and tray keep working through settings changes, which no longer restart the server. Repeated wrong PINs have to wait, clients outside the local network are refused, and a new PIN disconnects the phone. The cursor lock follows a changed display, a slow monitor no longer hides the display list, and a drag ends within seconds when the phone is lost. Checked with fake input on Linux; Windows and phone checks are pending.
+
 **M7.8 — Targeted UI/UX refinement.** Android now uses the approved touchpad playback row, flat Settings, compact connection card, display cards with inline brightness and separated Media sections. The Windows companion uses distinct status, pairing and settings cards. Compared five 393 dp Android renders and the 392 × 952 logical-unit Windows capture. The Android controls use 48 dp minimum targets, and both apps retain their native sheet or window behavior.
 
 Android passed 145 with one opt-in skip. Windows passed 636 core cases with four conditional skips, all 13 widget cases across the final run and targeted rerun, and the optional synthetic capture. Both isolated dry-run loopbacks passed. The debug APK and Windows executable built. Physical acceptance remains pending with the user.
@@ -595,6 +601,8 @@ The complete Android suite passed twice (123 tests each, zero skips), with an is
 
 **Hardware acceptance pending.** Section E lists pairing, recovery timings, phone gestures, IMEs, TalkBack, real Windows and Android clipboard, video and mixed-DPI TV trials. No hardware measurements or release package were produced.
 
+**23 December 2026 — Media, input and build fixes (no wire change).** Waiting seek taps are added up, one hung app no longer makes every media command fail, and unresponsive windows are left alone. `PcRemote.exe` reads only the `%APPDATA%` config. Refused key releases are retried, brightness and volume steps do less work, and builds use pinned packages with checksums. Checked with fakes; Windows and TV checks are pending.
+
 ### Historical checkpoints
 
 * **Phase 1 (Research & Architecture — Gemini):** **COMPLETED.**
@@ -618,3 +626,4 @@ The complete Android suite passed twice (123 tests each, zero skips), with an is
 
 * **M7.2** Media’s Video menu uses session-bound atomic key messages independently of media selection. Focused media and keyboard checks passed. TV and keyboard-layout acceptance is pending.
 * **M7.3** Android stores the three fixed gesture presets separately from Drag Lock. Reset preserves its migration state. Three-finger taps use the existing 220 ms multi-touch window and 4.5 mm slop. Horizontal swipes require all three fingers to travel at least 8 mm in the same direction with horizontal travel at least twice vertical travel. Seek uses media-session commands and reports unavailable players. Automated gates passed. Phone accessibility and TV checks remain open.
+* **Android audit fixes (2026-12-23, no wire change):** FE-01, 03, 04, 06-13, 15-17, 19-25, the lint part of FE-26, FE-29 step 1, SEC-03, SEC-13 and SEC-18. The app now uses the existing `ping`/`pong` once a second while connected. Media `query` slows from ~1.5 s to 5 s while nothing plays and the Media card is closed (§6.4 still says ~1.5 s). A PC that stops asking for a saved PIN needs one confirmation on the phone. Behaviour: [networking](docs/frontend/networking.md), [touchpad](docs/frontend/touchpad.md), [keyboard and UI](docs/frontend/keyboard-and-ui.md). Checks on a real phone are pending.

@@ -93,12 +93,13 @@ class ShellTest {
         val second = DisplayInfo("d2", "Side", 1920, 0, 1920, 1080, 1.0, 60.0)
         val third = DisplayInfo("d3", "TV", 3840, 0, 3840, 2160, 2.0, 60.0)
         var displays by mutableStateOf(DisplayUiState(available = true, displays = listOf(first, second)))
+        val connection = link.connectionState.value
         rule.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, 1f)) {
                 PcRemoteTheme {
                     Box(Modifier.size(390.dp, 844.dp)) {
                         TouchpadScreen(
-                            UiState(connectionState = link.connectionState.value, displays = displays),
+                            UiState(connectionState = connection, displays = displays),
                             {}, {}, {}, link::send,
                         )
                     }
@@ -131,13 +132,14 @@ class ShellTest {
         var media by mutableStateOf(
             MediaUiState(available = true, loading = false, sessions = listOf(session), target = session.id),
         )
+        val connection = link.connectionState.value
         rule.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, 1f)) {
                 PcRemoteTheme {
                     Box(Modifier.size(412.dp, 915.dp)) {
                         TouchpadScreen(
                             UiState(
-                                connectionState = link.connectionState.value,
+                                connectionState = connection,
                                 media = media,
                                 dragLockEnabled = true,
                                 hapticsEnabled = false,

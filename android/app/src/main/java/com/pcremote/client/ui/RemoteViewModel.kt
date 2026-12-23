@@ -7,10 +7,12 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.pcremote.client.data.AppSettings
 import com.pcremote.client.data.DiscoveredHost
+import com.pcremote.client.data.MediaVolumeTarget
 import com.pcremote.client.data.SettingsStore
 import com.pcremote.client.data.UdpDiscoveryClient
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.RemoteTransport
+import com.pcremote.client.data.transport.wsUrlOrNull
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.ClickMessage
 import com.pcremote.client.protocol.KeyMessage
@@ -35,6 +37,7 @@ import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.protocol.RenameDisplayMessage
 import com.pcremote.client.protocol.SetAppVolumeMessage
 import com.pcremote.client.protocol.SetBrightnessMessage
+import com.pcremote.client.ui.media.autoJumpPreview
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -86,6 +89,8 @@ data class DisplayUiState(
     val lastResult: String? = null,
     /** Seconds left to keep or undo a just-applied display change; null = nothing pending. */
     val pendingRevertSeconds: Int? = null,
+    /** Counts results, so the same error twice is shown twice. */
+    val resultCount: Int = 0,
 ) {
     /** More than one display: worth a button in the top bar. */
     val hasChoice: Boolean get() = supported && available && displays.size > 1
@@ -99,6 +104,8 @@ data class UiState(
     val discoveredHosts: List<DiscoveredHost> = emptyList(),
     val isScanning: Boolean = false,
     val scanFailed: Boolean = false,
+    /** The lost PC's name answered at another address: offered to the user, never used by itself. */
+    val movedHost: DiscoveredHost? = null,
     val sensitivity: Float = 1.0f,
     val scrollSpeed: Float = 1.0f,
     val naturalScroll: Boolean = true,
@@ -115,6 +122,7 @@ data class UiState(
     val isKeyboardSheetOpen: Boolean = false,
     val isMediaSheetOpen: Boolean = false,
     val media: MediaUiState = MediaUiState(),
+    val mediaVolumeTarget: MediaVolumeTarget = MediaVolumeTarget.SYSTEM,
     val isDisplaySheetOpen: Boolean = false,
     val displays: DisplayUiState = DisplayUiState(),
     /** Bumped each time the PC reports a focused text field: re-shows the soft keyboard. */
@@ -201,6 +209,7 @@ class RemoteViewModel(
     private var wasPausedByLifecycle = false
     private var previousConnectionState: ConnectionState = ConnectionState.Disconnected
     private var discoverJob: Job? = null
+    private var findMovedJob: Job? = null
     private var mediaPollJob: Job? = null
     private var reportedDisplays: List<DisplayInfo> = emptyList()
     private var renameUnsupported = false
@@ -210,6 +219,22 @@ class RemoteViewModel(
 
     /** When the user last closed the keyboard sheet (monotonic ms): no auto re-open right after. */
     private var keyboardClosedAtMs: Long? = null
+
+    /** Media session ID to restore after Smart Keyboard auto-closed MediaSheet. */
+    private var restoreMediaSessionId: String? = null
+
+    private fun canRestoreMedia(state: UiState, sessionId: String?): Boolean {
+        if (sessionId == null) return false
+        if (state.connectionState !is ConnectionState.Connected) return false
+        if (!state.media.supported || !state.media.available) return false
+        if (state.isDisplaySheetOpen || state.isConnectionSheetOpen || state.isSettingsSheetOpen) return false
+        return state.media.sessions.any { it.id == sessionId && it.isEligibleForJump }
+    }
+
+    fun setMediaVolumeTarget(target: MediaVolumeTarget) {
+        _uiState.update { it.copy(mediaVolumeTarget = target) }
+        viewModelScope.launch { settingsStore.saveMediaVolumeTarget(target) }
+    }
 
     init {
         observeSettings()
@@ -234,6 +259,7 @@ class RemoteViewModel(
                         gestures = settings.gestures,
                         focusVideoForFullscreen = settings.focusVideoForFullscreen,
                         dragLockEnabled = settings.dragLockEnabled,
+                        mediaVolumeTarget = settings.mediaVolumeTarget,
                     )
                 }
                 if (!initialSettingsHandled) {
@@ -263,6 +289,7 @@ class RemoteViewModel(
                     droppedAt = null
                     keyboardAutoOpened = false
                     keyboardClosedAtMs = null
+                    restoreMediaSessionId = null
                     mediaPollJob?.cancel()
                     mediaPollJob = null
                     _uiState.update {
@@ -286,10 +313,19 @@ class RemoteViewModel(
                             errorMessage = newState.errorMessage,
                         )
 
+                        // The saved PIN stays until the user agrees to go on without it.
+                        is ConnectionState.NoPinConfirmation -> state.copy(
+                            connectionState = newState,
+                            isConnectionSheetOpen = true,
+                            isSettingsSheetOpen = false,
+                            errorMessage = null,
+                        )
+
                         is ConnectionState.Connected -> state.copy(
                             connectionState = newState,
                             isConnectionSheetOpen = false,
                             errorMessage = null,
+                            movedHost = null,
                         )
 
                         is ConnectionState.ReplacedElsewhere -> state.copy(
@@ -320,7 +356,7 @@ class RemoteViewModel(
                     val target = _uiState.value
                     val verified = candidatePin
                     target.currentHost?.let { host ->
-                        launch { settingsStore.saveLastHost(host, target.currentPort, verified) }
+                        launch { settingsStore.saveLastHost(host, target.currentPort, verified, newState.hostname) }
                     }
                     sendTransportMessage(currentConfig())
                     // Ask for the PC's displays once: the top bar shows a Displays button for 2+.
@@ -330,6 +366,36 @@ class RemoteViewModel(
                     sendTransportMessage(GetDisplaysMessage)
                 }
                 updateMediaPolling()
+                if (newState == ConnectionState.Reconnecting(FIND_MOVED_PC_ATTEMPT)) findMovedPc()
+            }
+        }
+    }
+
+    /**
+     * The router may have given the PC a new address: look for its name once per outage.
+     * A name is easy to fake, so the user decides, and the saved PIN never goes to the new address.
+     */
+    private fun findMovedPc() {
+        val host = _uiState.value.currentHost
+        val port = _uiState.value.currentPort
+        val name = latestSettings.lastHostname
+        if (name.isNullOrBlank() || latestSettings.lastHost != host || latestSettings.lastPort != port) return
+        findMovedJob?.cancel()
+        findMovedJob = viewModelScope.launch {
+            val hosts = try {
+                discoverHostsFn()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                return@launch
+            }
+            val found = hosts.filter { it.hostname == name }.distinctBy { it.host to it.port }.singleOrNull() ?: return@launch
+            if (found.host == host && found.port == port) return@launch
+            _uiState.update {
+                val stillLost = it.connectionState is ConnectionState.Reconnecting ||
+                    it.connectionState == ConnectionState.Connecting
+                if (!stillLost || it.currentHost != host || it.currentPort != port) return@update it
+                it.copy(movedHost = found, discoveredHosts = hosts, isConnectionSheetOpen = true, isSettingsSheetOpen = false)
             }
         }
     }
@@ -399,15 +465,23 @@ class RemoteViewModel(
             _uiState.update { it.copy(pcTextFieldFocused = false) }
             if (keyboardAutoOpened && !protectDraft) {
                 leaveContext()
+                val restoreId = restoreMediaSessionId
                 keyboardAutoOpened = false
-                _uiState.update { it.copy(isKeyboardSheetOpen = false) }
+                restoreMediaSessionId = null
+                val restoreMedia = canRestoreMedia(state, restoreId)
+                _uiState.update {
+                    it.copy(
+                        isKeyboardSheetOpen = false,
+                        isMediaSheetOpen = restoreMedia,
+                    )
+                }
             }
             return
         }
         _uiState.update { it.copy(pcTextFieldFocused = true, previewEpoch = it.previewEpoch + 1) }
         if (state.keyboardPopupMode != KeyboardPopupMode.SMART || msg.intent != FocusIntent.OPEN) return
         if (state.connectionState !is ConnectionState.Connected ||
-            state.isConnectionSheetOpen || state.isSettingsSheetOpen || state.isMediaSheetOpen ||
+            state.isConnectionSheetOpen || state.isSettingsSheetOpen ||
             state.isDisplaySheetOpen
         ) {
             return
@@ -418,9 +492,19 @@ class RemoteViewModel(
             if (closedAt != null && clockMs() - closedAt < KEYBOARD_REOPEN_COOLDOWN_MS) return
             leaveContext()
             keyboardAutoOpened = true
+            if (state.isMediaSheetOpen) {
+                val target = state.media.targetSession
+                restoreMediaSessionId = target?.id?.takeIf {
+                    state.media.supported && state.media.available && target.isEligibleForJump
+                }
+            }
         }
         _uiState.update {
-            it.copy(isKeyboardSheetOpen = true, keyboardFocusRequest = it.keyboardFocusRequest + 1)
+            it.copy(
+                isKeyboardSheetOpen = true,
+                isMediaSheetOpen = false,
+                keyboardFocusRequest = it.keyboardFocusRequest + 1,
+            )
         }
     }
 
@@ -453,6 +537,11 @@ class RemoteViewModel(
         reconnect()
     }
 
+    /** Wi-Fi is back: don't sit out the rest of the reconnect wait. */
+    fun onNetworkAvailable() = transport.retryNow()
+
+    fun acceptNoPin() = transport.acceptNoPin()
+
     fun discoverHosts() {
         discoverJob?.cancel()
         _uiState.update { it.copy(isScanning = true, scanFailed = false) }
@@ -474,7 +563,7 @@ class RemoteViewModel(
         pin: String? = null,
     ) {
         val trimmedHost = host.trim()
-        if (trimmedHost.isEmpty() || port !in 1..65535) {
+        if (port !in 1..65535 || wsUrlOrNull(trimmedHost, port) == null) {
             _uiState.update { it.copy(errorMessage = "Enter a valid host and port (1-65535)") }
             return
         }
@@ -488,6 +577,7 @@ class RemoteViewModel(
         }
         if (switching) {
             protectDraft = false
+            restoreMediaSessionId = null
             reportedDisplays = emptyList()
             _uiState.update {
                 it.copy(media = MediaUiState(), displays = DisplayUiState(), isKeyboardSheetOpen = false,
@@ -501,6 +591,7 @@ class RemoteViewModel(
                 currentHost = trimmedHost,
                 currentPort = port,
                 errorMessage = null,
+                movedHost = null,
             )
         }
 
@@ -526,6 +617,7 @@ class RemoteViewModel(
     fun disconnect() {
         leaveContext()
         wasPausedByLifecycle = false
+        _uiState.update { it.copy(movedHost = null) }
         transport.disconnect()
     }
 
@@ -560,31 +652,22 @@ class RemoteViewModel(
         _uiState.update { it.copy(isSettingsSheetOpen = false) }
     }
 
-    fun toggleKeyboardSheet() {
-        leaveContext()
-        droppedAt = null
-        keyboardAutoOpened = false
-        val wasOpen = _uiState.value.isKeyboardSheetOpen
-        noteKeyboardClosedByUser(wasOpen, !wasOpen)
-        _uiState.update {
-            val open = !it.isKeyboardSheetOpen
-            it.copy(
-                isKeyboardSheetOpen = open,
-                isMediaSheetOpen = it.isMediaSheetOpen && !open,
-                isDisplaySheetOpen = it.isDisplaySheetOpen && !open,
-            )
-        }
-    }
+    fun toggleKeyboardSheet() = setKeyboardSheetOpen(!_uiState.value.isKeyboardSheetOpen)
 
     fun setKeyboardSheetOpen(open: Boolean) {
         leaveContext()
         droppedAt = null
         keyboardAutoOpened = false
-        noteKeyboardClosedByUser(_uiState.value.isKeyboardSheetOpen, open)
+        val state = _uiState.value
+        val wasOpen = state.isKeyboardSheetOpen
+        val restoreId = restoreMediaSessionId
+        restoreMediaSessionId = null
+        noteKeyboardClosedByUser(wasOpen, open)
+        val restoreMedia = wasOpen && !open && canRestoreMedia(state, restoreId)
         _uiState.update {
             it.copy(
                 isKeyboardSheetOpen = open,
-                isMediaSheetOpen = it.isMediaSheetOpen && !open,
+                isMediaSheetOpen = if (open) false else (restoreMedia || it.isMediaSheetOpen),
                 isDisplaySheetOpen = it.isDisplaySheetOpen && !open,
             )
         }
@@ -596,6 +679,7 @@ class RemoteViewModel(
 
     fun setMediaSheetOpen(open: Boolean) {
         leaveContext()
+        restoreMediaSessionId = null
         if (open) {
             keyboardAutoOpened = false
             noteKeyboardClosedByUser(_uiState.value.isKeyboardSheetOpen, false)
@@ -607,6 +691,10 @@ class RemoteViewModel(
                 isDisplaySheetOpen = it.isDisplaySheetOpen && !open,
                 media = if (open) it.media.copy(loading = it.media.receivedAtMs == 0L, lastResult = null) else it.media,
             )
+        }
+        if (open) { // show the current state at once, not at the next slow idle poll
+            mediaPollJob?.cancel()
+            updateMediaPolling()
         }
     }
 
@@ -632,7 +720,7 @@ class RemoteViewModel(
                             position = currentPosition(s, state.media.receivedAtMs),
                         )
                     } else {
-                        s
+                        s.copy(position = currentPosition(s, state.media.receivedAtMs))
                     }
                 }
                 state.copy(media = state.media.copy(sessions = sessions, receivedAtMs = clockMs()))
@@ -683,12 +771,38 @@ class RemoteViewModel(
         return true
     }
 
+    /** Same choice as the Jump button shows, so the label and the jump can't disagree. */
+    fun autoJumpTarget(sessions: List<MediaSessionInfo> = _uiState.value.media.sessions): MediaSessionInfo? =
+        autoJumpPreview(sessions.filter { it.isEligibleForJump })
+
+    fun jumpToAutoMedia(expectedSession: String?): Boolean {
+        val state = _uiState.value
+        if (expectedSession == null || (state.connectionState as? ConnectionState.Connected)?.sessionId != expectedSession) {
+            return false
+        }
+        val eligible = state.media.sessions.filter { it.isEligibleForJump }
+        val target = autoJumpTarget(eligible)
+        if (target == null || !state.media.supported || !state.media.available) {
+            _videoFeedback.tryEmit("The selected video is no longer available.")
+            return false
+        }
+        if (!target.canJump && eligible.none { it.canJump }) {
+            _videoFeedback.tryEmit("Can’t locate ${target.app}. Show the playing tab or player window on the PC.")
+            return false
+        }
+        val followCursor = eligible.size >= 2
+        return sendTransportMessage(
+            MediaSessionMessage(MediaSessionAction.JUMP, session = target.id, followCursor = followCursor),
+            expectedSession,
+        )
+    }
+
     fun jumpToMedia(id: String, expectedSession: String?): Boolean {
         val state = _uiState.value
         if (expectedSession == null || (state.connectionState as? ConnectionState.Connected)?.sessionId != expectedSession) {
             return false
         }
-        val source = state.media.sessions.firstOrNull { it.id == id && (it.isPlaying || it.status == "paused") }
+        val source = state.media.sessions.firstOrNull { it.id == id && it.isEligibleForJump }
         if (source == null || !state.media.supported || !state.media.available) {
             _videoFeedback.tryEmit("The selected video is no longer available.")
             return false
@@ -697,7 +811,10 @@ class RemoteViewModel(
             _videoFeedback.tryEmit("Can’t locate ${source.app}. Show the playing tab or player window on the PC.")
             return false
         }
-        return sendTransportMessage(MediaSessionMessage(MediaSessionAction.JUMP, session = id), expectedSession)
+        return sendTransportMessage(
+            MediaSessionMessage(MediaSessionAction.JUMP, session = id, followCursor = false),
+            expectedSession,
+        )
     }
 
     private fun onMediaState(msg: MediaStateMessage) {
@@ -720,25 +837,28 @@ class RemoteViewModel(
         }
         val now = clockMs()
         _uiState.update { state ->
-            val pinned = state.media.pinnedSession?.takeIf { id -> msg.sessions.any { it.id == id } }
+            // "Not available" may be a one-off hiccup: only a real list can end a pin.
+            val pinned = state.media.pinnedSession?.takeIf { id -> !msg.available || msg.sessions.any { it.id == id } }
             val target = pinned ?: msg.target
             // A command's result stays visible for a few seconds, not just until the next poll.
             val keepOld = now - state.media.lastResultAtMs < MEDIA_RESULT_SHOWN_MS
-            state.copy(
-                media = state.media.copy(
-                    supported = true,
-                    available = msg.available,
-                    canTargetFullscreen = msg.canTargetFullscreen,
-                    loading = false,
-                    sessions = msg.sessions,
-                    target = target,
-                    videoFullscreen = msg.videoFullscreen.takeIf { target != null && target == msg.target },
-                    pinnedSession = pinned,
-                    lastResult = msg.result ?: state.media.lastResult.takeIf { keepOld },
-                    lastResultAtMs = if (msg.result != null) now else state.media.lastResultAtMs,
-                    receivedAtMs = now,
-                ),
+            val media = state.media.copy(
+                supported = true,
+                available = msg.available,
+                canTargetFullscreen = msg.canTargetFullscreen,
+                loading = false,
+                sessions = msg.sessions,
+                target = target,
+                videoFullscreen = msg.videoFullscreen.takeIf { target != null && target == msg.target },
+                pinnedSession = pinned,
+                lastResult = msg.result ?: state.media.lastResult.takeIf { keepOld },
+                lastResultAtMs = if (msg.result != null) now else state.media.lastResultAtMs,
+                receivedAtMs = now,
             )
+            // Nothing plays and nothing changed: keep the old object, so the screen isn't redrawn.
+            val same = media.sessions.none { it.isPlaying } &&
+                media.copy(receivedAtMs = state.media.receivedAtMs) == state.media
+            if (same) state else state.copy(media = media)
         }
     }
 
@@ -749,6 +869,7 @@ class RemoteViewModel(
     fun setDisplaySheetOpen(open: Boolean) {
         leaveContext()
         if (open) {
+            restoreMediaSessionId = null
             keyboardAutoOpened = false
             noteKeyboardClosedByUser(_uiState.value.isKeyboardSheetOpen, false)
         }
@@ -775,8 +896,8 @@ class RemoteViewModel(
         if (!displays.supported) return false
         val keepLock = displays.locked == id
         if (!sendTransportMessage(FocusDisplayMessage(id = id, lock = keepLock, jump = true))) return false
-        if (!keepLock && displays.locked != null) {
-            _uiState.update { it.copy(displays = it.displays.copy(locked = null)) }
+        _uiState.update {
+            it.copy(displays = it.displays.copy(locked = displays.locked.takeIf { keepLock }, lastResult = null))
         }
         return true
     }
@@ -791,7 +912,7 @@ class RemoteViewModel(
         }
         if (!sendTransportMessage(message)) return false
         // Instant feedback; the PC's answer has the final word.
-        _uiState.update { it.copy(displays = it.displays.copy(locked = if (lock) id else null)) }
+        _uiState.update { it.copy(displays = it.displays.copy(locked = if (lock) id else null, lastResult = null)) }
         return true
     }
 
@@ -808,11 +929,12 @@ class RemoteViewModel(
         }
     }
 
-    fun setAppVolume(id: String, value: Int) {
+    fun setAppVolume(id: String, value: Int, allowFollowCursor: Boolean = true) {
         val target = _uiState.value.media.targetSession
         if (target?.id == id && target.appVolume?.let { it in 0..100 } == true &&
             value in 0..100 && _uiState.value.media.available && _uiState.value.media.supported) {
-            if (sendTransportMessage(SetAppVolumeMessage(id, value, _uiState.value.media.followCursor))) {
+            val followCursor = allowFollowCursor && _uiState.value.media.followCursor
+            if (sendTransportMessage(SetAppVolumeMessage(id, value, followCursor))) {
                 _uiState.update { state ->
                     val sessions = state.media.sessions.map { if (it.id == id) it.copy(appVolume = value) else it }
                     state.copy(media = state.media.copy(sessions = sessions))
@@ -829,7 +951,7 @@ class RemoteViewModel(
         if (nickname != null && nickname.codePointCount(0, nickname.length) > ProtocolConstants.MAX_DISPLAY_NICKNAME_LENGTH) return
 
         if (!sendTransportMessage(RenameDisplayMessage(id, nickname))) {
-            _uiState.update { it.copy(displays = it.displays.copy(lastResult = "failed")) }
+            _uiState.update { it.copy(displays = it.displays.copy(lastResult = "failed", resultCount = it.displays.resultCount + 1)) }
             return
         }
         _uiState.update { state ->
@@ -882,6 +1004,11 @@ class RemoteViewModel(
     }
 
     private fun onDisplays(msg: DisplaysMessage) {
+        if (!msg.available && msg.result == "failed" && _uiState.value.displays.displays.isNotEmpty()) {
+            _uiState.update { it.copy(displays = it.displays.copy(loading = false, lastResult = "failed",
+                resultCount = it.displays.resultCount + 1)) }
+            return
+        }
         if (msg.result in setOf("confirmed", "reverted", "last_display", "rejected", "no_change", "busy") ||
             msg.result == "failed" || msg.result == "unavailable"
         ) {
@@ -898,9 +1025,17 @@ class RemoteViewModel(
                     displays = reportedDisplays,
                     locked = msg.locked,
                     lastResult = msg.result ?: it.displays.lastResult,
+                    resultCount = it.displays.resultCount + if (msg.result != null) 1 else 0,
                 ),
             )
         }
+        val hint = when (msg.jumpDetail) {
+            "focus_denied" -> "Cursor moved, but Windows couldn’t focus the player window."
+            "window_only" -> "Switched to browser window. Open the playing tab manually."
+            "cursor_only" -> "Cursor moved to the display, but the player window wasn’t found."
+            else -> null
+        }
+        if (hint != null) _videoFeedback.tryEmit(hint)
     }
 
     private fun isDisplaysUnsupportedError(msg: ErrorMessage): Boolean =
@@ -913,7 +1048,14 @@ class RemoteViewModel(
     private fun isMediaUnsupportedError(msg: ErrorMessage): Boolean =
         msg.code == "UNKNOWN_TYPE" && msg.message.contains("media_session")
 
-    /** Keep playback controls current while the app is connected in the foreground. */
+    private fun mediaBusy(): Boolean = _uiState.value.let { state ->
+        state.isMediaSheetOpen || state.media.sessions.any { it.isPlaying }
+    }
+
+    /**
+     * Keep playback controls current while the app is connected in the foreground:
+     * every 1.5 s while something plays or the media sheet is open, otherwise every 5 s.
+     */
     private fun updateMediaPolling() {
         val state = _uiState.value
         val session = (state.connectionState as? ConnectionState.Connected)?.sessionId
@@ -930,6 +1072,7 @@ class RemoteViewModel(
                     session,
                 )
                 delay(MEDIA_POLL_INTERVAL_MS)
+                if (!mediaBusy()) delay(MEDIA_IDLE_POLL_INTERVAL_MS - MEDIA_POLL_INTERVAL_MS)
             }
         }
     }
@@ -1014,6 +1157,10 @@ class RemoteViewModel(
 
     companion object {
         const val MEDIA_POLL_INTERVAL_MS = 1500L
+        const val MEDIA_IDLE_POLL_INTERVAL_MS = 5000L
+
+        /** Reconnect attempt that also looks for the PC at a new address. */
+        const val FIND_MOVED_PC_ATTEMPT = 4
         const val MEDIA_RESULT_SHOWN_MS = 4000L
 
         /** No automatic re-open this soon after the user closed the keyboard sheet. */

@@ -14,6 +14,7 @@ import pytest
 from websockets.asyncio.client import ClientConnection, connect
 
 from pcremote import config as cfgmod
+from pcremote import server as server_mod
 from pcremote import win32_display as wd
 from pcremote import win32_input as w
 from pcremote.__main__ import build_display_provider
@@ -33,6 +34,8 @@ from pcremote.protocol import (
     DisplaysMessage,
     FocusDisplayMessage,
     GetDisplaysMessage,
+    MediaSession,
+    MediaStateMessage,
     ProtocolError,
     RenameDisplayMessage,
     parse_client_message,
@@ -635,3 +638,146 @@ def test_provider_falls_back_to_monitors_when_ccd_fails() -> None:
     out = Provider(user32=object()).list_displays()
     assert [(d.id, d.name, d.primary) for d in out] == [(r"\\.\DISPLAY1", "Display 1", True)]
     assert out[0].can_rename is False and out[0].stable_key is None
+
+
+# ---- slow monitors, changing layouts -------------------------------------------------
+
+class ChangingDesk(MockDisplayController):
+    def __init__(self) -> None:
+        super().__init__()
+        self.desk = list(MOCK_DISPLAYS)
+        self.lists = 0
+
+    def list_displays(self, *, refresh_brightness: bool = True) -> list[DisplayInfo]:
+        self.lists += 1
+        return list(self.desk)
+
+
+async def test_slow_monitor_keeps_the_display_list(make_server: ServerFactory,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    release = threading.Event()
+    panel_calls: list[str] = []
+
+    class SlowPanel(MockDisplayController):
+        def list_displays(self, *, refresh_brightness: bool = True) -> list[DisplayInfo]:
+            if refresh_brightness:
+                panel_calls.append("read")
+                release.wait(10)
+            return super().list_displays(refresh_brightness=refresh_brightness)
+
+        def set_brightness(self, display_id: str, value: int) -> list[DisplayInfo]:
+            panel_calls.append("write")
+            return super().set_brightness(display_id, value)
+
+    monkeypatch.setattr(server_mod, "DISPLAY_QUERY_TIMEOUT_S", 0.2)
+    srv = await make_server(SlowPanel())
+    try:
+        async with await session(srv) as ws:
+            await ask(ws, type="focus_display", id="mock-tv", lock=True)
+            for _ in range(5):  # one stuck monitor never uses up more than one thread
+                reply = await ask(ws, type="get_displays")
+                assert reply["available"] is True and len(reply["displays"]) == 3
+                assert reply["locked"] == "mock-tv" and reply["result"] is None
+            reply = await ask(ws, type="set_brightness", id="mock-main", brightness=10)
+            assert reply["available"] is True and reply["result"] == "failed"
+            assert panel_calls == ["read"]
+            release.set()
+            await asyncio.sleep(0.05)
+            reply = await ask(ws, type="set_brightness", id="mock-main", brightness=10)
+            assert reply["result"] is None and panel_calls == ["read", "write"]
+    finally:
+        release.set()
+
+
+async def test_failing_list_still_reports_the_lock(make_server: ServerFactory) -> None:
+    desk = ChangingDesk()
+    srv = await make_server(desk)
+    async with await session(srv) as ws:
+        await ask(ws, type="focus_display", id="mock-tv", lock=True)
+        desk.desk = None  # type: ignore[assignment]
+        reply = await ask(ws, type="get_displays")
+        assert reply["available"] is False and reply["locked"] == "mock-tv"
+
+
+async def test_lock_follows_and_ends_with_its_display(make_server: ServerFactory,
+                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server_mod, "LOCK_CHECK_S", 0.05)
+    desk = ChangingDesk()
+    srv = await make_server(desk)
+    async with await session(srv) as ws:
+        await ask(ws, type="get_displays")
+        before = desk.lists
+        await asyncio.sleep(0.15)
+        assert desk.lists == before  # no lock: nothing is checked
+        await ask(ws, type="focus_display", id="mock-tv", lock=True)
+        watcher = srv._lock_task
+        assert watcher is not None
+        warps = [e for e in mock(srv).events if e[0] == "warp"]
+
+        async def pushed() -> dict[str, Any]:
+            reply = json.loads(await asyncio.wait_for(ws.recv(), 5))
+            assert reply["type"] == "displays" and reply["result"] is None
+            return reply
+
+        desk.desk = [replace(d, width=1920, height=1080) if d.id == "mock-tv" else d
+                     for d in desk.desk]
+        assert (await pushed())["locked"] == "mock-tv"
+        tv = next(d for d in desk.desk if d.id == "mock-tv")
+        assert mock(srv).lock == (tv.x, tv.y, tv.x + 1920, tv.y + 1080)
+        assert [e for e in mock(srv).events if e[0] == "warp"] == warps  # the cursor isn't moved
+        desk.desk = [d for d in desk.desk if d.id != "mock-tv"]
+        assert (await pushed())["locked"] is None
+        assert mock(srv).lock is None and srv._lock_task is None
+        await asyncio.wait_for(watcher, 1)
+
+        await ask(ws, type="focus_display", id="mock-main", lock=True)
+        watcher = srv._lock_task
+        assert watcher is not None
+    with pytest.raises(asyncio.CancelledError):  # disconnected
+        await asyncio.wait_for(watcher, 5)
+    assert srv._lock_task is None
+
+
+async def test_flood_of_requests_is_bounded(make_server: ServerFactory) -> None:
+    release = threading.Event()
+
+    class Stuck(MockDisplayController):
+        def list_displays(self, *, refresh_brightness: bool = True) -> list[DisplayInfo]:
+            release.wait(10)
+            return super().list_displays(refresh_brightness=refresh_brightness)
+
+    srv = await make_server(Stuck())
+    try:
+        async with await session(srv) as ws:
+            for _ in range(100):
+                await ws.send('{"type":"get_displays"}')
+            await ws.send('{"type":"click","button":"left"}')
+            await ws.send('{"type":"ping","ts":1}')
+            refused = 0
+            while (reply := json.loads(await asyncio.wait_for(ws.recv(), 2)))["type"] != "pong":
+                assert reply["type"] == "error"
+                refused += 1
+            assert refused == 100 - server_mod.MAX_BACKGROUND
+            assert len(srv._bg) <= server_mod.MAX_BACKGROUND
+            assert ("click", "left", 1) in mock(srv).events
+    finally:
+        release.set()
+
+
+async def test_old_display_names_are_looked_up_again(make_server: ServerFactory,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    desk = ChangingDesk()
+    srv = await make_server(desk)
+    tv = desk.desk[2]
+    playing = MediaSession("chrome.exe", "Chrome", "Video", "", "playing",
+                           monitor_rect=display_rect(tv), monitor_center=display_center(tv))
+    state = MediaStateMessage(True, (playing,))
+
+    async def name() -> str | None:
+        return (await srv._enrich_media_displays(state)).sessions[0].display_name
+
+    assert await name() == tv.name
+    desk.desk[2] = replace(tv, id="other", name="Projector")  # same place, another screen
+    assert await name() == tv.name and desk.lists == 1
+    monkeypatch.setattr(server_mod, "DISPLAY_LABEL_MAX_AGE_S", 0.0)
+    assert await name() == "Projector"

@@ -54,6 +54,7 @@ fun TouchpadScreen(
     onMediaCommand: (MediaSessionAction, Float) -> Boolean = { _, _ -> false },
     onVideoKey: (KeyMessage) -> Boolean = { onSendMessage(it) },
     onJumpMedia: (String) -> Boolean = { false },
+    onAutoJumpMedia: (() -> Boolean)? = null,
     onToggleMedia: () -> Unit = {},
     onToggleDisplays: () -> Unit = {},
     registerReset: (((Boolean) -> Unit)?) -> Unit = {},
@@ -271,27 +272,36 @@ fun TouchpadScreen(
                         val showDoubleClick = uiState.dragLockEnabled
                         if (playback != null || showDoubleClick) {
                             val measure = widths(Detail)
+                            val hasJumpChoice = uiState.media.sessions.count { it.isEligibleForJump } >= 2
+                            val jumpExtra = if (hasJumpChoice) 49.dp else 0.dp
                             val seekWidth = maxOf(48.dp, measure("−15s") + 4.dp, measure("+15s") + 4.dp)
                             val doubleWidth = maxOf(48.dp, measure("Double click") + 24.dp)
                             val doubleMin = if (showDoubleClick) maxOf(48.dp, measure("2×") + 8.dp) else 0.dp
                             val available = (maxWidth - 16.dp).coerceAtLeast(0.dp)
                             val gap = if (playback != null && showDoubleClick) 8.dp else 0.dp
-                            val wrap = playback != null && (240.dp + gap + doubleMin > available)
+                            val wrap = playback != null && (240.dp + jumpExtra + gap + doubleMin > available)
                             val glyph = if (wrap) {
                                 48.dp + seekWidth * 2 + gap + doubleMin > available
                             } else {
-                                144.dp + seekWidth * 2 + gap + doubleMin > available
+                                144.dp + jumpExtra + seekWidth * 2 + gap + doubleMin > available
                             }
                             val clusterWidth = when {
                                 playback == null -> 0.dp
-                                wrap -> if (glyph) 144.dp else 48.dp + seekWidth * 2
-                                else -> if (glyph) 240.dp else 144.dp + seekWidth * 2
+                                wrap -> maxOf(if (glyph) 144.dp else 48.dp + seekWidth * 2, 96.dp + jumpExtra)
+                                else -> if (glyph) 240.dp + jumpExtra else 144.dp + jumpExtra + seekWidth * 2
                             }
                             val doubleText = doubleWidth + gap + clusterWidth <= available
                             if (playback != null) key(playback.id) {
                                 QuickPlaybackControls(
                                     target = playback, glyph = glyph, seekWidth = seekWidth, wrap = wrap,
                                     sessions = uiState.media.sessions,
+                                    onAutoJump = onAutoJumpMedia?.let { fn ->
+                                        {
+                                            if (reset(true) && fn()) {
+                                                dispatchEvents(listOf(GestureEvent.Haptic(HapticCue.TAP_LIGHT)))
+                                            }
+                                        }
+                                    },
                                     onJump = { id ->
                                         if (reset(true) && onJumpMedia(id)) {
                                             dispatchEvents(listOf(GestureEvent.Haptic(HapticCue.TAP_LIGHT)))
@@ -349,7 +359,7 @@ fun TouchpadScreen(
                     isKeyboardOpen = uiState.isKeyboardSheetOpen,
                     keyboardHint = uiState.showKeyboardHint,
                     onSendMessage = { message -> reset(true) && send(message) },
-                    onToggleKeyboard = { if (reset()) onToggleKeyboard() },
+                    onToggleKeyboard = { if (reset(true)) onToggleKeyboard() },
                 )
             }
         }
@@ -390,6 +400,7 @@ private fun TopStatusBar(
             } else Icon(when (connectionState) {
                 is ConnectionState.Connected -> Icons.Default.CheckCircle
                 is ConnectionState.PinRequired -> Icons.Default.Lock
+                is ConnectionState.NoPinConfirmation -> Icons.Default.LockOpen
                 ConnectionState.ReplacedElsewhere -> Icons.Default.DevicesOther
                 ConnectionState.Disconnected -> Icons.Default.LinkOff
                 else -> Icons.Default.Sync

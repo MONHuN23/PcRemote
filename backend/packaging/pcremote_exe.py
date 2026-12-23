@@ -8,6 +8,8 @@ window waits for Enter so the message can be read.
 """
 from __future__ import annotations
 
+import logging
+import os
 import sys
 import traceback
 
@@ -66,4 +68,14 @@ def launch() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(launch())
+    exit_code = launch()
+    # The server is closed and input released by now. Don't let Python wait for a
+    # worker thread stuck in a Windows call: the process would never end.
+    logging.shutdown()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None:
+                stream.flush()
+        except (OSError, ValueError):
+            pass
+    os._exit(exit_code)

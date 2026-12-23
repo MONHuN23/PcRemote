@@ -49,6 +49,7 @@ internal fun QuickPlaybackControls(
     onCommand: (MediaSessionAction, Float) -> Unit,
     onVideoKey: (KeyMessage) -> Unit,
     modifier: Modifier = Modifier,
+    onAutoJump: (() -> Unit)? = null,
 ) {
     Surface(
         modifier = modifier.testTag("quick_playback"),
@@ -89,7 +90,7 @@ internal fun QuickPlaybackControls(
                         tint = TextPrimary,
                     )
                 }
-                JumpToMedia(sessions, onJump = onJump)
+                JumpToMedia(sessions, onAutoJump = onAutoJump, onJump = onJump)
             }
             if (wrap) Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Row { main() }

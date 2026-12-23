@@ -12,6 +12,8 @@ MAX_TEXT_LEN = 1024
 DT_MIN, DT_MAX = 1, 100
 SENSITIVITY_MIN, SENSITIVITY_MAX = 0.25, 4.0
 MAX_PIN_LEN = 64
+MAX_ECHO_LEN = 64  # client text repeated in an error message
+MAX_DELTA = 10_000.0  # move (mm) and scroll (notches); real gestures are far smaller
 MAX_CLIENT_NAME_LEN = 128
 MAX_SEEK_OFFSET_S = 3600.0
 MAX_MEDIA_SESSION_ID_LEN = 256
@@ -45,6 +47,7 @@ DISPLAY_RESULTS = frozenset({
 DISPLAY_CHANGE_ACTIONS = frozenset({"only", "extend_all", "set_primary", "disable"})
 DISPLAY_CHANGE_ID_ACTIONS = frozenset({"only", "set_primary", "disable"})  # need a display id
 DISPLAY_REVERT_SECONDS = 15
+JUMP_DETAILS = frozenset({"tab_activated", "focused", "window_only", "focus_denied", "cursor_only"})
 # Phone keyboard popup modes, least to most automatic (order matters: see focus_rules).
 KEYBOARD_POPUP_MODES = ("disabled", "manual", "smart")
 FOCUS_INTENT_OPEN = "open"  # the user clicked into the field (or Ctrl+L etc.): open the keyboard
@@ -298,6 +301,9 @@ class MediaSession:
     # Worker-local monitor data, never accepted from the phone.
     monitor_center: tuple[int, int] | None = None
     under_cursor: bool = False
+    display_id: str | None = None
+    display_name: str | None = None
+    monitor_rect: tuple[int, int, int, int] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -334,12 +340,13 @@ class DisplayInfo:
 
 @dataclass(frozen=True)
 class DisplaysMessage:
-    """Reply to ``get_displays`` / ``focus_display`` / ``rename_display``."""
+    """Reply to ``get_displays`` / ``focus_display`` / ``rename_display`` / media ``jump``."""
 
     available: bool
     displays: tuple[DisplayInfo, ...] = ()
     locked: str | None = None  # id of the display the cursor is locked to
     result: str | None = None  # command outcome; None for get_displays
+    jump_detail: str | None = None  # media jump outcome detail when result == "ok"
 
 
 @dataclass(frozen=True)
@@ -380,10 +387,17 @@ def _float(d: dict[str, Any], name: str) -> float:
     v = d[name]
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise _invalid(f"Field '{name}' must be a number")
-    f = float(v)
+    try:
+        f = float(v)
+    except OverflowError as exc:
+        raise _invalid(f"Field '{name}' is out of range") from exc
     if not math.isfinite(f):
         raise _invalid(f"Field '{name}' must be finite")
     return f
+
+
+def _delta(d: dict[str, Any], name: str) -> float:
+    return max(-MAX_DELTA, min(MAX_DELTA, _float(d, name)))
 
 
 def _int(d: dict[str, Any], name: str) -> int:
@@ -413,7 +427,7 @@ def _bool(d: dict[str, Any], name: str, default: bool) -> bool:
 def _choice(d: dict[str, Any], name: str, allowed: frozenset[str], label: str) -> str:
     v = _str(d, name)
     if v not in allowed:
-        raise _invalid(f"Unsupported {label}: '{v}'")
+        raise _invalid(f"Unsupported {label}: {v[:MAX_ECHO_LEN]!r}")
     return v
 
 
@@ -429,7 +443,7 @@ def _p_auth(d: dict[str, Any]) -> AuthMessage:
 
 def _p_move(d: dict[str, Any]) -> MoveMessage:
     dt = max(DT_MIN, min(DT_MAX, _int(d, "dt")))
-    return MoveMessage(dx=_float(d, "dx"), dy=_float(d, "dy"), dt=dt)
+    return MoveMessage(dx=_delta(d, "dx"), dy=_delta(d, "dy"), dt=dt)
 
 
 def _p_click(d: dict[str, Any]) -> ClickMessage:
@@ -448,7 +462,7 @@ def _p_mouse_button(d: dict[str, Any]) -> MouseButtonMessage:
 
 
 def _p_scroll(d: dict[str, Any]) -> ScrollMessage:
-    return ScrollMessage(dx=_float(d, "dx"), dy=_float(d, "dy"))
+    return ScrollMessage(dx=_delta(d, "dx"), dy=_delta(d, "dy"))
 
 
 def _p_text(d: dict[str, Any]) -> TextMessage:
@@ -649,14 +663,16 @@ def parse_client_message(raw: str | bytes) -> ClientMessage:
         raise ProtocolError("INVALID_JSON", "Missing or non-string 'type'")
     parser = _PARSERS.get(mtype)
     if parser is None:
-        raise ProtocolError("UNKNOWN_TYPE", f"Unknown message type: '{mtype}'")
+        raise ProtocolError("UNKNOWN_TYPE", f"Unknown message type: {mtype[:MAX_ECHO_LEN]!r}")
     return parser(data)
 
 
 # ---- serialization -------------------------------------------------------
 
 def _dumps(obj: dict[str, Any]) -> str:
-    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    text = json.dumps(obj, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    # Half an emoji (a title cut in the middle) can't be sent as UTF-8: it becomes "?".
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def _seconds(v: float | None) -> float | None:
@@ -666,6 +682,9 @@ def _seconds(v: float | None) -> float | None:
 def _media_session_dict(s: MediaSession) -> dict[str, Any]:
     return {
         **({"can_jump": True} if s.can_jump else {}),
+        **({"under_cursor": True} if s.under_cursor else {}),
+        **({"display_id": s.display_id} if s.display_id is not None else {}),
+        **({"display_name": s.display_name} if s.display_name is not None else {}),
         **({"app_volume": s.app_volume} if s.app_volume is not None else {}),
         "id": s.id, "app": s.app, "title": s.title, "artist": s.artist,
         "status": s.status, "position": _seconds(s.position), "duration": _seconds(s.duration),
@@ -718,9 +737,12 @@ def serialize_server_message(msg: ServerMessage) -> str:
     if isinstance(msg, DisplayChangePendingMessage):
         return _dumps({"type": "display_change_pending", "seconds": msg.seconds})
     if isinstance(msg, DisplaysMessage):
-        return _dumps({"type": "displays", "available": msg.available,
-                       "displays": [_display_dict(d) for d in msg.displays],
-                       "locked": msg.locked, "result": msg.result})
+        out = {"type": "displays", "available": msg.available,
+               "displays": [_display_dict(d) for d in msg.displays],
+               "locked": msg.locked, "result": msg.result}
+        if msg.jump_detail is not None:
+            out["jump_detail"] = msg.jump_detail
+        return _dumps(out)
     raise TypeError(f"Not a server message: {type(msg).__name__}")
 
 
@@ -829,10 +851,14 @@ def parse_server_message(raw: str) -> ServerMessage:
         if t == "display_change_pending":
             return DisplayChangePendingMessage(seconds=d["seconds"])
         if t == "displays":
+            jump_detail = d.get("jump_detail")
+            if jump_detail is not None and jump_detail not in JUMP_DETAILS:
+                raise _invalid(f"Invalid jump_detail: {jump_detail!r}")
             return DisplaysMessage(
                 available=d["available"],
                 displays=tuple(DisplayInfo(**x) for x in d["displays"]),
                 locked=d["locked"], result=d["result"],
+                jump_detail=jump_detail,
             )
     except (KeyError, TypeError) as exc:
         raise _invalid(f"Bad server message: {exc}") from exc

@@ -38,13 +38,15 @@ With multiple sources, Android includes `follow_cursor: true` in automatic comma
 
 ### Jump to Media
 
-The crosshair button in the quick bar and Media jumps directly for one source. With several, choose a player by app and title. Windows checks the selected session again, then centers the pointer on its display. Jump keeps a lock on that display and releases a lock elsewhere. It leaves playback, focus and explicit session selection unchanged.
+The crosshair button in the quick bar and Media jumps directly for one source. With several, choose a player by app and title. Windows checks the selected session again, then centers the pointer on its display. Jump keeps a lock on that display and releases a lock elsewhere. It then restores the player's window if it is minimized, brings it to the front and, for a browser, can switch to the tab that plays. Playback and explicit session selection stay unchanged.
 
-The crosshair remains visible during playback and pause. If Windows cannot locate the chosen source, tapping it explains how to make the player visible. Browser matching requires a unique visible window showing the media title. Standalone players need one visible window matching the app. A hidden tab, minimized window or ambiguous match may still support playback through Windows without providing a jump destination.
+The crosshair remains visible during playback and pause. If Windows cannot locate the chosen source, tapping it explains how to make the player visible. Browser matching first looks for a unique window showing the media title, then for a unique tab with it (UI Automation, only on an explicit Jump). Standalone players need one window matching the app, or one whose caption contains the title. If several windows or tabs match, or the tab search was cut short by its time limit, Jump does not guess. Edge adds "and 3 more pages" (translated) to its caption; that form is accepted when no window matches exactly.
+
+A window that does not respond is never activated (`IsHungAppWindow`), and windows are restored with `ShowWindowAsync`, because waiting for a hung program would block the only media thread. The phone then shows the `focus_denied` hint.
 
 ### Targeted fullscreen
 
-Multiple sources automatically enable targeted fullscreen on supported PCs. With one source the phone can opt in to targeting **Toggle fullscreen** and **Exit fullscreen** at the selected media session. `win32_video.py` matches the session title to a visible, non-minimized window belonging to the reported browser. The video tab needs to be selected in that window. The resolver runs on the media worker. The server verifies that the phone still owns the session and that Windows foregrounded the matched window before sending F or Esc. A missing match, duplicate match or refused activation returns a status for the phone to show. The window stays on its current display and the pointer stays in place.
+Multiple sources automatically enable targeted fullscreen on supported PCs. With one source the phone can opt in to targeting **Toggle fullscreen** and **Exit fullscreen** at the selected media session. `win32_video.py` matches the session title to a visible, non-minimized window belonging to the reported browser. The video tab needs to be selected in that window. The resolver runs on the media worker. Activation uses the same focus fallbacks as Jump and can take about half a second, so it must not run on the event loop. The server verifies that the phone still owns the session and that Windows foregrounded the matched window before sending F or Esc. A missing match, duplicate match or refused activation returns a status for the phone to show. The window stays on its current display and the pointer stays in place.
 
 Media snapshots can report `video_fullscreen` for their target. The backend checks the matched window's frame and its bounds against that window's own display. A read performs no activation. If the window cannot be matched or measured, the snapshot omits fullscreen state. [Chromium fullscreen window behavior](https://chromium.googlesource.com/chromium/src/+/lkgr/ui/views/win/fullscreen_handler.cc)
 
@@ -56,6 +58,15 @@ Media snapshots can report `video_fullscreen` for their target. The backend chec
   request is bounded by `asyncio.wait_for(4 s)`. The server handles `media_session` in a background task,
   so a hung app never delays `move`/`click` frames.
 * A `query` arriving while one is still running is dropped (no reply); more than 8 queued requests are dropped.
+* Seek taps for the same player that arrive while an earlier seek is still waiting are added to it (limit ±3600 s)
+  and get no reply of their own. Another command in between ends the merging, so the order is kept. The 0.35 s pause
+  between seeks stays: players report the new position late, and the next offset would start from the old one.
+* If a command was carried out but re-reading the state took too long, the reply is `ok`. A timeout reply keeps
+  the last known session list.
+* An app that does not give its title within 1.5 s stays listed and controllable without a title, and is asked again
+  after 30 s.
+* Volume slider steps within 1 s for the same player reuse the last look-up. Process names are cached for 5 s, and
+  one request shares one window list per player.
 * Provider start failure (WinRT missing, service unavailable): `available: false`, retried at most every
   30 s. Any error during a request: reply `result: "failed"`, the provider is recreated on the next request.
 * After a command the controller waits 0.35 s and re-reads the sessions, so the reply shows the new state.

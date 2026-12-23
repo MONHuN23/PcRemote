@@ -84,6 +84,10 @@ def _level(control: Any, identity: str, executable: str | None, value: int | Non
         if value is not None:
             _call(volume, 3, ct.c_float(value / 100), ct.c_void_p())  # ISimpleAudioVolume
             return value
+        muted = ct.c_int()
+        _call(volume, 6, ct.pointer(muted))  # ISimpleAudioVolume.GetMute
+        if muted.value:
+            return None
         level = ct.c_float()
         _call(volume, 4, ct.pointer(level))
         return round(level.value * 100)

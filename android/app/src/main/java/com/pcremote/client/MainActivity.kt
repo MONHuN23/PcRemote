@@ -2,7 +2,13 @@ package com.pcremote.client
 
 import android.content.ClipboardManager
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -62,10 +68,17 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
 
+        val connectivity = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+        val wifiBack = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = viewModel.onNetworkAvailable()
+        }
+        val wifi = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
+
         lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {
                     viewModel.onAppForeground()
+                    connectivity.registerNetworkCallback(wifi, wifiBack, Handler(Looper.getMainLooper()))
                 }
 
                 override fun onPause(owner: LifecycleOwner) {
@@ -74,7 +87,9 @@ class MainActivity : ComponentActivity() {
                 }
 
                 override fun onStop(owner: LifecycleOwner) {
-                    viewModel.onAppBackground()
+                    connectivity.unregisterNetworkCallback(wifiBack)
+                    // Rotation, theme or fold changes recreate the activity: keep the session.
+                    if (!isChangingConfigurations) viewModel.onAppBackground()
                 }
             },
         )
@@ -127,6 +142,7 @@ class MainActivity : ComponentActivity() {
                                 onToggleKeyboard = viewModel::toggleKeyboardSheet,
                                 onSendMessage = { viewModel.sendTransportMessage(it, session) },
                                 onJumpMedia = { viewModel.jumpToMedia(it, session) },
+                                onAutoJumpMedia = { viewModel.jumpToAutoMedia(session) },
                                 onVideoKey = { viewModel.sendVideoKey(it, session) },
                                 onToggleMedia = viewModel::toggleMediaSheet,
                                 onToggleDisplays = viewModel::toggleDisplaySheet,
@@ -151,8 +167,11 @@ class MainActivity : ComponentActivity() {
                             if (uiState.isMediaSheetOpen) {
                                 MediaSheet(
                                     onJumpMedia = { viewModel.jumpToMedia(it, session) },
+                                    onAutoJumpMedia = { viewModel.jumpToAutoMedia(session) },
                                     connected = session != null,
-                                    onAppVolume = viewModel::setAppVolume,
+                                    volumeTarget = uiState.mediaVolumeTarget,
+                                    onVolumeTargetChange = viewModel::setMediaVolumeTarget,
+                                    onAppVolume = { id, value -> viewModel.setAppVolume(id, value, allowFollowCursor = false) },
                                     media = uiState.media,
                                     hapticsEnabled = uiState.hapticsEnabled,
                                     onCommand = { action, offset -> viewModel.sendMediaCommand(action, offset, session) },
@@ -196,6 +215,7 @@ class MainActivity : ComponentActivity() {
                         ConnectionSheet(
                             uiState = uiState,
                             onReconnect = viewModel::reconnect,
+                            onAcceptNoPin = viewModel::acceptNoPin,
                             onRescan = viewModel::discoverHosts,
                             onConnectToHost = viewModel::connectToHost,
                             onSubmitPin = viewModel::submitPin,
