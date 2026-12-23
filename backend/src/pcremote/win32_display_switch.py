@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import dataclass
 from typing import Any
 
@@ -36,13 +37,26 @@ SDC_SAVE_TO_DATABASE = 0x200
 SDC_ALLOW_CHANGES = 0x400
 INVALID_IDX = 0xFFFFFFFF
 MODE_INFO_TYPE_SOURCE = 1
-FLAGS_SUPPLIED = SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE
+# A trial layout is never saved: if PcRemote dies during the 15 s, Windows' own database still
+# holds the old layout. ``commit_config`` saves it once the phone said Keep.
+FLAGS_TRIAL = SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES
+FLAGS_SAVE = FLAGS_TRIAL | SDC_SAVE_TO_DATABASE
 
 
 @dataclass(frozen=True)
 class ConfigSnapshot:
     paths: tuple[DISPLAYCONFIG_PATH_INFO, ...]
     modes: tuple[DISPLAYCONFIG_MODE_INFO, ...]
+
+    def signature(self) -> tuple[Any, ...]:
+        """Which displays are on and where (equal signature = nothing changed)."""
+        out = []
+        for p in self.paths:
+            i = p.sourceInfo.modeInfoIdx
+            pos = ((self.modes[i].sourceMode.position.x, self.modes[i].sourceMode.position.y)
+                   if i != INVALID_IDX and i < len(self.modes) else None)
+            out.append((path_display_id(p), pos))
+        return tuple(sorted(out, key=repr))
 
 
 def _copy(items: Any) -> list[Any]:
@@ -121,29 +135,45 @@ def _set_config(provider: Any, paths: list[Any], modes: list[Any], flags: int) -
     return int(provider.user32.SetDisplayConfig(UINT32(n_p), p_arr, UINT32(n_m), m_arr, UINT32(flags)))
 
 
+def _check_cancel(cancel: threading.Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise DisplayChangeError("failed", "cancelled before SDC_APPLY")
+
+
+def commit_config(provider: Any) -> None:
+    """Save the layout that is active now to Windows' database (after the user said Keep)."""
+    paths, modes = provider._query_config()
+    rc = _set_config(provider, paths, modes, SDC_APPLY | FLAGS_SAVE)
+    if rc != ERROR_SUCCESS:
+        raise OSError(f"SetDisplayConfig(save) failed ({rc})")
+
+
 def snapshot(provider: Any) -> ConfigSnapshot:
     paths, modes = provider._query_config()
     return ConfigSnapshot(tuple(_copy(paths)), tuple(_copy(modes)))
 
 
-def apply_change(provider: Any, action: str, display_id: str | None) -> None:
+def apply_change(provider: Any, action: str, display_id: str | None,
+                 cancel: threading.Event | None = None) -> None:
     u = provider.user32
     if action == "extend_all":
+        _check_cancel(cancel)
         rc = u.SetDisplayConfig(UINT32(0), None, UINT32(0), None, UINT32(SDC_APPLY | SDC_TOPOLOGY_EXTEND))
         if rc != ERROR_SUCCESS:
             raise DisplayChangeError("failed", f"SetDisplayConfig(extend) failed ({rc})")
         return
     paths, modes = provider._query_config()
     new_paths, new_modes = plan_config(paths, modes, action, display_id)
-    rc = _set_config(provider, new_paths, new_modes, SDC_VALIDATE | FLAGS_SUPPLIED)
+    rc = _set_config(provider, new_paths, new_modes, SDC_VALIDATE | FLAGS_TRIAL)
     if rc != ERROR_SUCCESS:
         raise DisplayChangeError("rejected", f"SetDisplayConfig(validate) refused ({rc})")
-    rc = _set_config(provider, new_paths, new_modes, SDC_APPLY | FLAGS_SUPPLIED)
+    _check_cancel(cancel)  # the guard gave up (timeout) and is restoring: don't apply late
+    rc = _set_config(provider, new_paths, new_modes, SDC_APPLY | FLAGS_TRIAL)
     if rc != ERROR_SUCCESS:
         raise DisplayChangeError("failed", f"SetDisplayConfig(apply) failed ({rc})")
 
 
 def restore(provider: Any, snap: ConfigSnapshot) -> None:
-    rc = _set_config(provider, _copy(snap.paths), _copy(snap.modes), SDC_APPLY | FLAGS_SUPPLIED)
+    rc = _set_config(provider, _copy(snap.paths), _copy(snap.modes), SDC_APPLY | FLAGS_TRIAL)
     if rc != ERROR_SUCCESS:
         raise OSError(f"SetDisplayConfig(restore) failed ({rc})")

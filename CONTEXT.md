@@ -380,7 +380,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * `set_display_config`: `action` = `"only"` (just `id` stays on, at 0,0), `"extend_all"` (every connected display on, extended desktop; no `id`), `"set_primary"` (`id` becomes primary at 0,0; every other display shifts with it) or `"disable"` (switch `id` off). `id` (`1..128` chars, from the last `displays`) is required except for `extend_all`. Switching a single *inactive* display back on is not offered: use `extend_all`.
    * The PC validates (`SDC_VALIDATE`), snapshots the layout, applies it, then replies `display_change_pending {seconds: 15}` followed by `displays` with `result: "pending"`. Unless `confirm_display_change` arrives within 15 s, **or** the phone disconnects, **or** another phone takes over (`4002`), the PC restores the snapshot and sends `displays` with `result: "reverted"`. One change at a time (`"busy"`). A change drops any cursor lock.
    * `confirm_display_change`: `keep` (`bool`, default `true`): `true` keeps the layout (`result: "confirmed"`), `false` undoes it now (`"reverted"`); nothing pending answers `"no_change"`.
-   * Rejections answer `displays` with `result`: `"last_display"` (would leave zero active displays), `"not_found"`, `"no_change"`, `"rejected"` (Windows refused the validation), `"failed"`, `"unavailable"` (provider without switching).
+   * Rejections answer `displays` with `result`: `"last_display"` (would leave zero active displays), `"no_change"` also for `extend_all` when every display is already on, `"not_found"`, `"no_change"`, `"rejected"` (Windows refused the validation), `"failed"`, `"unavailable"` (provider without switching).
    ```json
    {
      "type": "set_display_config",

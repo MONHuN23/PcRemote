@@ -409,10 +409,11 @@ class PcRemoteServer:
         """Make ``conn`` the active session, replacing (4002) any previous one."""
         old = self.active
         self.active = conn
+        undo_display_change = False
         if old is not None and old is not conn:
             log.info("session %s replaced by %s", old.remote_address, conn.remote_address)
             self._end_session()
-            await self.display_guard.abort()
+            undo_display_change = True
             # Don't await: a dead old socket could stall the new client for close_timeout.
             self._spawn(old.close(CLOSE_REPLACED, "REPLACED_BY_NEW_SESSION"))
         self._pin_verified = verified
@@ -428,6 +429,15 @@ class PcRemoteServer:
         log.info("authenticated %s (%r) session=%s", conn.remote_address,
                  client_name or "unnamed", session_id)
         await self._send(conn, AuthOkMessage(session_id, self._clipboard_owner is conn))
+        if undo_display_change and self.display_guard.pending:
+            # The restore can take seconds (TV): never make the new phone wait for it.
+            self._spawn(self._undo_display_change(conn))
+
+    async def _undo_display_change(self, conn: ServerConnection) -> None:
+        if await self.display_guard.abort() and self.active is conn:
+            reply = await self._display_listing(conn, "reverted")
+            if reply is not None and self.active is conn:
+                await self._send_quietly(conn, reply)
 
     async def _clipboard_request(
         self, conn: ServerConnection, msg: ClipboardGetMessage | ClipboardSetMessage
@@ -876,8 +886,11 @@ class PcRemoteServer:
         guard = self.display_guard
         if not guard.supported:
             return DisplaysMessage(False, result="unavailable"), False
+        if self.active is not conn:
+            return None, False  # replaced: a stale session can't change or confirm anything
+        await guard.settled()  # a restore from the previous session must be finished first
         if isinstance(msg, ConfirmDisplayChangeMessage):
-            result = await guard.confirm(msg.keep)
+            result = await guard.confirm(msg.keep, conn)
             return await self._display_listing(conn, result), False
         listing = await self._display_listing(conn, None)
         if listing is None or not listing.available:
@@ -885,7 +898,7 @@ class PcRemoteServer:
         reason = check_change(listing.displays, msg.action, msg.id)
         if reason is None:
             try:
-                await guard.apply(msg.action, msg.id)
+                await guard.apply(msg.action, msg.id, conn)
             except DisplayChangeError as exc:
                 reason = exc.result
             if reason is None and self.active is not conn:
@@ -907,6 +920,7 @@ class PcRemoteServer:
         conn = self.active
         if conn is None:
             return
+        self._set_lock(None, None)  # a lock made during the countdown points at the undone layout
         reply = await self._display_listing(conn, "reverted")
         if reply is not None and self.active is conn:
             await self._send_quietly(conn, reply)

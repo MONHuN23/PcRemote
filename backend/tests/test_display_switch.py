@@ -321,3 +321,162 @@ async def test_rejections_and_unsupported_provider(make_server: ServerFactory) -
     async with await session(srv2) as ws:
         await send(ws, type="set_display_config", action="extend_all")
         assert (await recv(ws))["result"] == "unavailable"
+
+
+# ---- audit fixes (BE-31..34, SEC-19) ---------------------------------------------
+
+class SlowHalf(MockDisplayController):
+    """Changes the layout and then reports an error; restore can be slow."""
+
+    def __init__(self, *, half: bool = False, restore_s: float = 0.0) -> None:
+        super().__init__()
+        self.half, self.restore_s = half, restore_s
+
+    def apply_change(self, action: str, display_id: str | None, cancel: Any = None) -> None:
+        super().apply_change(action, display_id, cancel)
+        if self.half:
+            raise DisplayChangeError("failed", "SetDisplayConfig(apply) failed")
+
+    def restore_config(self, snapshot: Any) -> None:
+        import time
+
+        time.sleep(self.restore_s)
+        super().restore_config(snapshot)
+
+
+async def test_failed_apply_is_restored_but_a_rejection_is_not(make_server: ServerFactory) -> None:
+    provider = SlowHalf(half=True)
+    srv = await make_server(provider)
+    async with await session(srv) as ws:
+        await send(ws, type="set_display_config", action="only", id=TV.id)
+        reply = await recv(ws)
+        assert reply["result"] == "failed" and not srv.display_guard.pending
+    assert provider.restored == 1 and len(provider.displays) == 3
+
+    refused = MockDisplayController()
+    refused.fail_apply = "rejected"
+    srv = await make_server(refused)
+    async with await session(srv) as ws:
+        await send(ws, type="set_display_config", action="only", id=TV.id)
+        assert (await recv(ws))["result"] == "rejected"
+    assert refused.restored == 0
+
+
+async def test_takeover_does_not_wait_for_a_slow_restore(make_server: ServerFactory) -> None:
+    provider = SlowHalf(restore_s=1.0)
+    srv = await make_server(provider)
+    a = await session(srv)
+    await send(a, type="set_display_config", action="only", id=TV.id)
+    await recv(a), await recv(a)
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    b = await session(srv)  # auth_ok must not wait for the 1 s restore
+    assert loop.time() - t0 < 0.5
+    # the new phone is told when the layout is back, and a change right after sees it
+    reply = await recv(b)
+    assert reply["type"] == "displays" and reply["result"] == "reverted" and len(reply["displays"]) == 3
+    assert provider.restored == 1
+    await send(b, type="set_display_config", action="only", id=LEFT.id)
+    assert (await recv(b))["type"] == "display_change_pending"
+    await a.close()
+    await b.close()
+
+
+async def test_stop_waits_for_the_display_restore(make_server: ServerFactory) -> None:
+    provider = SlowHalf(restore_s=1.0)
+    srv = await make_server(provider)
+    async with await session(srv) as ws:
+        await send(ws, type="set_display_config", action="only", id=TV.id)
+        await recv(ws), await recv(ws)
+        assert srv.display_guard.pending
+        await srv.stop()
+    assert provider.restored == 1 and not srv.display_guard.pending
+
+
+async def test_extend_all_with_nothing_to_change_has_no_countdown(make_server: ServerFactory) -> None:
+    provider = MockDisplayController()
+    srv = await make_server(provider)
+    async with await session(srv) as ws:
+        await send(ws, type="set_display_config", action="extend_all")
+        reply = await recv(ws)
+        assert reply["type"] == "displays" and reply["result"] == "no_change"
+        assert not srv.display_guard.pending
+        await send(ws, type="set_display_config", action="only", id=TV.id)  # then it does count
+        assert (await recv(ws))["type"] == "display_change_pending"
+        await recv(ws)
+        await send(ws, type="set_display_config", action="extend_all")
+        assert (await recv(ws))["result"] == "busy"
+
+
+async def test_lock_made_during_the_countdown_follows_the_reverted_layout(
+        make_server: ServerFactory) -> None:
+    provider = MockDisplayController()
+    srv = await make_server(provider, revert_after=0.4)
+    async with await session(srv) as ws:
+        await send(ws, type="set_display_config", action="set_primary", id=TV.id)
+        await recv(ws), await recv(ws)
+        await send(ws, type="focus_display", id=TV.id, lock=True)
+        while (reply := await recv(ws))["type"] != "displays" or reply["result"] != "ok":
+            pass
+        reply = await recv(ws)  # timer: reverted
+        assert reply["result"] == "reverted"
+        tv = next(d for d in reply["displays"] if d["id"] == TV.id)
+        lock = srv.input.lock  # type: ignore[attr-defined]
+        assert lock is None or lock[0] == tv["x"]
+
+
+async def test_only_the_changing_session_confirms_and_keep_saves(make_server: ServerFactory) -> None:
+    provider = MockDisplayController()
+    srv = await make_server(provider)
+    async with await session(srv) as ws:
+        await send(ws, type="set_display_config", action="only", id=TV.id)
+        await recv(ws), await recv(ws)
+        assert await srv.display_guard.confirm(True, object()) == "no_change"  # someone else
+        assert provider.committed == 0 and srv.display_guard.pending
+        await send(ws, type="confirm_display_change")
+        assert (await recv(ws))["result"] == "confirmed"
+        assert provider.committed == 1
+    # a revert never saves
+    provider2 = MockDisplayController()
+    srv2 = await make_server(provider2)
+    async with await session(srv2) as ws:
+        await send(ws, type="set_display_config", action="only", id=TV.id)
+        await recv(ws), await recv(ws)
+        await send(ws, type="confirm_display_change", keep=False)
+        assert (await recv(ws))["result"] == "reverted"
+    assert provider2.committed == 0
+
+
+async def test_keep_still_confirms_when_saving_fails(make_server: ServerFactory) -> None:
+    class NoSave(MockDisplayController):
+        def commit_config(self) -> None:
+            raise OSError("save refused")
+
+    srv = await make_server(NoSave())
+    async with await session(srv) as ws:
+        await send(ws, type="set_display_config", action="only", id=TV.id)
+        await recv(ws), await recv(ws)
+        await send(ws, type="confirm_display_change")
+        assert (await recv(ws))["result"] == "confirmed"
+
+
+def test_trial_layout_is_not_saved_until_commit() -> None:
+    u = FakeUser32()
+    prov = FakeProvider(u)
+    snap = ws_.snapshot(prov)
+    ws_.apply_change(prov, "only", _id(2))
+    ws_.restore(prov, snap)
+    assert all(not c[2] & ws_.SDC_SAVE_TO_DATABASE for c in u.calls)  # validate, apply, restore
+    ws_.commit_config(prov)
+    assert u.calls[-1][2] & ws_.SDC_SAVE_TO_DATABASE and u.calls[-1][2] & ws_.SDC_APPLY
+
+
+def test_cancelled_apply_never_reaches_set_display_config() -> None:
+    import threading
+
+    u = FakeUser32()
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(DisplayChangeError):
+        ws_.apply_change(FakeProvider(u), "only", _id(2), cancel)
+    assert all(c[2] & ws_.SDC_VALIDATE for c in u.calls)  # validated at most, never applied

@@ -13,6 +13,7 @@ rectangle and no per-move display query.
 """
 from __future__ import annotations
 
+import threading
 from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any, Protocol
@@ -35,6 +36,8 @@ class DisplayProvider(Protocol):
     def apply_change(self, action: str, display_id: str | None) -> None: ...
 
     def restore_config(self, snapshot: Any) -> None: ...
+
+    def commit_config(self) -> None: ...  # make the current layout permanent (after "Keep")
 
 
 # ---- pure helpers -------------------------------------------------------------
@@ -127,6 +130,14 @@ def layout_after(displays: Sequence[DisplayInfo], action: str, display_id: str |
     return [replace(d, x=d.x - pivot.x, y=d.y - pivot.y, primary=d.id == pivot.id) for d in kept]
 
 
+def layout_signature(snapshot: Any) -> Any:
+    """Comparable summary of a snapshot (displays + positions), or None if unknown."""
+    if isinstance(snapshot, list):
+        return tuple(sorted((d.id, d.x, d.y, d.width, d.height, d.primary) for d in snapshot))
+    sig = getattr(snapshot, "signature", None)
+    return sig() if callable(sig) else None
+
+
 # ---- mock ---------------------------------------------------------------------
 
 # Two desk monitors (left 100 %, middle primary 125 %) and a 4K TV on the right at 200 %.
@@ -149,6 +160,7 @@ class MockDisplayController:
         self.calls = 0
         self.applied: list[tuple[str, str | None]] = []
         self.restored = 0
+        self.committed = 0
         self.fail_apply: str | None = None  # set to a wire result to make apply_change refuse
 
     def set_brightness(self, display_id: str, value: int) -> list[DisplayInfo]:
@@ -164,7 +176,11 @@ class MockDisplayController:
     def snapshot_config(self) -> list[DisplayInfo]:
         return list(self.displays)
 
-    def apply_change(self, action: str, display_id: str | None) -> None:
+    def commit_config(self) -> None:
+        self.committed += 1
+
+    def apply_change(self, action: str, display_id: str | None,
+                     cancel: threading.Event | None = None) -> None:
         if self.fail_apply is not None:
             raise DisplayChangeError(self.fail_apply)
         if action == "extend_all":
