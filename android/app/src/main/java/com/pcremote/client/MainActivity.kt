@@ -157,6 +157,8 @@ class MainActivity : ComponentActivity() {
                                     onJump = viewModel::jumpToDisplay,
                                     onLock = viewModel::setDisplayLock,
                                     onRename = viewModel::renameDisplay,
+                                    onSwitch = viewModel::switchDisplays,
+                                    onConfirmChange = viewModel::confirmDisplayChange,
                                     onClose = { viewModel.setDisplaySheetOpen(false) },
                                     modifier = Modifier.align(Alignment.BottomCenter),
                                 )

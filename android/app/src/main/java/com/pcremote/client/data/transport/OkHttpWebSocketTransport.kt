@@ -374,7 +374,8 @@ class OkHttpWebSocketTransport(
 
                     is PongMessage -> pingSentAtMs = null
 
-                    is ClipboardResultMessage, is FocusMessage, is MediaStateMessage, is DisplaysMessage -> Unit
+                    is ClipboardResultMessage, is FocusMessage, is MediaStateMessage, is DisplaysMessage,
+                    is com.pcremote.client.protocol.DisplayChangePendingMessage -> Unit
                 }
                 _incomingMessages.tryEmit(gen to msg)
             }

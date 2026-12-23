@@ -284,6 +284,11 @@ def load_display_libs() -> tuple[Any, Any]:
     u.QueryDisplayConfig.restype = LONG
     u.DisplayConfigGetDeviceInfo.argtypes = (ctypes.POINTER(DISPLAYCONFIG_DEVICE_INFO_HEADER),)
     u.DisplayConfigGetDeviceInfo.restype = LONG
+    u.SetDisplayConfig.argtypes = (
+        UINT32, ctypes.POINTER(DISPLAYCONFIG_PATH_INFO), UINT32,
+        ctypes.POINTER(DISPLAYCONFIG_MODE_INFO), UINT32,
+    )
+    u.SetDisplayConfig.restype = LONG
     u.EnumDisplayMonitors.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
                                       ctypes.c_ssize_t)
     u.EnumDisplayMonitors.restype = ctypes.c_int
@@ -384,6 +389,10 @@ class Win32DisplayProvider:
         return out
 
     def _query_paths(self) -> list[DISPLAYCONFIG_PATH_INFO]:
+        return self._query_config()[0]
+
+    def _query_config(self) -> tuple[list[DISPLAYCONFIG_PATH_INFO], list[DISPLAYCONFIG_MODE_INFO]]:
+        """Active paths and the modes they reference (copied out of the raw arrays)."""
         u = self.user32
         for _ in range(3):  # the topology can change between the two calls
             n_paths, n_modes = UINT32(0), UINT32(0)
@@ -399,8 +408,30 @@ class Win32DisplayProvider:
                 continue
             if rc != ERROR_SUCCESS:
                 raise OSError(f"QueryDisplayConfig failed ({rc})")
-            return list(paths[: n_paths.value])
+            return list(paths[: n_paths.value]), list(modes[: n_modes.value])
         raise OSError("QueryDisplayConfig kept changing size")
+
+    # -- display switching (M5.3, see win32_display_switch.py) ---------------------
+
+    def snapshot_config(self) -> Any:
+        from .win32_display_switch import snapshot
+
+        return snapshot(self)
+
+    def apply_change(self, action: str, display_id: str | None, cancel: Any = None) -> None:
+        from .win32_display_switch import apply_change
+
+        apply_change(self, action, display_id, cancel)
+
+    def commit_config(self) -> None:
+        from .win32_display_switch import commit_config
+
+        commit_config(self)
+
+    def restore_config(self, snapshot: Any) -> None:
+        from .win32_display_switch import restore
+
+        restore(self, snapshot)
 
     def _device_info(self, packet: Any, kind: int, adapter: LUID, dev_id: int) -> bool:
         h = packet.header
