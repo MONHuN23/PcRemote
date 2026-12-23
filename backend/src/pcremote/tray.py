@@ -23,7 +23,8 @@ def start_tray(
 ) -> Any | None:
     """Start a tray icon in a background thread; return it, or None (console fallback).
 
-    ``pin`` may be a callable so a PIN changed in the window shows up in the menu.
+    ``pin`` may be a callable so a PIN changed in the window shows up in the menu;
+    None means that no PIN is required.
     With ``on_open`` the menu gets a default "Open PcRemote" item (also on icon click).
     Callbacks run on the tray thread.
     """
@@ -54,8 +55,7 @@ def start_tray(
     items += [
         pystray.MenuItem(f"PC: {hostname}", None, enabled=False),
         pystray.MenuItem(status_label, None, enabled=False),
-        pystray.MenuItem(lambda _i: f"PIN: {current_pin()}", None, enabled=False,
-                         visible=lambda _i: bool(current_pin())),
+        pystray.MenuItem(lambda _i: f"PIN: {current_pin() or 'off'}", None, enabled=False),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Quit", quit_clicked),
     ]

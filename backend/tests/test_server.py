@@ -4,13 +4,17 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import replace
 from typing import Any
 
 import pytest
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+from pcremote import server as server_mod
+from pcremote.auth_throttle import AuthThrottle
 from pcremote.ballistics import PointerBallistics
 from pcremote.config import ServerConfig
 from pcremote.focus import UIA_DOCUMENT, UIA_EDIT, FocusInfo
@@ -624,9 +628,14 @@ async def test_bad_popup_mode_is_rejected(make_server: ServerFactory) -> None:
 
 async def test_focus_detection_disabled_by_config(make_server: ServerFactory) -> None:
     cfg = ServerConfig(host="127.0.0.1", ws_port=0, auth_enabled=False, keyboard_popup_mode="disabled")
+    created: list[SwitchProbe] = []
+
+    def factory() -> SwitchProbe:
+        created.append(SwitchProbe())
+        return created[-1]
+
     srv = PcRemoteServer(cfg, LoggingMockInputController(), hostname="TEST-PC",
-                         focus_probe_factory=SwitchProbe, focus_check_delays=FAST)
-    assert srv.focus is None
+                         focus_probe_factory=factory, focus_check_delays=FAST)
     await srv.start()
     try:
         async with ws_connect(srv) as ws:
@@ -636,6 +645,13 @@ async def test_focus_detection_disabled_by_config(make_server: ServerFactory) ->
             await asyncio.sleep(0.1)
             await sync(ws)
             assert srv.keyboard_popup_mode == "disabled"
+            assert created == []  # not even a probe: zero UI Automation
+            cfg.keyboard_popup_mode = "smart"  # switched on in the window: applies live
+            srv.settings_changed()
+            mock(srv).cursor = INSIDE
+            await send_json(ws, type="config", keyboard_popup_mode="smart")
+            await send_json(ws, type="click", button="left")
+            assert await recv_json(ws) == OPEN
     finally:
         await srv.stop()
 
@@ -756,3 +772,261 @@ async def test_clipboard_stalled_read(make_server: ServerFactory, timeout: bool)
                 assert not fake.text
         finally:
             release.set()
+
+
+# ---- unusual input ---------------------------------------------------------------
+
+HUGE = "1" + "0" * 400
+
+
+async def test_unusual_messages_get_an_error_before_and_after_login(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    async with ws_connect(srv) as ws:
+        await recv_json(ws)
+
+        async def check() -> None:
+            await ws.send('{"type":"move","dx":%s,"dy":0,"dt":8}' % HUGE)
+            assert (await recv_json(ws))["code"] == "INVALID_PAYLOAD"
+            await ws.send('{"type":"\\ud800"}')
+            assert (await recv_json(ws))["code"] == "UNKNOWN_TYPE"
+            await send_json(ws, type="x" * 5000)
+            assert len((await recv_json(ws))["message"]) < 200
+
+        await check()
+        await send_json(ws, type="auth", pin="\ud800")
+        assert (await recv_json(ws))["code"] == "AUTH_FAILED"
+        await send_json(ws, type="auth", pin=PIN)
+        assert (await recv_json(ws))["type"] == "auth_ok"
+        await check()
+        await send_json(ws, type="clipboard_future")  # the app looks for the name in the text
+        assert "clipboard_future" in (await recv_json(ws))["message"]
+        await sync(ws)
+
+
+async def test_broken_emoji_in_media_title_is_sendable(make_server: ServerFactory) -> None:
+    from pcremote.media import DemoMediaProvider, MediaController
+    from pcremote.protocol import MediaSession
+
+    class Broken(DemoMediaProvider):
+        def sessions(self) -> list[MediaSession]:
+            return [replace(s, title="Half \ud83c", artist="Whole \U0001f3ac")
+                    for s in super().sessions()]
+
+    srv = await make_server(media=MediaController(Broken))
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        await send_json(ws, type="media_session", action="query")
+        session = (await recv_json(ws))["sessions"][0]
+        assert session["title"] == "Half ?" and session["artist"] == "Whole \U0001f3ac"
+        await sync(ws)
+
+
+# ---- login limits ------------------------------------------------------------------
+
+async def try_pin(srv: PcRemoteServer, pin: str) -> dict[str, Any]:
+    async with ws_connect(srv) as ws:
+        await recv_json(ws)
+        await send_json(ws, type="auth", pin=pin)
+        return await recv_json(ws)
+
+
+async def test_wrong_pins_count_across_connections(make_server: ServerFactory) -> None:
+    now = 1000.0
+    srv = await make_server(throttle=AuthThrottle(lambda: now))
+    for _ in range(3):
+        assert (await try_pin(srv, "0000"))["message"] == "Wrong PIN"
+    async with ws_connect(srv) as ws:
+        await recv_json(ws)
+        await send_json(ws, type="auth", pin=PIN)  # right, but still blocked
+        err = await recv_json(ws)
+        assert err["code"] == "AUTH_FAILED" and "Try again in 30 s" in err["message"]
+        closed = await wait_closed(ws)
+        assert closed.rcvd is not None and closed.rcvd.code == 4001
+    now += 30
+    assert (await try_pin(srv, PIN))["type"] == "auth_ok"
+
+
+async def test_parallel_guesses_are_all_counted(make_server: ServerFactory) -> None:
+    srv = await make_server(auth_fail_delay=0.1)
+    replies = await asyncio.gather(*(try_pin(srv, "0000") for _ in range(4)))
+    assert sum(r["message"] == "Wrong PIN" for r in replies) == 3
+
+
+async def test_connections_without_login_are_limited(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    async with ws_connect(srv) as phone:
+        await login(phone)
+        waiting = [await ws_connect(srv) for _ in range(4)]
+        for ws in waiting:
+            await recv_json(ws)
+        async with ws_connect(srv) as extra:
+            closed = await wait_closed(extra)
+            assert closed.rcvd is not None and closed.rcvd.code == 1013
+        await sync(phone)
+        for ws in waiting:
+            await ws.close()
+        for _ in range(100):
+            if not srv._pending:
+                break
+            await asyncio.sleep(0.02)
+        assert srv._pending == {} and srv.active is not None
+
+
+async def test_endless_noise_before_login_is_cut_off(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    async with ws_connect(srv) as ws:
+        await recv_json(ws)
+        for _ in range(server_mod.MAX_AUTH_NOISE):
+            await ws.send("nonsense")
+        closed = await wait_closed(ws)
+        assert closed.rcvd is not None and closed.rcvd.code == 4001
+
+
+async def test_foreign_address_is_refused(make_server: ServerFactory,
+                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    srv = await make_server()
+    monkeypatch.setattr(server_mod, "peer_ip", lambda _conn: "8.8.8.8")
+    status, _, _ = await http_get(srv.port, "/health")
+    assert status.startswith("HTTP/1.1 403")
+
+
+# ---- changes in the window while a phone is connected ---------------------------------
+
+async def test_new_pin_disconnects_the_phone(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        await send_json(ws, type="mouse_button", button="left", action="down")
+        await sync(ws)
+        srv.config.pin = "1357"
+        srv.pin_changed()
+        assert srv.active is None and mock(srv).held_buttons == set()
+        closed = await wait_closed(ws)
+        assert closed.rcvd is not None and closed.rcvd.code == 4001
+    assert (await try_pin(srv, PIN))["code"] == "AUTH_FAILED"
+    assert (await try_pin(srv, "1357"))["type"] == "auth_ok"
+
+
+async def test_pin_switched_on_disconnects_only_unverified_phones(make_server: ServerFactory) -> None:
+    srv = await make_server(auth=False)
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        srv.settings_changed()  # e.g. Auto keyboard: nothing to notice
+        await sync(ws)
+        srv.config.auth_enabled = True
+        srv.settings_changed()
+        closed = await wait_closed(ws)
+        assert closed.rcvd is not None and closed.rcvd.code == 1001
+    async with ws_connect(srv) as ws:
+        await login(ws)  # with the PIN this time
+        async with ws_connect(srv) as other:
+            await login(other)
+            await wait_closed(ws)  # taken over
+            srv.settings_changed()
+            await sync(other)
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        srv.config.auth_enabled = False
+        srv.settings_changed()
+        srv.config.auth_enabled = True
+        srv.settings_changed()
+        await sync(ws)
+
+
+# ---- held buttons and drags --------------------------------------------------------------
+
+async def test_drag_is_released_when_the_phone_stops_answering(
+        make_server: ServerFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server_mod, "HOLD_PING_S", 0.02)
+    monkeypatch.setattr(server_mod, "HOLD_PONG_S", 0.2)
+    srv = await make_server(auth=False)
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        await send_json(ws, type="mouse_button", button="left", action="down")
+        await sync(ws)
+        await asyncio.sleep(0.5)  # a resting finger: the phone still answers pings
+        assert mock(srv).held_buttons == {"left"}
+        ws.transport.pause_reading()  # Wi-Fi is gone: no more answers
+        for _ in range(100):
+            if not mock(srv).held_buttons:
+                break
+            await asyncio.sleep(0.02)
+        assert mock(srv).held_buttons == set()
+        assert srv.active is not None  # the connection itself may still recover
+        ws.transport.resume_reading()
+        await send_json(ws, type="mouse_button", button="right", action="down")
+        await sync(ws)
+        assert mock(srv).held_buttons == {"right"}
+    for _ in range(100):
+        if srv.active is None:
+            break
+        await asyncio.sleep(0.02)
+    assert srv._hold_task is None and mock(srv).held_buttons == set()
+
+
+async def test_right_click_and_drag_end_do_not_open_the_keyboard(make_server: ServerFactory) -> None:
+    probe = SwitchProbe(True)
+    srv = await make_server(focus_probe_factory=lambda: probe, focus_check_delays=FAST)
+    mock(srv).cursor = INSIDE
+
+    async def drag(dx: float) -> None:
+        await send_json(ws, type="mouse_button", button="left", action="down")
+        await send_json(ws, type="move", dx=dx, dy=0, dt=10)
+        await send_json(ws, type="mouse_button", button="left", action="up")
+
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        await send_json(ws, type="click", button="right")
+        assert await recv_json(ws) == HINT
+        await drag(10)
+        await asyncio.sleep(0.1)
+        await sync(ws)  # still only the hint
+        await drag(0.1)  # the finger is never perfectly still
+        mock(srv).cursor = INSIDE
+        assert await recv_json(ws) == OPEN
+
+
+# ---- targeted fullscreen -------------------------------------------------------------
+
+async def test_fullscreen_key_is_not_typed_into_a_text_field(make_server: ServerFactory) -> None:
+    from pcremote.media import DemoMediaProvider, MediaController
+
+    class Window:
+        activated_on: list[threading.Thread] = []
+        focused = False
+
+        def is_foreground(self) -> bool:
+            return self.focused
+
+        def activate(self) -> bool:
+            self.activated_on.append(threading.current_thread())
+            self.focused = True
+            return True
+
+        def fullscreen_state(self) -> bool:
+            return False
+
+    window = Window()
+    probe = SwitchProbe(True)
+    srv = await make_server(media=MediaController(DemoMediaProvider,
+                                                  find_video_window=lambda _s: window),
+                            focus_probe_factory=lambda: probe, focus_check_delays=FAST)
+    async with ws_connect(srv) as ws:
+        await login(ws)
+
+        async def request(action: str) -> str:
+            await send_json(ws, type="media_session", action=action, session=session)
+            return (await recv_json(ws))["result"]
+
+        await send_json(ws, type="media_session", action="query")
+        session = (await recv_json(ws))["sessions"][0]["id"]
+        assert await request("toggle_fullscreen") == "fullscreen_failed"
+        assert window.activated_on[0] is not threading.current_thread()  # may take a moment
+        assert mock(srv).events == []
+        assert await request("exit_fullscreen") == "fullscreen_ok"  # Escape is never typed
+        probe.text = False
+        assert await request("toggle_fullscreen") == "fullscreen_ok"
+        srv.config.keyboard_popup_mode = "disabled"
+        before, probe.text = probe.queries, True
+        assert await request("toggle_fullscreen") == "fullscreen_ok"  # can't know: as before
+        assert probe.queries == before

@@ -14,7 +14,7 @@ import customtkinter as ctk  # type: ignore[import-not-found, import-untyped, un
 from . import __version__
 from .app_icon import make_ui_icon
 from .config import ServerConfig
-from .desktop import ServerStatus, SettingsActions, local_ipv4_addresses
+from .desktop import ServerStatus, SettingsActions
 
 # Palette aligned with PcRemote UI Design Reference.html
 BG = "#090B10"
@@ -57,7 +57,10 @@ STATUS_SURFACES = {
 STATUS_ICONS = {"ok": "phone", "idle": "phone", "busy": "refresh", "bad": "info"}
 TRANSFER = ("Text transfer is unencrypted and requires PIN authentication. "
             "Use trusted networks only.")
-RESTART_NOTE = "Changing keyboard or security settings restarts the server."
+RECONNECT_NOTE = "Turning on a security setting may briefly disconnect the phone."
+PIN_OFF = "PIN is off: any device on this network can control this PC."
+PIN_OFF_QUESTION = ("Turn off Require PIN?\n\nAny device on this network will be able to control "
+                    "this PC without asking.")
 DEFAULT_WIDTH = 480
 DEFAULT_HEIGHT = 800
 MIN_WIDTH = 400
@@ -116,6 +119,10 @@ class PcRemoteWindow:
         self._tray = True
         self._status: ServerStatus | None = None
         self._endpoint = ""
+        self._ips: list[str] | None = None  # None: not looked up yet
+        self.header: Any = None
+        self.footer: Any = None
+        self.close_detail: Any = None
         self._timers: dict[Any, str] = {}
         self._wrap: dict[Any, int] = {}
         self._images: dict[tuple[str, str, int], Any] = {}
@@ -411,13 +418,13 @@ class PcRemoteWindow:
         self.transfer_warning_label = self._line(
             warn_row, TRANSFER, self.f_small, inset=42, color=WARN_TEXT)
 
-        # Server-restart info note
+        # Info note: what a switch does to the current connection
         self.restart_note = _frame(settings)
         self.restart_note.pack(fill="x", pady=(7, 0))
         self._icon_label(self.restart_note, "info", MUTED, 14, 15, 15).pack(
             side="left", anchor="n", padx=(0, 7), pady=(1, 0))
         self.restart_note_label = self._line(
-            self.restart_note, RESTART_NOTE, self.f_small, inset=24, color=MUTED)
+            self.restart_note, RECONNECT_NOTE, self.f_small, inset=24, color=MUTED)
 
     def _switch_row(self, parent: Any, icon_name: str, title: str, sub: str, value: bool,
                     apply: Callable[[bool], None]) -> Any:
@@ -722,6 +729,10 @@ class PcRemoteWindow:
         self._render_pin()
 
     def _set_pin_required(self, enabled: bool) -> None:
+        if not enabled and not messagebox.askyesno(
+                "PcRemote", PIN_OFF_QUESTION, icon="warning", default="no", parent=self.root):
+            self.sw_pin.select()
+            return
         self.actions.set_pin_required(enabled)
         self._render_pin()
 
@@ -730,8 +741,8 @@ class PcRemoteWindow:
         self._reset(self.copy_pin)
         self.pin.configure(text=" ".join(self.cfg.pin) if on else "Off",
                            text_color=ACCENT if on else MUTED)
-        self.pin_detail.configure(text="A new PIN applies to the next connection."
-                                  if on else "Turn on Require PIN to use a code.")
+        self.pin_detail.configure(text="A new PIN disconnects the current phone." if on else PIN_OFF,
+                                  text_color=MUTED if on else WARNING)
         for widget in (self.copy_pin, self.new_pin, self.sw_clipboard):
             self._enable(widget, on)
         if on and self.cfg.clipboard_enabled:
@@ -748,16 +759,23 @@ class PcRemoteWindow:
         if self._layout_job is None:
             self._layout_job = self.root.after_idle(self._resize_idle)
 
-    def refresh_addresses(self) -> None:
-        ips = local_ipv4_addresses()
+    def refresh_addresses(self, ips: list[str]) -> None:
+        """Show the PC's addresses, found by a thread in ``gui.py``."""
+        if ips != self._ips:
+            self._ips = list(ips)
+            self._render_addresses()
+
+    def _render_addresses(self) -> None:
+        ips = self._ips or []
         port = self._status.port if self._status and self._status.port else self.cfg.ws_port
         endpoint = f"{ips[0]}:{port}" if ips else ""
         if self._endpoint != endpoint:
             self._reset(self.copy_addr)
         self._endpoint = endpoint
-        self.address.configure(text=endpoint or "No network address")
+        self.address.configure(text=endpoint or (
+            "Looking up..." if self._ips is None else "No network address"))
         self._enable(self.copy_addr, bool(endpoint))
-        if len(ips) == 1:
+        if len(ips) == 1 or self._ips is None:
             self.more_ips.pack_forget()
         else:
             detail = ("Other interfaces: " + ", ".join(ips[1:3]) if ips else
@@ -773,9 +791,9 @@ class PcRemoteWindow:
         port_changed = self._status is None or status.port != self._status.port
         self._status = status
         if status.state == "error":
-            detail = ("Close other copies of PcRemote, then quit and reopen this app."
+            detail = ("Close other copies of PcRemote. This one tries again by itself."
                       if "already in use" in status.headline else
-                      "Check the error above, then quit and reopen PcRemote.")
+                      "Check the error above. PcRemote tries again by itself.")
         elif status.state == "stopped":
             detail = "Waiting for the server to restart."
         elif status.state == "starting":
@@ -784,6 +802,8 @@ class PcRemoteWindow:
             detail = f"Connected from {status.client}."
             if self.cfg.dry_run:
                 detail += " Input is simulated."
+        elif not status.discovery:
+            detail = "Automatic search is unavailable. Enter the address below in the phone app."
         else:
             detail = "Open PcRemote on your phone on the same Wi-Fi and choose this PC."
         tone = status.tone
@@ -796,4 +816,4 @@ class PcRemoteWindow:
         self.headline.configure(text=status.headline, text_color=accent)
         self.subline.configure(text=detail)
         if port_changed:
-            self.refresh_addresses()
+            self._render_addresses()

@@ -146,6 +146,124 @@ def test_server_thread_stop_right_after_start_does_not_hang() -> None:
     assert not wait_for(lambda: st._thread is not None and st._thread.is_alive(), 0.2)
 
 
+def unresponsive_phone(port: int) -> socket.socket:
+    """A phone that is connected but never answers again (asleep, out of range)."""
+    s = socket.create_connection(("127.0.0.1", port))
+    s.sendall(b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+              b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+    return s
+
+
+def test_restart_with_unresponsive_phone_comes_back(caplog: pytest.LogCaptureFixture) -> None:
+    st = ServerThread(local_cfg(auth_enabled=False), LoggingMockInputController(), cli.run)
+    st.start()
+    try:
+        assert wait_for(lambda: st.status().state == "running")
+        first = st.server
+        with unresponsive_phone(st.status().port or 0):
+            assert wait_for(lambda: st.status().client is not None)
+            restart = threading.Thread(target=st.restart)
+            start = time.monotonic()
+            restart.start()
+            while restart.is_alive():
+                st.status()  # the window polls meanwhile: must never raise
+            assert wait_for(lambda: st.status().state == "running" and st.server is not first)
+            assert time.monotonic() - start < 5
+    finally:
+        st.stop()
+
+
+def test_restart_waits_for_a_slow_old_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    monkeypatch.setattr(desktop, "STOP_TIMEOUT_S", 0.05)
+    runs: list[int] = []
+
+    async def slow_runner(cfg, backend, *, stop, on_ready):  # type: ignore[no-untyped-def]
+        runs.append(1)
+        await stop.wait()
+        await asyncio.sleep(0.3)
+
+    st = ServerThread(local_cfg(), LoggingMockInputController(), slow_runner)
+    monkeypatch.setattr(st, "stop", lambda: ServerThread.stop(st, 0.05))
+    st.start()
+    assert wait_for(lambda: len(runs) == 1)
+    st.restart()
+    assert wait_for(lambda: len(runs) == 2)
+    ServerThread.stop(st, 5)
+
+
+def test_busy_discovery_port_does_not_stop_the_server() -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as blocker:
+        blocker.bind(("127.0.0.1", 0))
+        st = ServerThread(local_cfg(discovery_port=blocker.getsockname()[1]),
+                          LoggingMockInputController(), cli.run)
+        st.start()
+        try:
+            assert wait_for(lambda: st.status().state == "running")
+            assert st.status().discovery is False
+            assert json.loads(http_get(f"http://127.0.0.1:{st.status().port}/health"))["status"] == "ok"
+        finally:
+            st.stop()
+
+
+def test_failed_start_is_retried() -> None:
+    with socket.socket() as blocker:
+        blocker.bind(("127.0.0.1", 0))
+        blocker.listen(1)
+        st = ServerThread(local_cfg(ws_port=blocker.getsockname()[1]),
+                          LoggingMockInputController(), cli.run)
+        st.start()
+        assert wait_for(lambda: st.status().state == "error")
+        st.retry_if_failed(100.0)
+        st.retry_if_failed(104.9)
+        assert st.status().state == "error"  # 5 s are not over yet
+        st.retry_if_failed(105.0)
+        assert wait_for(lambda: st.status().state == "error")  # still busy
+    assert wait_for(lambda: st._thread is not None and not st._thread.is_alive())
+    try:
+        st.retry_if_failed(105.3)
+        st.retry_if_failed(115.2)
+        assert st.status().state == "error"  # the second wait is longer
+        st.retry_if_failed(115.3)
+        assert wait_for(lambda: st.status().state == "running")
+        st.retry_if_failed(116.0)
+        assert st._retries == 0
+    finally:
+        st.stop()
+
+
+def test_wrong_pins_are_remembered_across_a_restart(monkeypatch: pytest.MonkeyPatch,
+                                                    tmp_path: Path) -> None:
+    from websockets.sync.client import connect
+
+    from pcremote.auth_throttle import AuthThrottle
+
+    monkeypatch.setattr(cli, "AUTH_THROTTLE", AuthThrottle())
+    cfg = local_cfg()
+    st = ServerThread(cfg, LoggingMockInputController(), cli.run)
+
+    def try_pin(pin: str) -> dict[str, object]:
+        with connect(f"ws://127.0.0.1:{st.status().port}/ws", proxy=None) as ws:
+            ws.recv()
+            ws.send(json.dumps({"type": "auth", "pin": pin}))
+            return json.loads(ws.recv())
+
+    st.start()
+    try:
+        assert wait_for(lambda: st.status().state == "running")
+        for _ in range(3):
+            assert try_pin("0000")["message"] == "Wrong PIN"
+        st.restart()
+        assert wait_for(lambda: st.status().state == "running")
+        assert "Try again in" in str(try_pin("1234")["message"])  # right, but too early
+        actions = SettingsActions(cfg, tmp_path / "config.json", st)
+        pin = actions.regenerate_pin()  # a new PIN starts from zero
+        assert wait_for(lambda: try_pin(pin)["type"] == "auth_ok")
+    finally:
+        st.stop()
+
+
 def test_describe_os_error_port_in_use() -> None:
     import errno
 
@@ -159,12 +277,13 @@ def test_describe_os_error_port_in_use() -> None:
 
 class FakeServerThread:
     def __init__(self) -> None:
-        self.restarts = 0
-        self.restarted = threading.Event()
+        self.calls: list[str] = []
 
-    def restart(self) -> None:
-        self.restarts += 1
-        self.restarted.set()
+    def pin_changed(self) -> None:
+        self.calls.append("pin")
+
+    def settings_changed(self) -> None:
+        self.calls.append("settings")
 
 
 def make_actions(tmp_path: Path, autostart: Autostart | None = None):
@@ -182,21 +301,17 @@ def test_regenerate_pin_is_live_and_saved_without_cli_overrides(tmp_path: Path) 
     assert cfg.pin == pin and len(pin) == 4 and pin.isdigit()
     saved = json.loads(path.read_text("utf-8"))
     assert saved == {"pin": pin, "ws_port": 9876, "custom": "kept"}
-    assert fake.restarts == 0  # the server reads the PIN live
+    assert fake.calls == ["pin"]
 
 
-def test_focus_and_pin_switches_save_and_restart(tmp_path: Path) -> None:
+def test_focus_and_pin_switches_save_and_apply(tmp_path: Path) -> None:
     cfg, path, fake, actions = make_actions(tmp_path)
     actions.set_clipboard_enabled(True)
-    assert fake.restarted.wait(2)
     assert cfg.clipboard_enabled and json.loads(path.read_text("utf-8"))["clipboard_enabled"]
-    fake.restarted.clear()
     actions.set_focus_detection(False)
-    assert fake.restarted.wait(2)
     assert cfg.focus_detection_enabled is False
-    fake.restarted.clear()
     actions.set_pin_required(False)
-    assert fake.restarted.wait(2)
+    assert fake.calls == ["settings"] * 3
     assert cfg.auth_enabled is False
     saved = json.loads(path.read_text("utf-8"))
     assert saved["keyboard_popup_mode"] == "disabled" and saved["auth_enabled"] is False
@@ -308,6 +423,24 @@ def test_main_config_error_in_gui_mode_shows_box(isolated: Path,
     (isolated / "config.json").write_text('{"pin": "1"}', "utf-8")
     assert cli.main([], default_gui=True) == 2
     assert shown and "pin" in shown[0]
+
+
+def test_damaged_config_is_kept_and_replaced_in_gui_mode(isolated: Path,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    from pcremote import gui
+
+    shown: list[str] = []
+    pins: list[str] = []
+    monkeypatch.setattr(gui, "show_error_box", shown.append)
+    monkeypatch.setattr(gui, "run_gui", lambda cfg, *a, **k: pins.append(cfg.pin) or 0)
+    path = isolated / "config.json"
+    path.write_text('{"pin": "12', "utf-8")
+    assert cli.main(["--dry-run", "--no-gui"], default_gui=True) == 2  # console: only an error
+    assert path.read_text("utf-8") == '{"pin": "12' and not shown
+    assert cli.main(["--dry-run"], default_gui=True) == 0
+    assert (isolated / "config.json.broken").read_text("utf-8") == '{"pin": "12'
+    assert len(shown) == 1 and "config.json.broken" in shown[0]
+    assert json.loads(path.read_text("utf-8"))["pin"] == pins[0]
 
 
 # -- single instance ------------------------------------------------------------------
@@ -551,6 +684,7 @@ def test_winreg_run_key_roundtrip() -> None:
 
 
 def test_transfer_change_requires_new_pin_session(tmp_path: Path) -> None:
+    from websockets.exceptions import ConnectionClosed
     from websockets.sync.client import connect
 
     cfg = local_cfg(dry_run=True)
@@ -573,8 +707,10 @@ def test_transfer_change_requires_new_pin_session(tmp_path: Path) -> None:
         with connect(f"ws://127.0.0.1:{thread.status().port}/ws", proxy=None) as ws:
             assert not authenticate(ws)
             actions.set_clipboard_enabled(True)
-            assert wait_for(lambda: thread.server is not first and thread.status().state == "running")
-            assert ws.close_code is not None
+            with pytest.raises(ConnectionClosed) as closed:
+                ws.recv(timeout=5)
+            assert closed.value.rcvd is not None and closed.value.rcvd.code == 1001
+            assert thread.server is first  # no restart needed
         with connect(f"ws://127.0.0.1:{thread.status().port}/ws", proxy=None) as ws:
             assert authenticate(ws)
         assert json.loads(path.read_text("utf-8")) == {"pin": "1234", "clipboard_enabled": True}
@@ -603,7 +739,7 @@ def test_startup_error_and_console_dispatch(isolated: Path, monkeypatch: pytest.
     monkeypatch.setattr(cli, "run", console)
     assert cli.main(["--dry-run", "--tray", "--no-pin"]) == 0
     assert calls == [(True, True, False)]
-    log.info.assert_any_call("PIN authentication disabled (--no-pin)")
+    log.warning.assert_called_once_with(cli.PIN_OFF_WARNING)
     assert cli.main(["--dry-run"]) == 0
     log.info.assert_any_call("PIN: %s", backend.call_args.args[0].pin)
     backend.side_effect = OSError("input unavailable")

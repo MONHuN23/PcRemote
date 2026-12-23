@@ -182,6 +182,11 @@ class Win32FocusProbe:
             self._ole32.CoUninitialize()
             self._com_initialized = False
 
+    @property
+    def degraded(self) -> bool:
+        """True without UI Automation (it may not be ready right after sign-in)."""
+        return self._uia is None
+
     def caret_present(self) -> bool | None:
         info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
         if not self._user32.GetGUIThreadInfo(0, ctypes.byref(info)):  # 0 = foreground thread
