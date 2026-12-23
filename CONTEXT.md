@@ -328,6 +328,17 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    }
    ```
 
+   **Browser tabs with sound** *(M7.9; optional, only when `media_state` carries `can_list_tabs: true`; an older server rejects both actions with `INVALID_PAYLOAD`)*
+
+   ```json
+   {"type": "media_session", "action": "list_tabs"}
+   {"type": "media_session", "action": "jump_tab", "tab": "3-1", "fullscreen": true}
+   ```
+   * `list_tabs` looks through the windows of Brave, Chrome, Edge, Vivaldi and Opera and answers with `media_tabs` (§6.5 item 5a). It takes up to ~2 s, so clients send it only when the user opens the Jump list, never while polling. A second one arriving while the first is running is dropped.
+   * `jump_tab` needs `tab` (`1..64` characters, an `id` from the last `media_tabs`; missing or bad: `INVALID_PAYLOAD`). Windows looks the tab up again, selects it, moves the cursor to the centre of its display (lock rules as for `jump`), brings the window forward and focuses the page. Success returns `displays` with `jump_detail` `"tab_activated"`, `"focused"` (it was already its window's visible tab) or `"focus_denied"`. A tab that is gone or can't be told apart returns `media_state` with `result: "jump_failed"`.
+   * `fullscreen` (optional boolean, default `false`): after a successful jump, also send F to the page. A second reply follows: `media_state` with a `fullscreen_*` result. No key is sent if the window did not come forward, a text field has the focus or the window is already fullscreen (`fullscreen_ok`).
+   * The browser's media session moves to a playing tab when its page gets the focus, so playback commands act on that video after the jump.
+
 11. **List Displays (`get_displays`)** *(M5.2; optional, backward compatible)*
    * No fields. The server answers with `displays` (§6.5 item 6). The Android app sends it once per connection and when its Displays card opens.
    ```json
@@ -446,6 +457,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * Optional `video_fullscreen` describes the snapshot's `target`. It is `true` for a matched borderless browser window covering its monitor and `false` for a matched window in normal view. Omitted means Windows could not determine the state or the server does not report it. Reading the state does not request focus.
    * The target session may include `app_volume` (0–100), the highest matching active mixer level. Zero is a valid level.
    * Optional session location fields (omitted when absent/`false`): `under_cursor` (`true` when the session's window is on the display currently holding the cursor), `display_id` (matching `displays[].id`), and `display_name` (nickname if configured, otherwise EDID friendly name). `can_activate_tab` is intentionally not advertised on poll.
+   * Optional `can_list_tabs: true` on snapshots *(M7.9)*: the PC can list browser tabs with sound (§6.4 item 10) and a supported browser has a media session now.
    * Older servers answer `media_session` with `error` `UNKNOWN_TYPE`; clients should treat that as "media control not supported" (the Android app shows an update hint instead of an error banner).
    ```json
    {
@@ -461,12 +473,27 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    }
    ```
 
+   **5a. Browser tabs with sound (`media_tabs`)** *(M7.9; reply to `media_session` `list_tabs`)*
+   * `available`: `false` when the PC can't list tabs. `complete`: `false` when tabs may be missing: the time or size limit was reached, or a browser plays something that no visible tab matches. (Minimized and fullscreen windows hide their tab strip, so only their visible tab can be listed.)
+   * `tabs`: only tabs with sound, sorted by display, window and tab order: `id` (valid until the next list), `app`, `title`, `state` (`"playing"`, or `"muted"` = muted in the browser), `selected` (it is the visible tab of its window). `under_cursor: true` (omitted when `false`) = its window is on the display that holds the cursor. `display_id` and `display_name` are omitted when unknown. Paused videos and videos muted inside their own player make no sound, so they are not listed. The PC never sends or logs the names of silent tabs.
+   ```json
+   {
+     "type": "media_tabs",
+     "available": true,
+     "complete": true,
+     "tabs": [
+       {"id": "3-1", "app": "Brave", "title": "Video Alpha - YouTube", "state": "playing",
+        "selected": false, "display_id": "1a2b3-1102", "display_name": "TCL TV"}
+     ]
+   }
+   ```
+
 6. **Displays (`displays`)** *(reply to `get_displays`, `focus_display`, `rename_display`, or media `jump`)*
    * `available`: `false` when the PC can't list displays (not Windows outside `--dry-run`, or the query failed); `displays` is then empty.
    * `displays`: active displays sorted left to right, then top to bottom: `id` (adapter LUID + target id, e.g. `"1a2b3-1102"`; stable while Windows runs, may change after a reboot; the GDI name `\\.\DISPLAYn` only when the display configuration API failed), `name` (EDID friendly name, e.g. `"TCL TV"`; `"Display n"` when the monitor reports none; duplicates get `" 2"`), `x`, `y`, `width`, `height` (physical pixels on the virtual desktop), `scale` (Windows scale, `1.5` = 150 %), `refresh_hz` (`null` if unknown), `primary`, `cursor` (the cursor is on it now).
    * `locked`: id of the display the cursor is locked to, or `null`.
    * `result`: `null` for `get_displays`; for `focus_display` `"ok" | "not_found" | "failed" | "unavailable"`; for `set_display_config` / `confirm_display_change` also `"pending" | "confirmed" | "reverted" | "last_display" | "no_change" | "busy" | "rejected"` (item 16).
-   * Optional `jump_detail` (only on `media_session` `jump` replies when `result == "ok"`, omitted otherwise): `"tab_activated" | "focused" | "window_only" | "focus_denied" | "cursor_only"`.
+   * Optional `jump_detail` (only on `media_session` `jump` / `jump_tab` replies when `result == "ok"`, omitted otherwise): `"tab_activated" | "focused" | "window_only" | "focus_denied" | "cursor_only"`.
    * `display_change_pending` (`{"type":"display_change_pending","seconds":15}`) precedes the `pending` reply: the countdown the phone shows as Keep / Revert.
    * Each display may include `brightness` (0–100) when its physical monitor supports hardware brightness.
    * M5.4 adds optional per-display `nickname` (string or `null`) and `can_rename` (boolean, defaults to `false`). Clients show `nickname ?: name`. The monitor's own `name` stays in the reply for older clients.
@@ -572,6 +599,8 @@ PcRemote/
 ---
 
 ## 10. Current Project Status
+
+**M7.9 — Jump to browser tabs with sound (23 December 2026).** The phone's Jump list shows every browser tab that makes sound, on every display, also in the background. A tap shows that tab on the PC, moves the cursor there and focuses the page. The frame button also makes the video fullscreen. New optional messages: `list_tabs`, `jump_tab`, `media_tabs`, `can_list_tabs` (§6). Checked with fakes, in Windows CI with real Chrome and Edge, and with a read-only run in Brave on the user's PC. Jumping in Brave and the phone side still need the user's check.
 
 **23 December 2026 — PC server and window fixes (no new fields).** The window and tray keep working through settings changes, which no longer restart the server. Repeated wrong PINs have to wait, clients outside the local network are refused, and a new PIN disconnects the phone. The cursor lock follows a changed display, a slow monitor no longer hides the display list, and a drag ends within seconds when the phone is lost. Checked with fake input on Linux; Windows and phone checks are pending.
 

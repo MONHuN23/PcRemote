@@ -55,7 +55,17 @@ Turn on **Settings → Focus video for fullscreen** to bring the selected video 
 
 The **Media** button opens the full card with the app, title, playback progress, previous and next, volume and the Video menu. Buttons follow the active player's capabilities. With several sessions, select one in the card or choose **Auto** to follow the PC's pick. Both sets of controls send commands to the selected session. On an older PC without media support, the app stops polling and the card shows an update hint.
 
-Under **Auto**, a supported PC with several active players resolves the target on the cursor’s display at command time. Pin a player to keep targeting it until it closes or you choose Auto. **Jump to Media** moves the cursor to the chosen player’s display and leaves that pin alone. A single playing or paused source goes directly there. Multiple sources open a chooser. If Windows cannot locate the window, make the playing tab visible and try again.
+Under **Auto**, a supported PC with several active players resolves the target on the cursor’s display at command time. Pin a player to keep targeting it until it closes or you choose Auto. **Jump to Media** moves the cursor to the chosen player’s display and leaves that pin alone. Tapping it goes to the automatic target. If Windows cannot locate the window, make the playing tab visible and try again.
+
+### Jump list (`ui/media/JumpPicker.kt`, M7.9)
+
+An arrow beside **Jump to Media** opens the list of places to go. It shows with two or more playing or paused sources, or when the PC reports `can_list_tabs` (`MediaUiState.hasJumpChoice`). Both the touchpad row and the Media panel use the same `JumpToMedia`.
+
+* **Browser tabs with sound** — asked for with `list_tabs` each time the list opens, never while polling. While waiting it shows "Looking for playing tabs…", for at most 4 s. Tapping a row jumps to the tab. The frame button at its end also makes the video fullscreen. A row shows the title (without " - YouTube"), browser and display, a crossed-out speaker for a tab muted in the browser, and **Background tab** or **Cursor display**. "Some tabs could not be checked." means that the PC knows it may have missed one.
+* **Other players** — the media sessions whose title matches none of the listed tabs: Spotify, or a paused browser video.
+* The list sits on top of its button and grows upwards (`AbovePosition`), so rows don't hop below the finger when the answer arrives.
+* `RemoteViewModel.jumpToTab` drops a pin on another app, because the playback buttons should follow to the tab. After the PC's answer it asks for the media state once more after 0.4 s, when the browser has moved its session to that tab.
+* A PC without M7.9 gets the same list with only the players, without section headings.
 
 ### Touchpad zoom
 

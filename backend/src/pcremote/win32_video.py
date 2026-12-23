@@ -5,13 +5,13 @@ import ctypes
 import ntpath
 import re
 import time
-import unicodedata
 from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass, replace
 from functools import cache
 from typing import Any
 
+from .browser_tabs import normalized_title
 from .protocol import MediaSession
 from .win32_display import MONITORINFOEXW, RECT
 from .win32_dll import system_dll
@@ -24,6 +24,7 @@ BROWSER_EXES = {
     "Opera": "opera.exe",
     "Vivaldi": "vivaldi.exe",
 }
+CHROMIUM_APPS = frozenset(BROWSER_EXES) - {"Firefox"}  # tabs named as in browser_tabs.py
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 GW_OWNER = 4
 GWL_STYLE = -16
@@ -47,10 +48,6 @@ class WINDOWPLACEMENT(ctypes.Structure):
         ("ptMaxPosition", wintypes.POINT),
         ("rcNormalPosition", RECT),
     ]
-
-
-def normalized_title(title: str) -> str:
-    return " ".join(unicodedata.normalize("NFC", title).casefold().split())
 
 
 def _title_matches(window_title: str, media_title: str) -> bool:
@@ -101,28 +98,33 @@ class MatchedVideoWindow:
         return self.api.user32.GetForegroundWindow() == self.hwnd and self._still_matches()
 
     def fullscreen_state(self) -> bool | None:
-        user32 = self.api.user32
-        if not self._still_matches() or not user32.IsWindowVisible(self.hwnd) or user32.IsIconic(self.hwnd):
-            return None
+        return is_fullscreen(self.hwnd, self.api) if self._still_matches() else None
 
-        style = user32.GetWindowLongW(self.hwnd, GWL_STYLE)
-        if not style:
-            return None
-        if style & (WS_CAPTION | WS_THICKFRAME):
-            return False
 
-        bounds = RECT()
-        monitor = user32.MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONULL)
-        info = MONITORINFOEXW(cbSize=ctypes.sizeof(MONITORINFOEXW))
-        if not monitor or not user32.GetWindowRect(self.hwnd, ctypes.byref(bounds)):
-            return None
-        if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
-            return None
-        screen = info.rcMonitor
-        return (
-            bounds.left == screen.left and bounds.top == screen.top
-            and bounds.right == screen.right and bounds.bottom == screen.bottom
-        )
+def is_fullscreen(hwnd: int, api: _WindowApi) -> bool | None:
+    """A borderless window that covers its monitor; None = can't tell (or hidden / minimized)."""
+    user32 = api.user32
+    if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+        return None
+
+    style = user32.GetWindowLongW(hwnd, GWL_STYLE)
+    if not style:
+        return None
+    if style & (WS_CAPTION | WS_THICKFRAME):
+        return False
+
+    bounds = RECT()
+    monitor = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL)
+    info = MONITORINFOEXW(cbSize=ctypes.sizeof(MONITORINFOEXW))
+    if not monitor or not user32.GetWindowRect(hwnd, ctypes.byref(bounds)):
+        return None
+    if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        return None
+    screen = info.rcMonitor
+    return (
+        bounds.left == screen.left and bounds.top == screen.top
+        and bounds.right == screen.right and bounds.bottom == screen.bottom
+    )
 
 
 class _WindowApi:
@@ -350,13 +352,32 @@ def _jump_target(session: MediaSession, completed: bool,
     return None
 
 
-def find_browser_windows(session: MediaSession, *, api: Any = None, limit: int = 4,
+def find_browser_windows(session: MediaSession, *, api: Any = None,
                          windows: AppWindows | None = None) -> list[int]:
-    """Return up to ``limit`` top-level visible/minimized windows for a browser session."""
+    """All top-level visible/minimized windows for a browser session (the tab search has its
+    own time limit)."""
     if session.app not in BROWSER_EXES:
         return []
     completed, found = windows or _session_windows(session, api or _window_api())
-    return [w[0] for w in found[:limit]] if completed else []
+    return [w[0] for w in found] if completed else []
+
+
+def chromium_windows(api: Any = None) -> tuple[bool, list[tuple[int, str]]]:
+    """(complete, [(hwnd, app name)]) of every Chromium browser window, minimized ones included."""
+    api = api if api is not None else _window_api()
+    user32 = api.user32
+    names = {exe: app for app, exe in BROWSER_EXES.items() if app in CHROMIUM_APPS}
+    found: list[tuple[int, str]] = []
+
+    @api.callback_type
+    def inspect(hwnd: int, _lparam: int) -> bool:
+        if user32.IsWindowVisible(hwnd) and not user32.GetWindow(hwnd, GW_OWNER):
+            app = names.get(api.executable(api.pid(hwnd)))
+            if app is not None:
+                found.append((hwnd, app))
+        return True
+
+    return bool(user32.EnumWindows(inspect, 0)), found
 
 
 def _wait_for_foreground(
@@ -497,7 +518,7 @@ def locate_media(session: MediaSession, *, api: Any = None) -> MediaSession:
     if hwnd is None and session.app in BROWSER_EXES:
         # Never guess display when 2+ browser windows exist; keep can_jump=True so
         # explicit jump can locate the exact background tab lazily via UIA.
-        browser_hwnds = find_browser_windows(session, api=api, limit=2, windows=windows)
+        browser_hwnds = find_browser_windows(session, api=api, windows=windows)
         if len(browser_hwnds) == 1:
             hwnd = browser_hwnds[0]
         elif len(browser_hwnds) >= 2 and session.title.strip():

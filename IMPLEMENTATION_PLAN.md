@@ -2,7 +2,7 @@
 
 **Single roadmap · v0.2.0 baseline.** Read [AGENTS.md](AGENTS.md) for engineering constraints and [CONTEXT.md](CONTEXT.md) §6 for the v1 protocol. Update this plan and §10 after each milestone. Earlier plans and audit details remain in Git at `423727b`.
 
-**Next work** — Physical phone, PC and TV acceptance. The M7.7 and M7.8 automated gates passed.
+**Next work** — Physical phone, PC and TV acceptance. The M7.7, M7.8 and M7.9 automated gates passed.
 
 ## Completed baseline
 
@@ -123,6 +123,13 @@ The approved HTML mockups, full preview and Main controls close-up specify the p
 - [x] **Windows** — Restored separate status, pairing and settings cards with the fixed footer and scrolling fallback. Compared the 392 × 952 logical-unit connected render. The native caption, app icon and run-state information remain visible in the companion.
 - [x] **Release automation** — Android 145 passed with one opt-in skip. Windows core 636 passed with four conditional skips. All 13 widget checks passed across the final run and a targeted rerun after an intermittent Tcl initialization skip. The opt-in capture also passed. Both PIN and no-PIN dry-run loopbacks passed. Built `android/app/build/outputs/apk/debug/app-debug.apk` and `dist/m7.8/PcRemote.exe`.
 - [ ] **Physical acceptance (user)** — Verify on the phone and Windows displays using the workflows in §E.
+
+### M7.9 — Jump to browser tabs with sound
+
+- [x] **Windows** — `list_tabs` / `jump_tab` / `media_tabs` (`CONTEXT.md` §6). Every tab with sound in Brave, Chrome, Edge, Vivaldi and Opera, on every display, background tabs included. Jump shows the tab, moves the cursor, focuses the page and can make the video fullscreen. The main Jump button picks the tab that really plays.
+- [x] **Android** — Jump list with "Browser tabs with sound" and "Other players", after the approved mockup. Older PCs get the players only.
+- [x] **Automated gate** — Backend 816 passed with 13 conditional skips. Android 218 passed, with the no-PIN dry-run loopback on. Windows CI lists and jumps between four tabs with sound in real Chrome and Edge. A read-only run on the user's PC found the three tabs with sound in Brave.
+- [ ] **Physical acceptance (user)** — Two Brave windows on two displays, a background tab, a minimized window, "Jump and fullscreen" (also with the address bar focused), and ±15 s after a jump.
 
 ## E. Release checks
 

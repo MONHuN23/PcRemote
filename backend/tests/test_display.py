@@ -774,7 +774,7 @@ async def test_old_display_names_are_looked_up_again(make_server: ServerFactory,
     state = MediaStateMessage(True, (playing,))
 
     async def name() -> str | None:
-        return (await srv._enrich_media_displays(state)).sessions[0].display_name
+        return (await srv._with_display_names(state.sessions))[0].display_name
 
     assert await name() == tv.name
     desk.desk[2] = replace(tv, id="other", name="Projector")  # same place, another screen

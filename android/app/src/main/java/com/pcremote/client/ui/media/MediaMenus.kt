@@ -10,9 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.CropFree
-import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.OndemandVideo
@@ -68,124 +66,6 @@ internal fun autoJumpPreview(sources: List<MediaSessionInfo>): MediaSessionInfo?
         ?: pool.firstOrNull { it.isPlaying }
         ?: pool.firstOrNull { it.current }
         ?: pool.firstOrNull()
-}
-
-@Composable
-internal fun JumpToMedia(
-    sessions: List<MediaSessionInfo>,
-    label: String? = null,
-    panel: Boolean = false,
-    onAutoJump: (() -> Unit)? = null,
-    onJump: (String) -> Unit,
-) {
-    val sources = sessions.filter { it.isEligibleForJump }
-    if (sources.isEmpty()) return
-    val autoTarget = autoJumpPreview(sources) ?: return
-    val hasChoice = sources.size >= 2
-    val ink = if (panel) AccentBlue else TextPrimary
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            ActionTile(
-                "Jump to Media",
-                icon = PlaybackJumpIcon,
-                label = label,
-                flat = true,
-                ink = ink,
-            ) {
-                if (onAutoJump != null) onAutoJump() else onJump(autoTarget.id)
-            }
-            if (hasChoice) {
-                Box(Modifier.width(1.dp).height(24.dp).background(SlateBorder))
-                IconButton(
-                    onClick = { expanded = true },
-                    modifier = Modifier.size(48.dp).testTag("btn_jump_media_selector"),
-                ) {
-                    Icon(
-                        Icons.Default.KeyboardArrowUp,
-                        contentDescription = "Choose media session to jump to",
-                        modifier = Modifier.size(20.dp),
-                        tint = ink,
-                    )
-                }
-            }
-        }
-        ChoiceMenu(expanded, { expanded = false }) {
-            Text("Jump to media session", Modifier.padding(horizontal = 16.dp), style = Section)
-            Text(
-                "Moves cursor to its display and focuses the window.",
-                Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-                color = TextSecondary,
-                style = Detail,
-            )
-            for (source in sources) key(source.id) {
-                val isAuto = source.id == autoTarget.id
-                DropdownMenuItem(
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    "${playerName(source, sessions)} · ${statusLabel(source)}",
-                                    Modifier.weight(1f),
-                                    style = Action,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (source.underCursor || isAuto) {
-                                    Text(
-                                        text = if (source.underCursor) "Cursor display" else "Current target",
-                                        color = StatusNoteBlue,
-                                        style = Detail.copy(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium),
-                                        modifier = Modifier
-                                            .background(Selected, RoundedCornerShape(6.dp))
-                                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                            Text(
-                                source.title.ifBlank { source.id },
-                                color = TextSecondary,
-                                style = Detail,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (!source.canJump) {
-                                Text("Window not located", color = WarningColor, style = Detail)
-                            } else {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.DesktopWindows,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(14.dp),
-                                        tint = TextSecondary,
-                                    )
-                                    Text(
-                                        source.displayName ?: "Location unknown",
-                                        color = TextSecondary,
-                                        style = Detail,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    },
-                    onClick = { expanded = false; onJump(source.id) },
-                    modifier = Modifier
-                        .heightIn(min = 64.dp)
-                        .then(if (isAuto) Modifier.background(Selected.copy(alpha = 0.45f)) else Modifier),
-                )
-            }
-        }
-    }
 }
 
 @Composable

@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
 from websockets.asyncio.server import Server, ServerConnection, serve
@@ -23,6 +23,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 
 from .auth_throttle import AuthThrottle
+from .browser_tabs import TabJump
 from .ballistics import PointerBallistics
 from .config import ConfigError, ServerConfig, update_display_name
 from .display_switch import DisplayChangeGuard
@@ -31,6 +32,7 @@ from .display_backend import (
     check_change,
     DisplayProvider,
     display_at,
+    contains,
     display_center,
     display_rect,
     find_display,
@@ -39,12 +41,13 @@ from .focus import DEFAULT_CHECK_DELAYS, FocusProbe, FocusWatcher
 from .focus_rules import effective_popup_mode, is_popup_shortcut, is_text_input
 from .input_backend import InputBackend
 from .clipboard import Clipboard, ClipboardWorker
-from .media import MediaController, VideoWindow
+from .media import MediaController, VideoWindow, fullscreen_reply
 from .net_policy import is_local_peer
 from .protocol import (
     PROTOCOL_VERSION,
     AuthMessage,
     AuthOkMessage,
+    BrowserTab,
     ClickMessage,
     ClientMessage,
     ClipboardGetMessage,
@@ -62,6 +65,7 @@ from .protocol import (
     HelloMessage,
     KeyMessage,
     MediaMessage,
+    MediaSession,
     MediaSessionMessage,
     MediaStateMessage,
     MouseButtonMessage,
@@ -109,6 +113,7 @@ DISPLAY_QUERY_TIMEOUT_S = 3.0
 DISPLAY_LABEL_MAX_AGE_S = 30.0
 FULLSCREEN_ACTIVATE_TIMEOUT_S = 2.0
 FOCUS_QUERY_TIMEOUT_S = 0.3
+TAB_SHOWN_TIMEOUT_S = 0.5  # the caption follows a tab change with a delay
 
 
 def set_tcp_nodelay(connection: Any) -> bool:
@@ -132,6 +137,9 @@ def peer_ip(connection: ServerConnection) -> str:
 # Answered by a background task, because Windows may take seconds.
 BACKGROUND_MESSAGES = (ClipboardGetMessage, ClipboardSetMessage, MediaSessionMessage,
                        GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage)
+
+
+_Located = TypeVar("_Located", MediaSession, BrowserTab)
 
 
 class PcRemoteServer:
@@ -666,35 +674,25 @@ class PcRemoteServer:
         if self.active is not conn:
             return
 
+        if msg.action == "list_tabs":
+            tabs = await self.media.list_tabs()
+            if tabs is not None and self.active is conn:
+                cursor = self._cursor_position()
+                here = [t.monitor_rect is not None and cursor is not None
+                        and contains(t.monitor_rect, *cursor) for t in tabs.tabs]
+                tabs = replace(tabs, tabs=await self._with_display_names(tuple(
+                    replace(t, under_cursor=h) for t, h in zip(tabs.tabs, here, strict=True))))
+                if self.active is conn:
+                    await self._send_quietly(conn, tabs)
+            return
+        if msg.action == "jump_tab":
+            await self._jump_tab(conn, msg)
+            return
+
         async def fullscreen(window: VideoWindow) -> str:
-            # The worker only locates a window. A disconnected client must not
-            # focus a window or inject a late key after a stalled lookup.
-            if self.active is not conn:
-                return "failed"
-            try:
-                async with asyncio.timeout(FULLSCREEN_ACTIVATE_TIMEOUT_S):
-                    activated = (not window.is_foreground()
-                                 and await asyncio.to_thread(window.activate))
-                if activated:
-                    deadline = asyncio.get_running_loop().time() + 0.35
-                    while self.active is conn and not window.is_foreground():
-                        if asyncio.get_running_loop().time() >= deadline:
-                            break
-                        await asyncio.sleep(0.015)
-                if self.active is not conn or not window.is_foreground():
-                    return "focus_denied"
-                key = "f" if msg.action == "toggle_fullscreen" else "escape"
-                if key == "f" and self.focus is not None and self.keyboard_popup_mode != "disabled":
-                    info = await asyncio.to_thread(self.focus.query_now, FOCUS_QUERY_TIMEOUT_S)
-                    if info is not None and is_text_input(info):
-                        return "failed"  # e.g. the search box: the letter would be typed there
-                    if self.active is not conn or not window.is_foreground():
-                        return "focus_denied"
-                self.input.send_key(key, [])
-                return "ok"
-            except Exception:
-                log.debug("could not send fullscreen shortcut", exc_info=True)
-                return "failed"
+            key = "f" if msg.action == "toggle_fullscreen" else "escape"
+            return await self._send_fullscreen_key(
+                conn, window, key, check_text=self.keyboard_popup_mode != "disabled")
 
         state = await self.media.handle(msg, apply_fullscreen=fullscreen)
         if msg.action == "jump" and self.active is conn:
@@ -713,9 +711,89 @@ class PcRemoteServer:
             state = MediaStateMessage(available=True, result="jump_failed")
         if state is not None and self.active is conn:
             if state.sessions:
-                state = await self._enrich_media_displays(state)
+                state = replace(state, sessions=await self._with_display_names(state.sessions))
             if self.active is conn:
                 await self._send_quietly(conn, state)
+
+    async def _send_fullscreen_key(
+        self, conn: ServerConnection, window: VideoWindow, key: str, *, check_text: bool,
+    ) -> str:
+        """Bring ``window`` forward and send F or Esc to it; returns the ``fullscreen_*`` outcome."""
+        # The worker only locates a window. A disconnected client must not
+        # focus a window or inject a late key after a stalled lookup.
+        if self.active is not conn:
+            return "failed"
+        try:
+            async with asyncio.timeout(FULLSCREEN_ACTIVATE_TIMEOUT_S):
+                activated = (not window.is_foreground()
+                             and await asyncio.to_thread(window.activate))
+            if activated:
+                deadline = asyncio.get_running_loop().time() + 0.35
+                while self.active is conn and not window.is_foreground():
+                    if asyncio.get_running_loop().time() >= deadline:
+                        break
+                    await asyncio.sleep(0.015)
+            if self.active is not conn or not window.is_foreground():
+                return "focus_denied"
+            if key == "f" and check_text and self.focus is not None:
+                info = await asyncio.to_thread(self.focus.query_now, FOCUS_QUERY_TIMEOUT_S)
+                if info is not None and is_text_input(info):
+                    return "failed"  # e.g. the search box: the letter would be typed there
+                if self.active is not conn or not window.is_foreground():
+                    return "focus_denied"
+            self.input.send_key(key, [])
+            return "ok"
+        except Exception:
+            log.debug("could not send fullscreen shortcut", exc_info=True)
+            return "failed"
+
+    async def _jump_tab(self, conn: ServerConnection, msg: MediaSessionMessage) -> None:
+        """Select tab -> cursor -> foreground and page focus -> optional F, in this order."""
+        jump = await self.media.select_tab(msg.tab or "")
+        if self.active is not conn:
+            return
+        reply = None
+        if jump is not None:
+            async with self._display_busy:
+                reply = await self._display_reply(conn, jump.center)
+            if self.active is not conn:
+                return
+        if jump is None or reply is None or reply.result != "ok":
+            await self._send_quietly(conn, MediaStateMessage(available=True, result="jump_failed"))
+            return
+        detail = await self.media.activate_tab(jump)
+        if self.active is not conn:
+            return
+        await self._send_quietly(conn, replace(reply, jump_detail=detail))
+        if msg.fullscreen and self.active is conn:
+            result = detail if detail == "focus_denied" else await self._fullscreen_tab(conn, jump)
+            if self.active is conn:
+                await self._send_quietly(conn, fullscreen_reply(result))
+
+    async def _fullscreen_tab(self, conn: ServerConnection, jump: TabJump) -> str:
+        window = jump.window
+        if window is None:
+            return "unavailable"
+        # Changing the tab ends another tab's fullscreen, so "fullscreen" can still be the old
+        # tab's state for a moment. A state of None means the caption is not the new tab's yet.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + TAB_SHOWN_TIMEOUT_S
+        try:
+            state = window.fullscreen_state()
+            while (state is None or (state and not jump.was_selected)) and loop.time() < deadline:
+                await asyncio.sleep(0.03)
+                if self.active is not conn:
+                    return "failed"
+                state = window.fullscreen_state()
+        except Exception:
+            log.debug("could not read the window state", exc_info=True)
+            return "failed"
+        if state is None:
+            return "window_not_found"
+        if state:
+            return "ok"  # already fullscreen: F would end it
+        # Always check for a text field here: the page may have refused the focus.
+        return await self._send_fullscreen_key(conn, window, "f", check_text=True)
 
     def _update_display_label_cache(self, displays: Sequence[DisplayInfo]) -> None:
         cache: dict[tuple[int, int, int, int], tuple[str, str]] = {}
@@ -737,10 +815,11 @@ class PcRemoteServer:
                     return info
         return None
 
-    async def _enrich_media_displays(self, state: MediaStateMessage) -> MediaStateMessage:
+    async def _with_display_names(self, items: tuple[_Located, ...]) -> tuple[_Located, ...]:
+        """Fill in ``display_id`` / ``display_name`` of media sessions or browser tabs."""
         if self.displays is None:
-            return state
-        located = [s for s in state.sessions
+            return items
+        located = [s for s in items
                    if s.monitor_rect is not None or s.monitor_center is not None]
         # A new monitor can take over a known rectangle, so known names get old too.
         old = time.monotonic() - self._display_labels_at >= DISPLAY_LABEL_MAX_AGE_S
@@ -754,16 +833,10 @@ class PcRemoteServer:
             except Exception:
                 log.debug("Could not refresh display label cache", exc_info=True)
         updated = []
-        changed = False
-        for s in state.sessions:
+        for s in items:
             info = self._lookup_display_label(s.monitor_rect, s.monitor_center)
-            if info is not None:
-                display_id, display_name = info
-                if s.display_id != display_id or s.display_name != display_name:
-                    s = replace(s, display_id=display_id, display_name=display_name)
-                    changed = True
-            updated.append(s)
-        return replace(state, sessions=tuple(updated)) if changed else state
+            updated.append(s if info is None else replace(s, display_id=info[0], display_name=info[1]))
+        return tuple(updated)
 
     # -- displays: list, jump, lock, rename ----------------------------------------
 
@@ -851,13 +924,15 @@ class PcRemoteServer:
             log.warning("monitor brightness unavailable: %r", exc)
             return None
 
+    def _cursor_position(self) -> tuple[int, int] | None:
+        try:
+            return self.input.cursor_position()
+        except Exception:
+            return None
+
     def _describe_displays(self, displays: Sequence[DisplayInfo], result: str | None) -> DisplaysMessage:
         self._update_display_label_cache(displays)
-        try:
-            cursor = self.input.cursor_position()
-        except Exception:
-            cursor = None
-        here = display_at(displays, cursor)
+        here = display_at(displays, self._cursor_position())
         shown = tuple(
             replace(
                 d, cursor=d is here,

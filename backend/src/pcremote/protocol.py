@@ -17,6 +17,7 @@ MAX_DELTA = 10_000.0  # move (mm) and scroll (notches); real gestures are far sm
 MAX_CLIENT_NAME_LEN = 128
 MAX_SEEK_OFFSET_S = 3600.0
 MAX_MEDIA_SESSION_ID_LEN = 256
+MAX_TAB_ID_LEN = 64
 MAX_DISPLAY_ID_LEN = 128
 MAX_DISPLAY_NICKNAME_LEN = 32
 
@@ -31,7 +32,7 @@ MEDIA_ACTIONS = frozenset(
 )
 FULLSCREEN_ACTIONS = frozenset({"toggle_fullscreen", "exit_fullscreen"})
 MEDIA_SESSION_ACTIONS = FULLSCREEN_ACTIONS | frozenset(
-    {"query", "jump", "play_pause", "play", "pause", "next", "previous", "seek"}
+    {"query", "jump", "list_tabs", "jump_tab", "play_pause", "play", "pause", "next", "previous", "seek"}
 )
 MEDIA_RESULTS = frozenset({
     "ok", "failed", "no_session", "unsupported", "unavailable",
@@ -150,6 +151,8 @@ class MediaSessionMessage:
     session: str | None = None
     offset: float = 0.0
     follow_cursor: bool = False
+    tab: str | None = None  # jump_tab only: an id from the last media_tabs
+    fullscreen: bool = False  # jump_tab only: also make the video fullscreen
 
 
 @dataclass(frozen=True)
@@ -316,6 +319,33 @@ class MediaStateMessage:
     result: str | None = None  # outcome of a command; None for a plain query
     can_target_fullscreen: bool = False
     video_fullscreen: bool | None = None  # state of this snapshot's target, if observed
+    can_list_tabs: bool = False  # list_tabs / jump_tab are offered now
+
+
+@dataclass(frozen=True)
+class BrowserTab:
+    """A browser tab with sound."""
+
+    id: str  # valid until the next list
+    app: str
+    title: str
+    state: str  # playing | muted (muted in the browser)
+    selected: bool = False  # the visible tab of its window
+    under_cursor: bool = False  # its window is on the display that holds the cursor
+    display_id: str | None = None
+    display_name: str | None = None
+    # Worker-local monitor data, never sent.
+    monitor_center: tuple[int, int] | None = field(default=None, repr=False)
+    monitor_rect: tuple[int, int, int, int] | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class MediaTabsMessage:
+    """Reply to ``media_session`` ``list_tabs``."""
+
+    available: bool
+    tabs: tuple[BrowserTab, ...] = ()
+    complete: bool = True  # False: a limit was reached, tabs may be missing
 
 
 @dataclass(frozen=True)
@@ -360,7 +390,7 @@ ServerMessage = Union[
     DisplayChangePendingMessage,
     ClipboardResultMessage,
     HelloMessage, AuthOkMessage, PongMessage, ErrorMessage, FocusMessage, MediaStateMessage,
-    DisplaysMessage,
+    MediaTabsMessage, DisplaysMessage,
 ]
 
 
@@ -525,8 +555,14 @@ def _p_media_session(d: dict[str, Any]) -> MediaSessionMessage:
         offset = _float(d, "offset")
         if offset == 0 or abs(offset) > MAX_SEEK_OFFSET_S:
             raise _invalid(f"Field 'offset' must be non-zero and within +/-{MAX_SEEK_OFFSET_S:g} s")
+    tab: str | None = None
+    if action == "jump_tab":
+        tab = _str(d, "tab")
+        if not 1 <= len(tab) <= MAX_TAB_ID_LEN:
+            raise _invalid(f"Field 'tab' must be 1..{MAX_TAB_ID_LEN} characters")
     return MediaSessionMessage(action=action, session=session, offset=offset,
-                               follow_cursor=_bool(d, "follow_cursor", False))
+                               follow_cursor=_bool(d, "follow_cursor", False), tab=tab,
+                               fullscreen=tab is not None and _bool(d, "fullscreen", False))
 
 
 def _p_get_displays(d: dict[str, Any]) -> GetDisplaysMessage:
@@ -693,6 +729,15 @@ def _media_session_dict(s: MediaSession) -> dict[str, Any]:
     }
 
 
+def _browser_tab_dict(t: BrowserTab) -> dict[str, Any]:
+    return {
+        "id": t.id, "app": t.app, "title": t.title, "state": t.state, "selected": t.selected,
+        **({"under_cursor": True} if t.under_cursor else {}),
+        **({"display_id": t.display_id} if t.display_id is not None else {}),
+        **({"display_name": t.display_name} if t.display_name is not None else {}),
+    }
+
+
 def _display_dict(d: DisplayInfo) -> dict[str, Any]:
     return {
         **({"brightness": d.brightness} if d.brightness is not None else {}),
@@ -733,7 +778,12 @@ def serialize_server_message(msg: ServerMessage) -> str:
             media["can_target_fullscreen"] = True
         if msg.video_fullscreen is not None:
             media["video_fullscreen"] = msg.video_fullscreen
+        if msg.can_list_tabs:
+            media["can_list_tabs"] = True
         return _dumps(media)
+    if isinstance(msg, MediaTabsMessage):
+        return _dumps({"type": "media_tabs", "available": msg.available, "complete": msg.complete,
+                       "tabs": [_browser_tab_dict(t) for t in msg.tabs]})
     if isinstance(msg, DisplayChangePendingMessage):
         return _dumps({"type": "display_change_pending", "seconds": msg.seconds})
     if isinstance(msg, DisplaysMessage):
@@ -793,6 +843,10 @@ def serialize_client_message(msg: ClientMessage) -> str:
             out["follow_cursor"] = True
         if msg.action == "seek":
             out["offset"] = msg.offset
+        if msg.tab is not None:
+            out["tab"] = msg.tab
+        if msg.fullscreen:
+            out["fullscreen"] = True
         return _dumps(out)
     if isinstance(msg, GetDisplaysMessage):
         return _dumps({"type": "get_displays"})
@@ -847,7 +901,11 @@ def parse_server_message(raw: str) -> ServerMessage:
                 target=d["target"], result=d["result"],
                 can_target_fullscreen=d.get("can_target_fullscreen", False),
                 video_fullscreen=d.get("video_fullscreen"),
+                can_list_tabs=d.get("can_list_tabs", False),
             )
+        if t == "media_tabs":
+            return MediaTabsMessage(available=d["available"], complete=d["complete"],
+                                    tabs=tuple(BrowserTab(**x) for x in d["tabs"]))
         if t == "display_change_pending":
             return DisplayChangePendingMessage(seconds=d["seconds"])
         if t == "displays":

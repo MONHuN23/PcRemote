@@ -24,12 +24,23 @@ from datetime import UTC, datetime
 from threading import Lock
 from typing import Any, Protocol
 
+from .browser_tabs import (
+    BrowserTabs,
+    RawTab,
+    TabJump,
+    parse_tab_name,
+    sounding_tabs,
+    tab_of_session,
+    tab_title_matches,
+)
 from .protocol import (
     FULLSCREEN_ACTIONS,
     MAX_SEEK_OFFSET_S,
+    BrowserTab,
     MediaSession,
     MediaSessionMessage,
     MediaStateMessage,
+    MediaTabsMessage,
 )
 
 
@@ -50,6 +61,7 @@ CALL_TIMEOUT_S = 4.0  # whole request (list + command + re-list) on the worker t
 SETTLE_DELAY_S = 0.35  # let the player apply a command before reading its new state
 VOLUME_TARGET_S = 1.0  # slider steps within this time go to the same app without a new look-up
 RETRY_UNAVAILABLE_S = 30.0  # how often to retry a provider that failed to start
+MAX_TAB_TITLE = 200
 MAX_PENDING = 8  # requests queued behind a slow app; more are dropped
 
 # Actions and the capability each one needs.
@@ -259,6 +271,7 @@ class MediaController:
         window_activator: Callable[[int], bool] | None = None,
         tab_activator: Callable[[Sequence[int], str], int | None] | None = None,
         window_monitor_center: Callable[[int], tuple[int, int] | None] | None = None,
+        tabs: BrowserTabs | None = None,
     ) -> None:
         self._locate = locate
         self._factory = provider_factory
@@ -272,7 +285,11 @@ class MediaController:
         self._window_activator = window_activator
         self._tab_activator = tab_activator
         self._window_monitor_center = window_monitor_center
-        self._preactivated_jump: tuple[str, int] | None = None
+        self._preactivated_jump: tuple[str, int, str] | None = None  # session, hwnd, jump_detail
+        self._tabs = tabs
+        self._tab_scans = 0
+        self._listed: dict[str, RawTab] = {}  # ids of the last list only
+        self._list_busy = False
         self._provider: MediaProvider | None = None
         self._failed_at: float | None = None
         self._query_busy = False
@@ -462,7 +479,9 @@ class MediaController:
         state = MediaStateMessage(available=True, sessions=tuple(sessions),
                                   target=target.id if target else None, result=result,
                                   can_target_fullscreen=self._find_video_window is not None,
-                                  video_fullscreen=fullscreen)
+                                  video_fullscreen=fullscreen,
+                                  can_list_tabs=self._tabs is not None
+                                  and any(s.app in self._tabs.apps for s in sessions))
         self._last_state = state
         return state
 
@@ -483,7 +502,7 @@ class MediaController:
                     except Exception:
                         log.debug("window_activator failed", exc_info=True)
                         return "focus_denied"
-                return "tab_activated"
+                return pre[2]
 
             candidate = None
             if self._find_jump_target is not None:
@@ -557,6 +576,119 @@ class MediaController:
         except (TimeoutError, RuntimeError):
             return "cursor_only"
 
+    def _show_session_tab(self, session: MediaSession) -> MediaSession | None:
+        """Show the tab that plays ``session`` (worker thread). None = use the older look-up."""
+        if self._tabs is None or session.app not in self._tabs.apps or session.status != "playing":
+            return None
+        try:
+            tabs, searched, hidden = self._tabs.scan()
+            tab = tab_of_session(tabs, session.app, session.title)
+            if tab is not None and (hidden or not searched) and not (
+                    parse_tab_name(tab.name)[1] == "playing" and tab_title_matches(tab.name, session.title)):
+                tab = None  # an unseen tab could fit better
+            if tab is not None and not tab.selected:
+                tab = self._tabs.select(tab)
+            place = self._tabs.monitor(tab.hwnd) if tab is not None else None
+        except Exception:
+            log.debug("browser tab look-up failed", exc_info=True)
+            return None
+        if tab is None or place is None:
+            return None
+        self._preactivated_jump = (session.id, tab.hwnd, "focused" if tab.selected else "tab_activated")
+        return replace(session, monitor_center=place[0], monitor_rect=place[1])
+
+    # -- browser tabs with sound ------------------------------------------------
+
+    async def list_tabs(self) -> MediaTabsMessage | None:
+        """Look for browser tabs with sound; None while an earlier request is still running."""
+        if self._executor is None or self._tabs is None:
+            return MediaTabsMessage(False)
+        if self._list_busy:
+            return None
+        self._list_busy = True
+        try:
+            found = await self._run_tabs(self._list_tabs)
+        finally:
+            self._list_busy = False
+        return found if found is not None else MediaTabsMessage(True, complete=False)
+
+    async def select_tab(self, tab_id: str) -> TabJump | None:
+        """Show a listed tab in its window; None if it is gone, ambiguous or the call failed."""
+        with self._seek_lock:
+            self._seeks.clear()  # a seek after this belongs to the next video
+        return await self._run_tabs(self._select_tab, tab_id)
+
+    async def activate_tab(self, jump: TabJump) -> str:
+        """Bring the tab's window forward and focus the page; returns the ``jump_detail``."""
+        return await self._run_tabs(self._activate_tab, jump) or "focus_denied"
+
+    async def _run_tabs(self, func: Callable[..., Any], *args: Any) -> Any:
+        """Run ``func(tabs, *args)`` on the media thread; None if it failed or took too long."""
+        if self._executor is None or self._tabs is None or self._pending >= MAX_PENDING:
+            return None
+        self._pending += 1
+        try:
+            call = asyncio.get_running_loop().run_in_executor(self._executor, func, self._tabs, *args)
+            return await asyncio.wait_for(call, self._timeout)
+        except Exception as exc:  # noqa: BLE001 - timeout, COM error, shutdown
+            log.warning("browser tab request failed: %s", type(exc).__name__)
+            log.debug("browser tab request failed", exc_info=True)
+            return None
+        finally:
+            self._pending -= 1
+
+    def _list_tabs(self, tabs: BrowserTabs) -> MediaTabsMessage:
+        started = self._clock()
+        scanned, searched, hidden = tabs.scan()
+        complete = searched and not (hidden and self._sound_unseen(tabs, scanned))
+        found: list[tuple[RawTab, BrowserTab]] = []
+        places: dict[int, Any] = {}
+        for raw, title, state in sounding_tabs(scanned):
+            if raw.hwnd not in places:
+                places[raw.hwnd] = tabs.monitor(raw.hwnd)
+            center, rect = places[raw.hwnd] or (None, None)
+            found.append((raw, BrowserTab("", raw.app, title[:MAX_TAB_TITLE], state, raw.selected,
+                                          monitor_center=center, monitor_rect=rect)))
+        windows = list(dict.fromkeys(t.hwnd for t in scanned))
+        found.sort(key=lambda f: (f[1].monitor_rect is None, f[1].monitor_rect or (),
+                                  windows.index(f[0].hwnd), f[0].index))
+        self._tab_scans += 1
+        named = [(raw, replace(tab, id=f"{self._tab_scans}-{n}"))
+                 for n, (raw, tab) in enumerate(found, 1)]
+        self._listed = {tab.id: raw for raw, tab in named}
+        log.debug("%d tabs, %d with sound, complete=%s, %.2f s",
+                  len(scanned), len(named), complete, self._clock() - started)
+        return MediaTabsMessage(True, tuple(tab for _, tab in named), complete)
+
+    def _sound_unseen(self, tabs: BrowserTabs, scanned: list[RawTab]) -> bool:
+        """A browser says that it plays something, but no tab we can see is the one."""
+        provider = self._ensure_provider()
+        return provider is not None and any(
+            s.app in tabs.apps and s.status == "playing" and tab_of_session(scanned, s.app, s.title) is None
+            for s in provider.sessions())
+
+    def _select_tab(self, tabs: BrowserTabs, tab_id: str) -> TabJump | None:
+        self._volume_target = None  # the jump may change which player is meant
+        listed = self._listed.get(tab_id)
+        tab = tabs.select(listed) if listed is not None else None
+        place = tabs.monitor(tab.hwnd) if tab is not None else None  # after the select: it may be new
+        if tab is None or place is None:
+            return None
+        return TabJump(tab.hwnd, place[0], tab.selected, tabs.video_window(tab))
+
+    @staticmethod
+    def _activate_tab(tabs: BrowserTabs, jump: TabJump) -> str:
+        if not tabs.activate(jump.hwnd):
+            return "focus_denied"
+        try:
+            # Without this the browser keeps its media session on the old tab, and F goes to
+            # the address bar if that had the focus.
+            if not tabs.focus_page(jump.hwnd):
+                log.debug("the page did not take the focus")
+        except Exception:
+            log.debug("could not focus the page", exc_info=True)
+        return "focused" if jump.was_selected else "tab_activated"
+
     def _work(self, msg: MediaSessionMessage,
               seek: list[float] | None = None) -> MediaStateMessage | VideoWindow:
         provider = self._ensure_provider()
@@ -591,7 +723,10 @@ class MediaController:
                     match = next((s for s in eligible if s.id == msg.session), None)
                 if match is None:
                     return MediaStateMessage(available=True, result="jump_failed")
-                if match.monitor_center is None:
+                located = self._show_session_tab(match)
+                if located is not None:
+                    match = located
+                elif match.monitor_center is None:
                     # Lazy UIA lookup across multiple browser windows (only on explicit jump).
                     browser_windows: list[int] = []
                     if self._find_browser_windows is not None:
@@ -610,7 +745,7 @@ class MediaController:
                               else None)
                     if activated_hwnd is None or center is None:
                         return MediaStateMessage(available=True, result="jump_failed")
-                    self._preactivated_jump = (match.id, activated_hwnd)
+                    self._preactivated_jump = (match.id, activated_hwnd, "tab_activated")
                     match = replace(match, monitor_center=center)
                 return MediaStateMessage(available=True, sessions=(match,), target=match.id)
             requested = None if msg.follow_cursor else msg.session

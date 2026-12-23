@@ -13,6 +13,7 @@ import com.pcremote.client.data.UdpDiscoveryClient
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.RemoteTransport
 import com.pcremote.client.data.transport.wsUrlOrNull
+import com.pcremote.client.protocol.BrowserTab
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.ClickMessage
 import com.pcremote.client.protocol.KeyMessage
@@ -33,6 +34,7 @@ import com.pcremote.client.protocol.MediaSessionAction
 import com.pcremote.client.protocol.MediaSessionInfo
 import com.pcremote.client.protocol.MediaSessionMessage
 import com.pcremote.client.protocol.MediaStateMessage
+import com.pcremote.client.protocol.MediaTabsMessage
 import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.protocol.RenameDisplayMessage
 import com.pcremote.client.protocol.SetAppVolumeMessage
@@ -68,7 +70,19 @@ data class MediaUiState(
     val lastResultAtMs: Long = 0L,
     /** Monotonic time (ms) the sessions were received: positions advance from here. */
     val receivedAtMs: Long = 0L,
+    /** The PC can list browser tabs with sound now. */
+    val canListTabs: Boolean = false,
+    /** The PC's last answer, asked for each time the Jump list opens. */
+    val tabs: List<BrowserTab> = emptyList(),
+    val tabsLoading: Boolean = false,
+    /** False when the PC couldn't check every tab, or didn't answer. */
+    val tabsComplete: Boolean = true,
 ) {
+    /** Sessions worth a jump; empty while the PC offers no media control. */
+    val jumpSources: List<MediaSessionInfo> get() =
+        if (supported && available) sessions.filter { it.isEligibleForJump } else emptyList()
+    /** The arrow beside Jump: there may be more than one place to go. */
+    val hasJumpChoice: Boolean get() = jumpSources.size >= 2 || (canListTabs && jumpSources.isNotEmpty())
     val multipleSources: Boolean get() = sessions.count { it.isPlaying || it.status == "paused" } > 1
     val followCursor: Boolean get() = multipleSources && pinnedSession == null
     val targetSession: MediaSessionInfo? get() = sessions.firstOrNull { it.id == target }
@@ -211,6 +225,10 @@ class RemoteViewModel(
     private var discoverJob: Job? = null
     private var findMovedJob: Job? = null
     private var mediaPollJob: Job? = null
+    private var tabsTimeout: Job? = null
+
+    /** The last jump went to a browser tab: decides the wording when the PC says it failed. */
+    private var tabJumpPending = false
     private var reportedDisplays: List<DisplayInfo> = emptyList()
     private var renameUnsupported = false
 
@@ -298,6 +316,8 @@ class RemoteViewModel(
                     restoreMediaSessionId = null
                     mediaPollJob?.cancel()
                     mediaPollJob = null
+                    tabsTimeout?.cancel()
+                    tabJumpPending = false
                     _uiState.update {
                         it.copy(
                             pcTextFieldFocused = false,
@@ -449,6 +469,9 @@ class RemoteViewModel(
                 }
                 if (msg is MediaStateMessage) {
                     onMediaState(msg)
+                }
+                if (msg is MediaTabsMessage) {
+                    onMediaTabs(msg)
                 }
                 if (msg is DisplaysMessage) {
                     onDisplays(msg)
@@ -802,6 +825,7 @@ class RemoteViewModel(
             return false
         }
         val followCursor = eligible.size >= 2
+        tabJumpPending = false
         return sendTransportMessage(
             MediaSessionMessage(MediaSessionAction.JUMP, session = target.id, followCursor = followCursor),
             expectedSession,
@@ -822,15 +846,59 @@ class RemoteViewModel(
             _videoFeedback.tryEmit("Can’t locate ${source.app}. Show the playing tab or player window on the PC.")
             return false
         }
+        tabJumpPending = false
         return sendTransportMessage(
             MediaSessionMessage(MediaSessionAction.JUMP, session = id, followCursor = false),
             expectedSession,
         )
     }
 
+    /** Ask for the browser tabs with sound. Only when the Jump list opens: it takes the PC up to 2 s. */
+    fun requestMediaTabs(expectedSession: String?) {
+        if (!_uiState.value.media.canListTabs) return
+        val sent = expectedSession != null &&
+            sendTransportMessage(MediaSessionMessage(MediaSessionAction.LIST_TABS), expectedSession)
+        _uiState.update { it.copy(media = it.media.copy(tabs = emptyList(), tabsLoading = sent, tabsComplete = sent)) }
+        tabsTimeout?.cancel()
+        if (sent) tabsTimeout = viewModelScope.launch {
+            delay(MEDIA_TABS_TIMEOUT_MS)
+            _uiState.update { it.copy(media = it.media.copy(tabsLoading = false, tabsComplete = false)) }
+        }
+    }
+
+    private fun onMediaTabs(msg: MediaTabsMessage) {
+        tabsTimeout?.cancel()
+        _uiState.update {
+            it.copy(media = it.media.copy(tabs = msg.tabs, tabsLoading = false,
+                tabsComplete = msg.available && msg.complete))
+        }
+    }
+
+    /** Show a listed browser tab on the PC, and with [fullscreen] its video fullscreen. */
+    fun jumpToTab(id: String, fullscreen: Boolean, expectedSession: String?): Boolean {
+        val media = _uiState.value.media
+        val tab = media.tabs.firstOrNull { it.id == id }
+        if (tab == null || expectedSession == null) {
+            _videoFeedback.tryEmit(TAB_GONE)
+            return false
+        }
+        if (!sendTransportMessage(MediaSessionMessage(MediaSessionAction.JUMP_TAB, tab = id, fullscreen = fullscreen),
+                expectedSession)) return false
+        tabJumpPending = true
+        // The playback buttons must follow to this tab, not stay with another pinned player.
+        if (media.sessions.any { it.id == media.pinnedSession && it.app != tab.app }) {
+            _uiState.update { it.copy(media = it.media.copy(pinnedSession = null)) }
+        }
+        return true
+    }
+
     private fun onMediaState(msg: MediaStateMessage) {
         if (msg.result == "jump_failed") {
-            _videoFeedback.tryEmit("Couldn’t locate that player. Make its window visible and try again.")
+            _videoFeedback.tryEmit(
+                if (tabJumpPending) TAB_GONE
+                else "Couldn’t locate that player. Make its window visible and try again.",
+            )
+            tabJumpPending = false
             return
         }
         if (msg.result?.startsWith("fullscreen_") == true) {
@@ -865,6 +933,7 @@ class RemoteViewModel(
                 lastResult = msg.result ?: state.media.lastResult.takeIf { keepOld },
                 lastResultAtMs = if (msg.result != null) now else state.media.lastResultAtMs,
                 receivedAtMs = now,
+                canListTabs = msg.canListTabs,
             )
             // Nothing plays and nothing changed: keep the old object, so the screen isn't redrawn.
             val same = media.sessions.none { it.isPlaying } &&
@@ -1055,6 +1124,17 @@ class RemoteViewModel(
             else -> null
         }
         if (hint != null) _videoFeedback.tryEmit(hint)
+        if (msg.jumpDetail != null && tabJumpPending) {
+            tabJumpPending = false
+            // The browser's media session moves to the shown tab a moment later: show that video soon.
+            viewModelScope.launch {
+                delay(TAB_SESSION_DELAY_MS)
+                val media = _uiState.value.media
+                if (media.canListTabs) {
+                    sendTransportMessage(MediaSessionMessage(MediaSessionAction.QUERY, session = media.pinnedSession))
+                }
+            }
+        }
     }
 
     private fun isDisplaysUnsupportedError(msg: ErrorMessage): Boolean =
@@ -1181,6 +1261,11 @@ class RemoteViewModel(
         /** Reconnect attempt that also looks for the PC at a new address. */
         const val FIND_MOVED_PC_ATTEMPT = 4
         const val MEDIA_RESULT_SHOWN_MS = 4000L
+
+        /** The PC needs at most about 2 s to list its tabs. */
+        const val MEDIA_TABS_TIMEOUT_MS = 4000L
+        const val TAB_SESSION_DELAY_MS = 400L
+        const val TAB_GONE = "That tab is no longer playing. Open the list again."
 
         /** No automatic re-open this soon after the user closed the keyboard sheet. */
         const val KEYBOARD_REOPEN_COOLDOWN_MS = 1500L

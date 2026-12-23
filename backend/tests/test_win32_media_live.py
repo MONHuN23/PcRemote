@@ -4,7 +4,8 @@ The first test only reads the session list. The browser test (opt-in with
 ``PCREMOTE_LIVE_BROWSER=1``) starts Edge/Chrome on a local page that plays a
 generated tone, then pauses it and seeks it through Windows' media sessions,
 exactly as the phone's media card does. The tab test (same opt-in) opens two tabs
-and switches to the one in the background. They never touch mouse or keyboard.
+and switches to the one in the background. The sound test opens two windows with two
+playing tabs each and lists, selects and focuses them. They never touch mouse or keyboard.
 """
 from __future__ import annotations
 
@@ -166,6 +167,97 @@ def test_background_tab_is_selected(exe: str, tmp_path: Path) -> None:
         print("windows:", windows, "activated:", activated)
         assert activated in windows
         assert showing(hidden)
+    finally:
+        subprocess.run(["taskkill", "/PID", str(browser.pid), "/T", "/F"],
+                       capture_output=True, check=False)
+        time.sleep(1)
+        shutil.rmtree(profile, ignore_errors=True)
+
+
+@pytest.mark.skipif(os.environ.get("PCREMOTE_LIVE_BROWSER") != "1",
+                    reason="opt-in: starts a real browser (set PCREMOTE_LIVE_BROWSER=1)")
+@pytest.mark.parametrize("exe", _browsers() or ["missing"])
+def test_sounding_tabs_are_listed(exe: str, tmp_path: Path) -> None:
+    if exe == "missing":
+        pytest.skip("no Edge/Chrome installed")
+    from pcremote.browser_tabs import RawTab, parse_tab_name
+    from pcremote.win32_tab_list import Win32BrowserTabs
+    from pcremote.win32_video import _window_api, activate_window
+
+    _write_tone(tmp_path / "tone.wav")
+    titles = [f"PcRemote sound {name}" for name in ("one", "two", "three", "four")]
+    pages = []
+    for i, title in enumerate(titles):
+        page = tmp_path / f"{i}.html"
+        page.write_text(f'<!doctype html><title>{title}</title><audio src="tone.wav" autoplay loop></audio>'
+                        f'<script>navigator.mediaSession.metadata = new MediaMetadata({{title: "{title}"}})</script>',
+                        encoding="utf-8")
+        pages.append(page.as_uri())
+    profile = tmp_path / "profile"
+    command = [exe, f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
+               "--autoplay-policy=no-user-gesture-required", "--new-window"]
+    browser = subprocess.Popen([*command, *pages[:2]])
+    client = Win32BrowserTabs()
+
+    def ours() -> dict[str, RawTab]:
+        started = time.monotonic()
+        tabs, complete, hidden = client.scan()
+        print(f"scan: {len(tabs)} tabs, complete={complete}, hidden={hidden}, {time.monotonic() - started:.3f} s")
+        return {title: t for t in tabs for title in titles if title in t.name}
+
+    def wait_for(ready, seconds: float) -> dict[str, RawTab]:  # type: ignore[no-untyped-def]
+        deadline = time.monotonic() + seconds
+        while not ready(tabs := ours()) and time.monotonic() < deadline:
+            time.sleep(1)
+        return tabs
+
+    try:
+        assert len(wait_for(lambda t: len(t) == 2, 45)) == 2, "the first window's tabs were not found"
+        subprocess.Popen([*command, *pages[2:]])
+        tabs = wait_for(lambda t: len(t) == 4, 30)
+        assert set(tabs) == set(titles)
+        for tab in tabs.values():  # a tab that was never shown may not start to play
+            assert client.select(tab) is not None
+            time.sleep(1)
+        tabs = wait_for(lambda t: all(parse_tab_name(x.name)[1] for x in t.values()), 20)
+        for tab in tabs.values():
+            print("tab:", ascii(tab))
+        assert {t: parse_tab_name(tabs[t].name) for t in titles} == {t: (t, "playing") for t in titles}
+        assert len({t.hwnd for t in tabs.values()}) == 2
+        assert all(t.runtime_id for t in tabs.values())
+        assert {t: x.runtime_id for t, x in ours().items()} == {t: x.runtime_id for t, x in tabs.items()}
+
+        api = _window_api()
+        for tab in [t for t in tabs.values() if not t.selected]:
+            shown = client.select(tab)
+            assert shown is not None and not shown.selected
+            front = activate_window(tab.hwnd)  # no Alt fallback here: it is a key press
+            focused = client.focus_page(tab.hwnd)
+            time.sleep(1.5)
+            window = client.video_window(tab)
+            assert window is not None
+            print("jumped to", parse_tab_name(tab.name)[0], "foreground:", front, "page focus:", focused,
+                  "caption:", ascii(api.title(tab.hwnd)), "fullscreen:", window.fullscreen_state(),
+                  "session:", [(s.title, s.status) for s in _provider().sessions()])
+            assert focused
+            assert ours()[parse_tab_name(tab.name)[0]].selected
+            assert window.fullscreen_state() is False
+        # A fullscreen (F11) or minimized window still lists its visible tab.
+        title = parse_tab_name(tab.name)[0]
+        api.user32.PostMessageW(tab.hwnd, 0x0100, 0x7A, 0x00570001)
+        time.sleep(2)
+        tabs = ours()
+        print("after F11:", window.fullscreen_state(), ascii(list(tabs.values())))
+        assert parse_tab_name(tabs[title].name) == (title, "playing")
+        assert client.select(tabs[title]) is not None
+        other = next(t for t in tabs.values() if t.hwnd != tab.hwnd and t.selected)
+        title = parse_tab_name(other.name)[0]
+        api.user32.ShowWindow(other.hwnd, 6)  # SW_MINIMIZE
+        time.sleep(2)
+        tabs = ours()
+        print("minimized:", ascii(list(tabs.values())))
+        assert parse_tab_name(tabs[title].name) == (title, "playing")
+        assert client.select(tabs[title]) is not None
     finally:
         subprocess.run(["taskkill", "/PID", str(browser.pid), "/T", "/F"],
                        capture_output=True, check=False)

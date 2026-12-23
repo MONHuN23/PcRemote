@@ -143,6 +143,8 @@ class MainActivity : ComponentActivity() {
                                 onSendMessage = { viewModel.sendTransportMessage(it, session) },
                                 onJumpMedia = { viewModel.jumpToMedia(it, session) },
                                 onAutoJumpMedia = { viewModel.jumpToAutoMedia(session) },
+                                onOpenMediaTabs = { viewModel.requestMediaTabs(session) },
+                                onJumpTab = { id, fullscreen -> viewModel.jumpToTab(id, fullscreen, session) },
                                 onVideoKey = { viewModel.sendVideoKey(it, session) },
                                 onToggleMedia = viewModel::toggleMediaSheet,
                                 onToggleDisplays = viewModel::toggleDisplaySheet,
@@ -168,6 +170,8 @@ class MainActivity : ComponentActivity() {
                                 MediaSheet(
                                     onJumpMedia = { viewModel.jumpToMedia(it, session) },
                                     onAutoJumpMedia = { viewModel.jumpToAutoMedia(session) },
+                                    onOpenMediaTabs = { viewModel.requestMediaTabs(session) },
+                                    onJumpTab = { id, fullscreen -> viewModel.jumpToTab(id, fullscreen, session) },
                                     connected = session != null,
                                     volumeTarget = uiState.mediaVolumeTarget,
                                     onVolumeTargetChange = viewModel::setMediaVolumeTarget,

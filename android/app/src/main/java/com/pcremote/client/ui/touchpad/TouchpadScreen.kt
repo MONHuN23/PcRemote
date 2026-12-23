@@ -55,6 +55,8 @@ fun TouchpadScreen(
     onVideoKey: (KeyMessage) -> Boolean = { onSendMessage(it) },
     onJumpMedia: (String) -> Boolean = { false },
     onAutoJumpMedia: (() -> Boolean)? = null,
+    onOpenMediaTabs: () -> Unit = {},
+    onJumpTab: (String, Boolean) -> Boolean = { _, _ -> false },
     onToggleMedia: () -> Unit = {},
     onToggleDisplays: () -> Unit = {},
     registerReset: (((Boolean) -> Unit)?) -> Unit = {},
@@ -272,8 +274,7 @@ fun TouchpadScreen(
                         val showDoubleClick = uiState.dragLockEnabled
                         if (playback != null || showDoubleClick) {
                             val measure = widths(Detail)
-                            val hasJumpChoice = uiState.media.sessions.count { it.isEligibleForJump } >= 2
-                            val jumpExtra = if (hasJumpChoice) 49.dp else 0.dp
+                            val jumpExtra = if (uiState.media.hasJumpChoice) 49.dp else 0.dp
                             val seekWidth = maxOf(48.dp, measure("−15s") + 4.dp, measure("+15s") + 4.dp)
                             val doubleWidth = maxOf(48.dp, measure("Double click") + 24.dp)
                             val doubleMin = if (showDoubleClick) maxOf(48.dp, measure("2×") + 8.dp) else 0.dp
@@ -294,7 +295,13 @@ fun TouchpadScreen(
                             if (playback != null) key(playback.id) {
                                 QuickPlaybackControls(
                                     target = playback, glyph = glyph, seekWidth = seekWidth, wrap = wrap,
-                                    sessions = uiState.media.sessions,
+                                    media = uiState.media,
+                                    onOpenTabs = onOpenMediaTabs,
+                                    onJumpTab = { id, fullscreen ->
+                                        if (reset(true) && onJumpTab(id, fullscreen)) {
+                                            dispatchEvents(listOf(GestureEvent.Haptic(HapticCue.TAP_LIGHT)))
+                                        }
+                                    },
                                     onAutoJump = onAutoJumpMedia?.let { fn ->
                                         {
                                             if (reset(true) && fn()) {

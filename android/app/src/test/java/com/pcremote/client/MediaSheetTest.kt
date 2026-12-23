@@ -297,9 +297,12 @@ class MediaSheetTest {
 
         // Upward chevron opens selector showing display name, cursor badge, and unlocatable warning.
         composeRule.onNodeWithTag("btn_jump_media_selector").performClick()
-        composeRule.onNodeWithText("TCL TV").assertIsDisplayed()
+        composeRule.onNodeWithText("Brave · Playing · TCL TV").assertIsDisplayed()
         composeRule.onNodeWithText("Cursor display").assertIsDisplayed()
-        composeRule.onNodeWithText("Window not located").assertIsDisplayed()
+        composeRule.onNodeWithText("VLC · Paused · Window not located").assertIsDisplayed()
+        // An older PC can't list tabs: no empty section, no frame button.
+        composeRule.onNodeWithText("BROWSER TABS WITH SOUND").assertDoesNotExist()
+        composeRule.onNodeWithText("Tap a row to jump there.").assertIsDisplayed()
         composeRule.onNodeWithText("Paused movie").performClick()
         assertEquals(listOf(paused.id), jumps)
     }
