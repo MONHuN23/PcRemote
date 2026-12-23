@@ -98,28 +98,33 @@ class MatchedVideoWindow:
         return self.api.user32.GetForegroundWindow() == self.hwnd and self._still_matches()
 
     def fullscreen_state(self) -> bool | None:
-        user32 = self.api.user32
-        if not self._still_matches() or not user32.IsWindowVisible(self.hwnd) or user32.IsIconic(self.hwnd):
-            return None
+        return is_fullscreen(self.hwnd, self.api) if self._still_matches() else None
 
-        style = user32.GetWindowLongW(self.hwnd, GWL_STYLE)
-        if not style:
-            return None
-        if style & (WS_CAPTION | WS_THICKFRAME):
-            return False
 
-        bounds = RECT()
-        monitor = user32.MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONULL)
-        info = MONITORINFOEXW(cbSize=ctypes.sizeof(MONITORINFOEXW))
-        if not monitor or not user32.GetWindowRect(self.hwnd, ctypes.byref(bounds)):
-            return None
-        if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
-            return None
-        screen = info.rcMonitor
-        return (
-            bounds.left == screen.left and bounds.top == screen.top
-            and bounds.right == screen.right and bounds.bottom == screen.bottom
-        )
+def is_fullscreen(hwnd: int, api: _WindowApi) -> bool | None:
+    """A borderless window that covers its monitor; None = can't tell (or hidden / minimized)."""
+    user32 = api.user32
+    if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+        return None
+
+    style = user32.GetWindowLongW(hwnd, GWL_STYLE)
+    if not style:
+        return None
+    if style & (WS_CAPTION | WS_THICKFRAME):
+        return False
+
+    bounds = RECT()
+    monitor = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL)
+    info = MONITORINFOEXW(cbSize=ctypes.sizeof(MONITORINFOEXW))
+    if not monitor or not user32.GetWindowRect(hwnd, ctypes.byref(bounds)):
+        return None
+    if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        return None
+    screen = info.rcMonitor
+    return (
+        bounds.left == screen.left and bounds.top == screen.top
+        and bounds.right == screen.right and bounds.bottom == screen.bottom
+    )
 
 
 class _WindowApi:

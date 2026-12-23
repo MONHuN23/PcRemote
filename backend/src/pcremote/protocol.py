@@ -331,6 +331,7 @@ class BrowserTab:
     title: str
     state: str  # playing | muted (muted in the browser)
     selected: bool = False  # the visible tab of its window
+    under_cursor: bool = False  # its window is on the display that holds the cursor
     display_id: str | None = None
     display_name: str | None = None
     # Worker-local monitor data, never sent.
@@ -731,6 +732,7 @@ def _media_session_dict(s: MediaSession) -> dict[str, Any]:
 def _browser_tab_dict(t: BrowserTab) -> dict[str, Any]:
     return {
         "id": t.id, "app": t.app, "title": t.title, "state": t.state, "selected": t.selected,
+        **({"under_cursor": True} if t.under_cursor else {}),
         **({"display_id": t.display_id} if t.display_id is not None else {}),
         **({"display_name": t.display_name} if t.display_name is not None else {}),
     }

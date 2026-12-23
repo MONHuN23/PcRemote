@@ -31,6 +31,7 @@ from .win32_video import (
     _window_monitor_info,
     activate_window,
     chromium_windows,
+    is_fullscreen,
     send_alt_key,
 )
 
@@ -156,10 +157,11 @@ class Win32TabList(Win32TabFinder):
         return tabs, self._walk(walker, root, deadline, visit)
 
     def _window_as_tab(self, uia: int, hwnd: int, app: str) -> list[RawTab]:
-        """The visible tab of a minimized window, from the window's own accessible name.
+        """The visible tab of a window without a tab strip, from the window's accessible name.
 
-        Brave and Chrome leave the tab strip out of a minimized window (seen in Brave 159), but
-        they name the window like its visible tab, sound marker included.
+        Browsers leave the tab strip out of minimized (seen in Brave 159) and fullscreen windows
+        (seen in Chrome) and of web app windows, but they name the window like its visible tab,
+        sound marker included.
         """
         root = self._element_from_handle(uia, hwnd)
         if root is None:
@@ -171,10 +173,11 @@ class Win32TabList(Win32TabFinder):
         return [RawTab(hwnd, 0, name, True, app=app)] if parse_tab_name(name)[1] else []
 
     def list_tabs(self, windows: Sequence[tuple[int, str]],
-                  minimized: Container[int] = ()) -> tuple[list[RawTab], bool]:
+                  no_strip: Container[int] = ()) -> tuple[list[RawTab], bool]:
         """(tabs of all ``(hwnd, app)`` windows, whether everything was searched).
 
-        Background tabs of ``minimized`` windows can't be seen, so those count as not searched.
+        ``no_strip``: windows that hide their tab strip now (minimized, fullscreen). Their
+        background tabs can't be seen, so those windows count as not searched.
         """
         uia = self._ensure_uia() if windows else None
         walker = self._control_walker(uia) if uia is not None else None
@@ -185,7 +188,7 @@ class Win32TabList(Win32TabFinder):
         done: dict[int, bool] = {}
         try:
             for attempt in range(2):
-                again = [w for w in windows if not found.get(w[0]) and (not attempt or w[0] not in minimized)]
+                again = [w for w in windows if not found.get(w[0]) and (not attempt or w[0] not in no_strip)]
                 if attempt and again:
                     self._sleep(EMPTY_RETRY_S)
                 for hwnd, app in again:
@@ -196,8 +199,9 @@ class Win32TabList(Win32TabFinder):
                     found[hwnd], done[hwnd] = self._window_tabs(
                         uia, walker, hwnd, app, min(end, now + self._window_deadline_s))
             for hwnd, app in windows:
-                if hwnd in minimized and not found.get(hwnd):
-                    found[hwnd], done[hwnd] = self._window_as_tab(uia, hwnd, app), False
+                if not found.get(hwnd):
+                    found[hwnd] = self._window_as_tab(uia, hwnd, app)
+                    done[hwnd] = done[hwnd] and hwnd not in no_strip
         finally:
             com_release(walker)
         return [t for tabs in found.values() for t in tabs], all(done.values())
@@ -212,7 +216,7 @@ class Win32TabList(Win32TabFinder):
         try:
             tabs, complete = self._window_tabs(uia, walker, wanted.hwnd, wanted.app,
                                                self._clock() + self._window_deadline_s, elems)
-            if not tabs:  # minimized: only its visible tab was listed, and that needs no select
+            if not tabs:  # no tab strip: only its visible tab was listed, and that needs no select
                 return refind(wanted, self._window_as_tab(uia, wanted.hwnd, wanted.app))
             tab = refind(wanted, tabs)
             if tab is None or (not complete and tab.runtime_id != wanted.runtime_id):
@@ -268,13 +272,14 @@ class Win32BrowserTabs:
 
     def scan(self) -> tuple[list[RawTab], bool]:
         complete, windows = chromium_windows()
-        user32 = _window_api().user32
+        api = _window_api()
+        user32 = api.user32
         responding = [w for w in windows if not user32.IsHungAppWindow(w[0])]
         complete = complete and len(responding) == len(windows)
         finder = Win32TabList()
         try:
             tabs, searched = finder.list_tabs(
-                responding, minimized={h for h, _ in responding if user32.IsIconic(h)})
+                responding, no_strip={h for h, _ in responding if user32.IsIconic(h) or is_fullscreen(h, api)})
         finally:
             finder.close()
         return tabs, complete and searched

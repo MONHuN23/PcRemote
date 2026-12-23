@@ -221,7 +221,7 @@ def test_sounding_tabs_are_listed(exe: str, tmp_path: Path) -> None:
             time.sleep(1)
         tabs = wait_for(lambda t: all(parse_tab_name(x.name)[1] for x in t.values()), 20)
         for tab in tabs.values():
-            print("tab:", tab)
+            print("tab:", ascii(tab))
         assert {t: parse_tab_name(tabs[t].name) for t in titles} == {t: (t, "playing") for t in titles}
         assert len({t.hwnd for t in tabs.values()}) == 2
         assert all(t.runtime_id for t in tabs.values())
@@ -237,15 +237,25 @@ def test_sounding_tabs_are_listed(exe: str, tmp_path: Path) -> None:
             window = client.video_window(tab)
             assert window is not None
             print("jumped to", parse_tab_name(tab.name)[0], "foreground:", front, "page focus:", focused,
-                  "caption:", api.title(tab.hwnd), "fullscreen:", window.fullscreen_state(),
+                  "caption:", ascii(api.title(tab.hwnd)), "fullscreen:", window.fullscreen_state(),
                   "session:", [(s.title, s.status) for s in _provider().sessions()])
             assert focused
             assert ours()[parse_tab_name(tab.name)[0]].selected
             assert window.fullscreen_state() is False
-        # Only a report: does the list still work while a window is fullscreen (F11)?
+        # A fullscreen (F11) or minimized window still lists its visible tab.
+        title = parse_tab_name(tab.name)[0]
         api.user32.PostMessageW(tab.hwnd, 0x0100, 0x7A, 0x00570001)
         time.sleep(2)
-        print("after F11:", window.fullscreen_state(), [(t.name, t.selected) for t in ours().values()])
+        tabs = ours()
+        print("after F11:", window.fullscreen_state(), ascii(list(tabs.values())))
+        assert parse_tab_name(tabs[title].name) == (title, "playing")
+        other = next(t for t in tabs.values() if t.hwnd != tab.hwnd and t.selected)
+        title = parse_tab_name(other.name)[0]
+        api.user32.ShowWindow(other.hwnd, 6)  # SW_MINIMIZE
+        time.sleep(2)
+        tabs = ours()
+        print("minimized:", ascii(list(tabs.values())))
+        assert parse_tab_name(tabs[title].name) == (title, "playing")
     finally:
         subprocess.run(["taskkill", "/PID", str(browser.pid), "/T", "/F"],
                        capture_output=True, check=False)

@@ -56,7 +56,8 @@ def test_bad_jump_tab_is_rejected(fields: dict[str, Any]) -> None:
 
 def test_media_tabs_round_trip_omits_unknown_and_private_fields() -> None:
     bare = BrowserTab("3-1", "Brave", "Mix", "playing")
-    located = replace(bare, id="3-2", state="muted", selected=True, display_id="d", display_name="TV")
+    located = replace(bare, id="3-2", state="muted", selected=True, under_cursor=True,
+                      display_id="d", display_name="TV")
     raw = serialize_server_message(MediaTabsMessage(
         True, (replace(bare, monitor_center=(1, 2), monitor_rect=(0, 0, 2, 4)), located), False))
     assert set(json.loads(raw)["tabs"][0]) == {"id", "app", "title", "state", "selected"}
@@ -155,6 +156,7 @@ def steps(log: list[Any]) -> list[str]:
 
 async def test_list_has_only_sounding_tabs_with_display_names() -> None:
     srv, desk, _ = await start()
+    srv.input.cursor = display_center(TV)
     try:
         state, tabs = await _session_frames(srv, {"type": "media_session", "action": "query"}, LIST)
         assert state["can_list_tabs"] is True
@@ -163,7 +165,7 @@ async def test_list_has_only_sounding_tabs_with_display_names() -> None:
             {"id": "1-1", "app": "Brave", "title": "Rain", "state": "muted", "selected": False,
              "display_id": MAIN.id, "display_name": MAIN.name},
             {"id": "1-2", "app": "Brave", "title": "Mix - YouTube", "state": "playing", "selected": False,
-             "display_id": TV.id, "display_name": TV.name},
+             "under_cursor": True, "display_id": TV.id, "display_name": TV.name},
         ]}
     finally:
         await srv.stop()

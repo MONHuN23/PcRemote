@@ -227,14 +227,15 @@ def test_closed_window_is_incomplete_and_a_late_tab_strip_is_asked_again() -> No
     browser.assert_no_leaks()
 
 
-def test_minimized_window_gives_its_visible_tab_by_the_window_name() -> None:
+def test_window_without_tab_strip_gives_its_visible_tab_by_the_window_name() -> None:
     song = Node(PANE, "Song - YouTube - Audio playing - Brave", Node(PANE))
     quiet = Node(PANE, "Mail - Brave", Node(PANE))
     browser = FakeBrowser({10: song, 20: quiet})
     windows = [(10, "Brave"), (20, "Brave")]
-    tabs, complete = browser.client().list_tabs(windows, minimized={10, 20})
+    tabs, complete = browser.client().list_tabs(windows, no_strip={10, 20})
     assert tabs == [RawTab(10, 0, "Song - YouTube - Audio playing - Brave", True, app="Brave")]
     assert not complete  # its background tabs can't be seen
+    assert browser.client().list_tabs(windows) == (tabs, True)  # a web app has none
     assert [title for _, title, _ in sounding_tabs(tabs)] == ["Song - YouTube"]
     assert browser.client().select_tab(tabs[0]) == tabs[0]
     song.name = "Mail - Brave"

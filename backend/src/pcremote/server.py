@@ -32,6 +32,7 @@ from .display_backend import (
     check_change,
     DisplayProvider,
     display_at,
+    contains,
     display_center,
     display_rect,
     find_display,
@@ -676,7 +677,11 @@ class PcRemoteServer:
         if msg.action == "list_tabs":
             tabs = await self.media.list_tabs()
             if tabs is not None and self.active is conn:
-                tabs = replace(tabs, tabs=await self._with_display_names(tabs.tabs))
+                cursor = self._cursor_position()
+                here = [t.monitor_rect is not None and cursor is not None
+                        and contains(t.monitor_rect, *cursor) for t in tabs.tabs]
+                tabs = replace(tabs, tabs=await self._with_display_names(tuple(
+                    replace(t, under_cursor=h) for t, h in zip(tabs.tabs, here, strict=True))))
                 if self.active is conn:
                     await self._send_quietly(conn, tabs)
             return
@@ -919,13 +924,15 @@ class PcRemoteServer:
             log.warning("monitor brightness unavailable: %r", exc)
             return None
 
+    def _cursor_position(self) -> tuple[int, int] | None:
+        try:
+            return self.input.cursor_position()
+        except Exception:
+            return None
+
     def _describe_displays(self, displays: Sequence[DisplayInfo], result: str | None) -> DisplaysMessage:
         self._update_display_label_cache(displays)
-        try:
-            cursor = self.input.cursor_position()
-        except Exception:
-            cursor = None
-        here = display_at(displays, cursor)
+        here = display_at(displays, self._cursor_position())
         shown = tuple(
             replace(
                 d, cursor=d is here,
