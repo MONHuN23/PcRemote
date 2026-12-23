@@ -12,16 +12,16 @@ Double-click **PcRemote.exe** to open the dark Windows companion. The Python com
 ![PcRemote pairing window with synthetic PC, address and PIN](img/desktop-window.png)
 
 1. Wait for the ready message. A blue dot means the server is waiting, green means connected and amber means starting or restarting. A red dot accompanies the startup error and recovery steps. In **DRY RUN** the PC simulates input.
-2. On the same Wi-Fi, open PcRemote on the phone and choose the name under **This PC**. For manual pairing, use the displayed address and port. **Copy address** copies the first endpoint. If there is no address, connect the PC to Wi-Fi or Ethernet and reopen the window from the tray to refresh it.
-3. Enter the four digits shown under **PIN** if prompted. **Copy PIN** copies the digits without spaces. **New PIN** changes the next login and keeps the current phone connected. With **Require PIN** off, both PIN buttons are disabled.
+2. On the same Wi-Fi, open PcRemote on the phone and choose the name under **This PC**. For manual pairing, use the displayed address and port. **Copy** next to it copies the first endpoint. If there is no address, connect the PC to Wi-Fi or Ethernet; the open window looks again every 10 s.
+3. Enter the four digits shown under **PIN** if prompted. **Copy** next to it copies the digits without spaces. **New PIN** disconnects the current phone, which then has to enter the new PIN. Turning **Require PIN** off asks for confirmation, because any device on the network can then control the PC; the window keeps showing that warning, the tray shows `PIN: off`, and both PIN buttons are disabled.
 
-The window opens at 392 × 952 logical units where space permits. The scroll area contains separate status, connection details and Settings cards. Resize or scroll to reach Settings. On very short displays the header and footer scroll too. Tab and Shift+Tab move between available controls. Space toggles a switch. Space or Enter activates a focused button.
+The window opens at 480 × 800 logical units where space permits. The scroll area contains separate status, connection details and Settings cards. Resize or scroll to reach Settings. On very short displays the header and footer scroll too. Tab and Shift+Tab move between available controls. Space toggles a switch. Space or Enter activates a focused button.
 
-**Hide to tray**, X and Alt+F4 leave the server running. The first hide requests a notification. Open the tray icon or launch again to restore the same window and refresh addresses. The tray lists the PC name, current status and PIN when enabled. A green dot on the icon indicates a connection. To stop the server, choose **Quit PcRemote** or **Quit** in the tray.
+**Hide to tray**, X and Alt+F4 leave the server running. The first hide requests a notification. Open the tray icon or launch again to restore the same window. The tray lists the PC name, current status and the PIN (or `PIN: off`). A green dot on the icon indicates a connection. To stop the server, choose **Quit PcRemote** or **Quit** in the tray.
 
 If the tray is unavailable, the window offers **Minimize**. Closing this window minimizes it to the taskbar. **Start with Windows** then starts with a visible window. If the window toolkit or display is unavailable, the server runs without a window and attempts to start a tray icon.
 
-Configuration and input initialization failures use a startup dialog when available. Port conflicts appear in the status area. Window mode logs to `pcremote.log` next to `config.json` with 512 KB rotation.
+Configuration and input initialization failures use a startup dialog when available. A damaged settings file is kept as `config.json.broken` and replaced by defaults with a new PIN. Port conflicts appear in the status area, and the server tries again by itself after 5, 10, 20 and then every 30 seconds. If only the discovery port is taken, the server runs and the window asks you to enter the address in the app. Window mode logs to `pcremote.log` next to `config.json` with 512 KB rotation.
 
 ## 2. Threads
 
@@ -32,25 +32,27 @@ Configuration and input initialization failures use a startup dialog when availa
 | pystray | tray icon (`tray.start_tray(..., on_open=...)`) |
 | `pcremote-instance` | single-instance listener |
 
-Tray and single-instance callbacks never touch Tk: they post `"show"` / `"quit"` to a queue that the window drains every 300 ms (it also polls `ServerThread.status()`).
+Tray and single-instance callbacks never touch Tk: they post `"show"` / `"quit"` to a queue that the window drains every 300 ms (it also polls `ServerThread.status()`). An error in one poll is logged and never ends the polling. Short-lived `pcremote-addresses` threads look up the PC's addresses while the window is visible.
 
 ## 3. Settings
+
+`PcRemote.exe` reads only `%APPDATA%\PcRemote\config.json`, so a `config.json` in the folder it is started from is ignored (with a log line); use `--config <path>` for another file. From source, `./config.json` still comes first.
 
 `desktop.SettingsActions` writes only the changed key with `config.update_config_file(path, {...})` (validated; CLI overrides such as `--port` or `--no-pin` are never written back):
 
 | Control | Config key | Applied |
 | :--- | :--- | :--- |
-| New PIN | `pin` | live (the server reads `cfg.pin` on every login; connected phone stays connected) |
-| Require PIN | `auth_enabled` | server restart in the background (discovery advertises `auth_required` at start) |
-| Auto keyboard | `keyboard_popup_mode` (`"smart"` / `"disabled"`) | server restart in the background (the focus watcher is created at start) |
-| Allow text transfer | `clipboard_enabled` | server restart in the background. Reconnect with the PIN to activate the new permission |
+| New PIN | `pin` | live; the connected phone is disconnected (`4001`) and earlier wrong attempts are forgotten |
+| Require PIN | `auth_enabled` | live; switching it on disconnects a phone that connected without the PIN |
+| Auto keyboard | `keyboard_popup_mode` (`"smart"` / `"disabled"`) | live; `"disabled"` makes no UI Automation call |
+| Allow text transfer | `clipboard_enabled` | live; switching it on makes the phone reconnect, because the app learns about it at login |
 | Start with Windows | — (registry) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `PcRemote` = `"<PcRemote.exe>" --minimized` |
 
-Changing **Auto keyboard**, **Require PIN** or **Allow text transfer** restarts the server. Check the status before reconnecting. Auto keyboard respects a configured `manual` ceiling until you change the switch. Turning the switch back on selects `smart`.
+No switch restarts the server. `ServerThread.settings_changed()` / `pin_changed()` tell it on its own thread. Auto keyboard respects a configured `manual` ceiling until you change the switch. Turning the switch back on selects `smart`.
 
 Text transfer requires actual PIN authentication. Turning off Require PIN disables transfers while retaining your saved choice. Each action transfers one plain-text value. Use trusted Wi-Fi only because the text is unencrypted.
 
-`autostart.Autostart(run_key, command)` takes a `RunKey` (`get/set/delete`) so tests use a dict fake. When the frozen exe starts and the Run value points elsewhere (exe moved), `repair()` re-points it.
+`autostart.Autostart(run_key, command)` takes a `RunKey` (`get/set/delete`, `approved()`, `clear_approval()`) so tests use a dict fake. The switch shows off when Task Manager disabled the entry; turning it on in PcRemote clears that. When the frozen exe starts and the Run value points elsewhere (exe moved), `repair()` re-points it and leaves a Task Manager choice alone.
 
 ## 4. Single Instance
 

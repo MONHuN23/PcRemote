@@ -12,6 +12,8 @@ MAX_TEXT_LEN = 1024
 DT_MIN, DT_MAX = 1, 100
 SENSITIVITY_MIN, SENSITIVITY_MAX = 0.25, 4.0
 MAX_PIN_LEN = 64
+MAX_ECHO_LEN = 64  # client text repeated in an error message
+MAX_DELTA = 10_000.0  # move (mm) and scroll (notches); real gestures are far smaller
 MAX_CLIENT_NAME_LEN = 128
 MAX_SEEK_OFFSET_S = 3600.0
 MAX_MEDIA_SESSION_ID_LEN = 256
@@ -347,10 +349,17 @@ def _float(d: dict[str, Any], name: str) -> float:
     v = d[name]
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise _invalid(f"Field '{name}' must be a number")
-    f = float(v)
+    try:
+        f = float(v)
+    except OverflowError as exc:
+        raise _invalid(f"Field '{name}' is out of range") from exc
     if not math.isfinite(f):
         raise _invalid(f"Field '{name}' must be finite")
     return f
+
+
+def _delta(d: dict[str, Any], name: str) -> float:
+    return max(-MAX_DELTA, min(MAX_DELTA, _float(d, name)))
 
 
 def _int(d: dict[str, Any], name: str) -> int:
@@ -380,7 +389,7 @@ def _bool(d: dict[str, Any], name: str, default: bool) -> bool:
 def _choice(d: dict[str, Any], name: str, allowed: frozenset[str], label: str) -> str:
     v = _str(d, name)
     if v not in allowed:
-        raise _invalid(f"Unsupported {label}: '{v}'")
+        raise _invalid(f"Unsupported {label}: {v[:MAX_ECHO_LEN]!r}")
     return v
 
 
@@ -396,7 +405,7 @@ def _p_auth(d: dict[str, Any]) -> AuthMessage:
 
 def _p_move(d: dict[str, Any]) -> MoveMessage:
     dt = max(DT_MIN, min(DT_MAX, _int(d, "dt")))
-    return MoveMessage(dx=_float(d, "dx"), dy=_float(d, "dy"), dt=dt)
+    return MoveMessage(dx=_delta(d, "dx"), dy=_delta(d, "dy"), dt=dt)
 
 
 def _p_click(d: dict[str, Any]) -> ClickMessage:
@@ -415,7 +424,7 @@ def _p_mouse_button(d: dict[str, Any]) -> MouseButtonMessage:
 
 
 def _p_scroll(d: dict[str, Any]) -> ScrollMessage:
-    return ScrollMessage(dx=_float(d, "dx"), dy=_float(d, "dy"))
+    return ScrollMessage(dx=_delta(d, "dx"), dy=_delta(d, "dy"))
 
 
 def _p_text(d: dict[str, Any]) -> TextMessage:
@@ -607,14 +616,16 @@ def parse_client_message(raw: str | bytes) -> ClientMessage:
         raise ProtocolError("INVALID_JSON", "Missing or non-string 'type'")
     parser = _PARSERS.get(mtype)
     if parser is None:
-        raise ProtocolError("UNKNOWN_TYPE", f"Unknown message type: '{mtype}'")
+        raise ProtocolError("UNKNOWN_TYPE", f"Unknown message type: {mtype[:MAX_ECHO_LEN]!r}")
     return parser(data)
 
 
 # ---- serialization -------------------------------------------------------
 
 def _dumps(obj: dict[str, Any]) -> str:
-    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    text = json.dumps(obj, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    # Half an emoji (a title cut in the middle) can't be sent as UTF-8: it becomes "?".
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def _seconds(v: float | None) -> float | None:

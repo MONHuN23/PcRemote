@@ -25,7 +25,7 @@ class DisplayProvider(Protocol):
 
 ## Hardware brightness
 
-`win32_brightness.py` opens one physical monitor per unambiguous desktop using DXVA2, normalizes its native min/max range and releases the handle in a finally block. Clones, unsupported panels and failed probes have no slider. Listing refreshes levels. Focus and rename reuse cached levels. Writes re-enumerate the requested ID and operate only on that panel. The server runs blocking calls on workers and keeps the latest pending value per display.
+`win32_brightness.py` opens one physical monitor per unambiguous desktop using DXVA2, normalizes its native min/max range and releases the handle in a finally block. Clones, unsupported panels and failed probes have no slider. Listing refreshes levels. Focus and rename reuse cached levels: `list_displays(refresh_brightness=False)` never waits for a monitor. The native range is read once and reused for slider steps. A monitor whose read fails after 0.5 s or more is skipped for 60 s. Writes re-enumerate the requested ID and operate only on that panel. The server runs blocking calls on workers and keeps the latest pending value per display.
 
 ## Windows (`win32_display.py`, pure `ctypes`)
 
@@ -44,10 +44,12 @@ Strings are `c_uint16` arrays (not `c_wchar`, which is 4 bytes on Linux), so `EX
 
 ## Server (`server.py`)
 
-* `get_displays` / `focus_display` are handled off the input path: the list is read with `asyncio.to_thread` (3 s timeout), requests are serialized with an `asyncio.Lock` (so Lock then Unlock apply in order), and the reply is dropped / nothing is applied if the session was replaced meanwhile.
+* `get_displays` / `focus_display` are handled off the input path: the list is read on the server's own display threads (3 s timeout), requests are serialized with an `asyncio.Lock` (so Lock then Unlock apply in order), and the reply is dropped / nothing is applied if the session was replaced meanwhile.
 * `focus_display`: `lock: false` first clears any lock; unknown id -> `result: "not_found"`; `jump` (or a lock while the cursor is on another display) warps to the centre and resets the ballistics; `lock: true` sets the input lock and `locked_display`.
-* Every reply re-reads the list; a locked display that is gone (TV switched off) is unlocked.
-* No provider (not Windows and not `--dry-run`) -> `available: false` (`result: "unavailable"` for commands); a provider error -> `available: false`, `result: "failed"`.
+* If reading or setting brightness fails or is too slow, the list is read again without it, so one slow monitor doesn't hide Jump and Lock (`set_brightness` then answers `"failed"`). At most one brightness call runs at a time.
+* Every reply re-reads the list. While a display is locked the list is also checked every 2 s: a display that is gone (TV switched off) is unlocked, one with a new size or position keeps its lock with the new rectangle, and the phone gets a `displays` message with `result: null` it did not ask for.
+* Display names shown in the media list are looked up again after 30 s.
+* No provider (not Windows and not `--dry-run`) -> `available: false` (`result: "unavailable"` for commands); a provider error -> `available: false`, `result: "failed"`, with `locked` still telling the truth.
 
 ## Android
 

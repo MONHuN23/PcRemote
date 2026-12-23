@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import queue
 import sys
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -49,12 +51,12 @@ def test_menu(monkeypatch: pytest.MonkeyPatch, with_window: bool) -> None:
     pc, state, code, separator, quit_item = items
     assert pc.label == "PC: Test PC" and separator is menu.SEPARATOR
     assert not pc.enabled and not state.enabled and not code.enabled
-    assert code.visible(code) and code.label(code) == "PIN: 0021"
+    assert code.label(code) == "PIN: 0021"
     if with_window:
         pin = "9988"
         assert code.label(code) == "PIN: 9988"
         pin = None
-        assert not code.visible(code)
+        assert code.label(code) == "PIN: off"
         for value, label in [("starting", "Starting"), ("stopped", "Restarting"),
                              ("error", "Server error"), ("running", "Waiting")]:
             status = ServerStatus(value)
@@ -84,6 +86,7 @@ def test_gui_loop(available: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(gui, "_windows_tweaks", Mock())
     monkeypatch.setattr(gui, "_set_window_icon", Mock())
     monkeypatch.setattr(gui, "autostart_supported", lambda: False)
+    monkeypatch.setattr(gui, "local_ipv4_addresses", lambda: ["192.0.2.10"])
     monkeypatch.setattr(gui, "ServerThread", Mock(return_value=server))
     launch = Mock(return_value=icon if available else None)
     monkeypatch.setattr(gui, "start_tray", launch)
@@ -125,7 +128,6 @@ def test_gui_loop(available: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPat
             launch.call_args.kwargs["on_open"]()
             root.deiconify.assert_not_called()
             jobs[300]()
-            window.refresh_addresses.assert_called_once_with()
             root.deiconify.assert_called_once_with()
             root.lift.assert_called_once_with()
             root.focus_force.assert_not_called()
@@ -146,3 +148,78 @@ def test_gui_loop(available: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPat
     server.start.assert_called_once_with()
     server.stop.assert_called_once_with()
     root.destroy.assert_called_once_with()
+
+
+def run_loop(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, simulate: Any) -> SimpleNamespace:
+    """The real window loop with fake Tk; ``simulate(ui)`` plays the mainloop."""
+    ui = SimpleNamespace(root=Mock(), window=Mock(), server=Mock(), jobs={}, events=queue.Queue())
+    monkeypatch.setitem(sys.modules, "customtkinter",
+                        SimpleNamespace(CTk=lambda: ui.root, set_appearance_mode=Mock()))
+    monkeypatch.setitem(sys.modules, "pcremote.gui_window",
+                        SimpleNamespace(PcRemoteWindow=Mock(return_value=ui.window)))
+    monkeypatch.setattr(gui, "_windows_tweaks", Mock())
+    monkeypatch.setattr(gui, "_set_window_icon", Mock())
+    monkeypatch.setattr(gui, "autostart_supported", lambda: False)
+    monkeypatch.setattr(gui, "ServerThread", Mock(return_value=ui.server))
+    monkeypatch.setattr(gui, "start_tray", Mock(return_value=None))
+    ui.root.after.side_effect = lambda delay, job: ui.jobs.update({delay: job})
+    ui.root.state.return_value = "normal"
+    ui.server.status.return_value = ServerStatus("running", 9876)
+    ui.root.mainloop.side_effect = lambda: simulate(ui)
+    assert gui._run_window(ServerConfig(pin="1234"), LoggingMockInputController(),
+                           tmp_path / "cfg.json", Mock(), False, ui.events) == 0
+    return ui
+
+
+def test_one_failed_poll_does_not_stop_the_loop(tmp_path: Path,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gui, "local_ipv4_addresses", list)
+
+    def simulate(ui: SimpleNamespace) -> None:
+        ui.server.status.side_effect = [StopIteration(), ServerStatus("running", 9876)]
+        ui.jobs[0]()
+        ui.window.show_status.assert_not_called()
+        ui.jobs.pop(300)()
+        ui.window.show_status.assert_called_once()
+        ui.events.put("quit")
+        ui.jobs.pop(300)()
+        ui.root.quit.assert_called_once_with()
+        assert 300 not in ui.jobs  # quitting: not re-armed
+
+    run_loop(monkeypatch, tmp_path, simulate)
+
+
+def test_addresses_are_looked_up_off_the_window_thread(tmp_path: Path,
+                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    ips = ["192.0.2.1"]
+    threads: list[threading.Thread] = []
+
+    def look_up() -> list[str]:
+        threads.append(threading.current_thread())
+        return list(ips)
+
+    monkeypatch.setattr(gui, "local_ipv4_addresses", look_up)
+    monkeypatch.setattr(gui, "ADDRESS_LOOKUP_S", 0.0)
+
+    def simulate(ui: SimpleNamespace) -> None:
+        def shown() -> list[str] | None:
+            calls = ui.window.refresh_addresses.call_args_list
+            return calls[-1].args[0] if calls else None
+
+        def poll_until(expected: list[str]) -> None:
+            deadline = time.monotonic() + 5
+            while shown() != expected and time.monotonic() < deadline:
+                ui.jobs[300]()
+                time.sleep(0.005)
+            assert shown() == expected
+
+        ui.root.state.return_value = "withdrawn"
+        ui.jobs[0]()
+        assert not threads  # hidden: no lookups
+        ui.root.state.return_value = "normal"
+        poll_until(["192.0.2.1"])
+        ips[:] = ["192.0.2.2"]  # joined another network while the window is open
+        poll_until(["192.0.2.2"])
+        assert threading.main_thread() not in threads
+
+    run_loop(monkeypatch, tmp_path, simulate)

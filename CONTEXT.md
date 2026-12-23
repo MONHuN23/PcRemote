@@ -157,6 +157,7 @@ All messages are UTF-8 JSON objects containing a top-level `"type"` string (`sna
   }
   ```
 * **WebSocket Endpoint:** `ws://<ip>:9876/ws`
+  * Clients outside the local network get `403 Forbidden`.
   * Requests containing an HTTP `Origin` header are rejected during handshake with `403 Forbidden`.
   * Server sets `TCP_NODELAY = 1` on the accepted TCP socket.
   * Protocol-level WebSocket Ping/Pong keepalive runs every `15s` (`10s` timeout).
@@ -193,7 +194,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
      "session_id": "f47ac10b"
    }
    ```
-   *(On wrong PIN: server sends `error` with `"code": "AUTH_FAILED"`, delays 500 ms, and closes with WebSocket code `4001` after 3 failed attempts or auth timeout.)*
+   *(On wrong PIN: server delays 500 ms, sends `error` with `"code": "AUTH_FAILED"`, and closes with WebSocket code `4001` after 3 failed attempts or auth timeout. Wrong PINs are also counted across connections: an address that must wait gets the same code, a `message` with the remaining seconds, and `4001`, even for the right PIN.)*
 
 ### 6.4 Client -> Server Input & Control Messages
 
@@ -338,7 +339,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
 12. **Cursor to Display (`focus_display`)** *(M5.2; optional, backward compatible)*
    * `id`: string (`1..128` chars) from the last `displays`, or `null` (only with `lock: false`: just unlock).
    * `jump`: `bool` (optional, default `true`; forced `false` when `id` is `null`): warp the cursor to the display's centre (absolute `SendInput`, physical pixels).
-   * `lock`: `bool` (optional, default `false`): `true` keeps every phone `move` inside that display's rectangle (software clamp in the input layer; the PC's own mouse stays free; the cursor jumps there first if it is on another display). `false` releases any lock. The lock always ends with the session (disconnect, `4002`, server stop) and when the locked display disappears.
+   * `lock`: `bool` (optional, default `false`): `true` keeps every phone `move` inside that display's rectangle (software clamp in the input layer; the PC's own mouse stays free; the cursor jumps there first if it is on another display). `false` releases any lock. The lock always ends with the session (disconnect, `4002`, server stop) and when the locked display disappears. If that display changes size or position the lock follows it. In both cases the server sends an unrequested `displays` message with `result: null`.
    * The server answers with `displays` carrying `result`. Display settings are never changed (that is M5.3).
    ```json
    {
@@ -405,12 +406,13 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    ```
 
 3. **Custom WebSocket Close Codes**
-   * `4001`: Authentication failed or timed out (Android client must **not** auto-retry blindly; prompt user to check PIN).
+   * `4001`: Authentication failed, timed out or must wait, or the PIN was changed on the PC (Android client must **not** auto-retry blindly; prompt user to check PIN).
    * `4002`: Session replaced by a newer authenticated connection (Android client stops auto-reconnecting and shows `"Connected elsewhere / Disconnected"`).
+   * The standard codes `1001` (server closing, or a PC setting changed that the phone must notice) and `1013` (too many connections that have not logged in) are normal drops: the client may reconnect.
 
 4. **Text-Field Focus Hint (`focus`)** *(added after v0.1.0; optional, backward compatible)*
    * Sent to the authenticated session when keyboard focus on the PC moves into (`text_input: true`) or out of (`false`) an editable text control (search box, address bar, `<input>`/`<textarea>`, Notepad, ...).
-   * Detected on Windows with UI Automation (plus a system-caret fallback), sampled only shortly after the client sends `click`, `mouse_button` `up`, or `key`. `true` is re-sent after every `click` that lands in a text field (so the phone can reopen a keyboard the user closed); `false` only when it changes.
+   * Detected on Windows with UI Automation (plus a system-caret fallback), sampled only shortly after the client sends `click`, `mouse_button` `up`, or `key`. A right or middle click, or the end of a drag, never gives `"open"`. `true` is re-sent after every left `click` that lands in a text field (so the phone can reopen a keyboard the user closed); `false` only when it changes.
    * `intent` *(M5.1, only with `text_input: true`)*: `"open"` = the user meant to type (the click landed inside the focused element's UI Automation `BoundingRectangle`, the phone sent `Ctrl+T` / `Ctrl+L` / `Alt+D` / `F6`, or a click put focus into a native non-browser `Edit`); `"hint"` = focus moved there by itself (page script such as the ChatGPT sidebar button, `autofocus`, `Tab`/`Enter`). In `manual` mode every `true` is a `"hint"`. Servers before M5.1 omit it; clients read a missing `intent` as `"open"`.
    * Advisory only: the client may ignore it (clients that don't know the type drop the frame). The effective `keyboard_popup_mode` (stricter of the PC's `config.json` key and the phone's `config` field) `"disabled"` sends nothing and runs no UI Automation query at all; the legacy `"focus_detection_enabled": false` and `--no-focus-detect` map to `"disabled"`.
    * Android: in `smart` mode `intent: "open"` opens the keyboard sheet + IME (unless another sheet is open, or the user closed the sheet less than 1.5 s ago); every other `true` only shows a dot on the dock's Keyboard button. `false` clears the dot and closes the sheet only if it was opened by a `focus` message.
@@ -556,6 +558,8 @@ PcRemote/
 ---
 
 ## 10. Current Project Status
+
+**23 December 2026 — PC server and window fixes (no new fields).** The window and tray keep working through settings changes, which no longer restart the server. Repeated wrong PINs have to wait, clients outside the local network are refused, and a new PIN disconnects the phone. The cursor lock follows a changed display, a slow monitor no longer hides the display list, and a drag ends within seconds when the phone is lost. Checked with fake input on Linux; Windows and phone checks are pending.
 
 **M7.8 — Targeted UI/UX refinement.** Android now uses the approved touchpad playback row, flat Settings, compact connection card, display cards with inline brightness and separated Media sections. The Windows companion uses distinct status, pairing and settings cards. Compared five 393 dp Android renders and the 392 × 952 logical-unit Windows capture. The Android controls use 48 dp minimum targets, and both apps retain their native sheet or window behavior.
 
