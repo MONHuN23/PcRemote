@@ -587,6 +587,8 @@ The complete Android suite passed twice (123 tests each, zero skips), with an is
 
 **Hardware acceptance pending.** Section E lists pairing, recovery timings, phone gestures, IMEs, TalkBack, real Windows and Android clipboard, video and mixed-DPI TV trials. No hardware measurements or release package were produced.
 
+**23 December 2026 — Media, input and build fixes (no wire change).** Waiting seek taps are added up, one hung app no longer makes every media command fail, and unresponsive windows are left alone. `PcRemote.exe` reads only the `%APPDATA%` config. Refused key releases are retried, brightness and volume steps do less work, and builds use pinned packages with checksums. Checked with fakes; Windows and TV checks are pending.
+
 ### Historical checkpoints
 
 * **Phase 1 (Research & Architecture — Gemini):** **COMPLETED.**

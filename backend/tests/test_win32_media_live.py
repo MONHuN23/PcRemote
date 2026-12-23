@@ -3,7 +3,8 @@
 The first test only reads the session list. The browser test (opt-in with
 ``PCREMOTE_LIVE_BROWSER=1``) starts Edge/Chrome on a local page that plays a
 generated tone, then pauses it and seeks it through Windows' media sessions,
-exactly as the phone's media card does. It never touches mouse or keyboard.
+exactly as the phone's media card does. The tab test (same opt-in) opens two tabs
+and switches to the one in the background. They never touch mouse or keyboard.
 """
 from __future__ import annotations
 
@@ -123,5 +124,50 @@ navigator.mediaSession.metadata = new MediaMetadata({{title: "{TITLE}", artist: 
             browser.wait(10)
         except subprocess.TimeoutExpired:
             browser.kill()
+        time.sleep(1)
+        shutil.rmtree(profile, ignore_errors=True)
+
+
+@pytest.mark.skipif(os.environ.get("PCREMOTE_LIVE_BROWSER") != "1",
+                    reason="opt-in: starts a real browser (set PCREMOTE_LIVE_BROWSER=1)")
+@pytest.mark.parametrize("exe", _browsers() or ["missing"])
+def test_background_tab_is_selected(exe: str, tmp_path: Path) -> None:
+    if exe == "missing":
+        pytest.skip("no Edge/Chrome installed")
+    from pcremote.protocol import MediaSession
+    from pcremote.win32_tabs import find_and_activate_tab
+    from pcremote.win32_video import find_browser_windows, find_jump_target
+
+    first, second = "PcRemote first tab", "PcRemote second tab"
+    pages = []
+    for name, title in (("one", first), ("two", second)):
+        page = tmp_path / f"{name}.html"
+        page.write_text(f"<!doctype html><title>{title}</title>", encoding="utf-8")
+        pages.append(page.as_uri())
+    profile = tmp_path / "profile"
+    browser = subprocess.Popen([exe, f"--user-data-dir={profile}", "--no-first-run",
+                                "--no-default-browser-check", "--new-window", *pages])
+    app = "Edge" if "msedge" in exe else "Chrome"
+
+    def showing(title: str) -> bool:
+        return find_jump_target(MediaSession(app, app, title=title)) is not None
+
+    try:
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline and not (showing(first) or showing(second)):
+            time.sleep(1)
+        assert showing(first) or showing(second), "no browser window with a test page"
+        hidden = second if showing(first) else first
+        windows = find_browser_windows(MediaSession(app, app, title=hidden))
+        activated = None
+        while time.monotonic() < deadline and activated is None:  # the tab strip can appear late
+            activated = find_and_activate_tab(windows, hidden)
+            time.sleep(1)
+        print("windows:", windows, "activated:", activated)
+        assert activated in windows
+        assert showing(hidden)
+    finally:
+        subprocess.run(["taskkill", "/PID", str(browser.pid), "/T", "/F"],
+                       capture_output=True, check=False)
         time.sleep(1)
         shutil.rmtree(profile, ignore_errors=True)

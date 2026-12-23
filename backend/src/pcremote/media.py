@@ -21,11 +21,12 @@ from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from threading import Lock
 from typing import Any, Protocol
 
 from .protocol import (
     FULLSCREEN_ACTIONS,
-    DisplaysMessage,
+    MAX_SEEK_OFFSET_S,
     MediaSession,
     MediaSessionMessage,
     MediaStateMessage,
@@ -47,6 +48,7 @@ log = logging.getLogger("pcremote.media")
 
 CALL_TIMEOUT_S = 4.0  # whole request (list + command + re-list) on the worker thread
 SETTLE_DELAY_S = 0.35  # let the player apply a command before reading its new state
+VOLUME_TARGET_S = 1.0  # slider steps within this time go to the same app without a new look-up
 RETRY_UNAVAILABLE_S = 30.0  # how often to retry a provider that failed to start
 MAX_PENDING = 8  # requests queued behind a slow app; more are dropped
 
@@ -275,6 +277,12 @@ class MediaController:
         self._failed_at: float | None = None
         self._query_busy = False
         self._fullscreen_busy = False
+        # Seeks that have not started yet: (session, follow_cursor) -> [total offset].
+        self._seeks: dict[tuple[str | None, bool], list[float]] = {}
+        self._seek_lock = Lock()
+        self._sent: tuple[MediaSessionMessage, bool] | None = None  # last command, accepted?
+        self._last_state: MediaStateMessage | None = None
+        self._volume_target: tuple[tuple[str, bool], MediaSession, float] | None = None
         self._pending = 0
         self._executor: ThreadPoolExecutor | None = None
         if provider_factory is not None:
@@ -299,10 +307,16 @@ class MediaController:
         def apply() -> None:
             provider = self._ensure_provider()
             if provider is not None:
+                key = (session_id, follow_cursor)
+                cached = self._volume_target
+                if cached is not None and cached[0] == key and self._clock() < cached[2]:
+                    provider.app_volume(cached[1], value)
+                    return
                 sessions = self._sessions(provider) if follow_cursor else provider.sessions()
                 target = pick_target(sessions, None if follow_cursor else session_id)
                 if target and (follow_cursor or target.id == session_id) and target.status in ("playing", "paused"):
                     provider.app_volume(target, value)
+                    self._volume_target = (key, target, self._clock() + VOLUME_TARGET_S)
 
         if self._executor is not None:
             await asyncio.get_running_loop().run_in_executor(self._executor, apply)
@@ -318,14 +332,21 @@ class MediaController:
         *,
         apply_fullscreen: Callable[[VideoWindow], Awaitable[str]] | None = None,
     ) -> MediaStateMessage | None:
-        """Run one request; None when it was dropped (a query already running, or a flood)."""
+        """Run one request.
+
+        None when there is nothing to say: a query is already running, the queue is
+        full, or this seek was added to one that is still waiting (whose reply covers it).
+        """
         fullscreen = msg.action in FULLSCREEN_ACTIONS
         if fullscreen and (self._executor is None or self._find_video_window is None or apply_fullscreen is None):
             return fullscreen_reply("unavailable")
         if self._executor is None:
             return MediaStateMessage(available=False, result=None if msg.action == "query" else "unavailable")
+        if msg.action == "seek" and self._join_waiting_seek(msg):
+            return None
         if self._pending >= MAX_PENDING or (msg.action == "query" and self._query_busy) or (fullscreen and self._fullscreen_busy):
             return fullscreen_reply("busy") if fullscreen else None
+        seek = self._open_seek(msg)
         if msg.action == "query":
             self._query_busy = True
         if fullscreen:
@@ -333,7 +354,7 @@ class MediaController:
         self._pending += 1
         loop = asyncio.get_running_loop()
         try:
-            fut = loop.run_in_executor(self._executor, self._work, msg)
+            fut = loop.run_in_executor(self._executor, self._work, msg, seek)
             reply = await asyncio.wait_for(fut, self._timeout)
             if isinstance(reply, MediaStateMessage):
                 return reply
@@ -341,15 +362,52 @@ class MediaController:
             return fullscreen_reply(await apply_fullscreen(reply))
         except TimeoutError:
             log.warning("media %s timed out (an app is not responding)", msg.action)
-            return fullscreen_reply("failed") if fullscreen else MediaStateMessage(available=True, result="failed")
+            if fullscreen:
+                return fullscreen_reply("failed")
+            sent = self._sent
+            done = sent is not None and sent[0] is msg and sent[1]  # only the re-read was too slow
+            # Keep the last known players on the phone instead of emptying its media card.
+            return replace(self._last_state or MediaStateMessage(available=True),
+                           result="ok" if done else "failed")
         except RuntimeError:  # executor shut down while the server stops
             return fullscreen_reply("unavailable") if fullscreen else MediaStateMessage(available=False, result="unavailable")
         finally:
             self._pending -= 1
+            if seek is not None:
+                self._take_seek(msg, seek)  # cancelled before it started: leave nothing behind
             if msg.action == "query":
                 self._query_busy = False
             if fullscreen:
                 self._fullscreen_busy = False
+
+    # -- merging seek taps --------------------------------------------------------
+
+    def _join_waiting_seek(self, msg: MediaSessionMessage) -> bool:
+        with self._seek_lock:
+            waiting = self._seeks.get((msg.session, msg.follow_cursor))
+            if waiting is None:
+                return False
+            waiting[0] += msg.offset
+            return True
+
+    def _open_seek(self, msg: MediaSessionMessage) -> list[float] | None:
+        """Let later taps join this seek until it starts, or until another command is queued."""
+        if msg.action == "query":
+            return None
+        with self._seek_lock:
+            if msg.action != "seek":
+                self._seeks.clear()  # keep the order: a tap after "next" belongs to the next video
+                return None
+            entry = self._seeks[(msg.session, msg.follow_cursor)] = [msg.offset]
+            return entry
+
+    def _take_seek(self, msg: MediaSessionMessage, entry: list[float]) -> float:
+        """Close ``entry`` for further taps and return its total offset."""
+        with self._seek_lock:
+            key = (msg.session, msg.follow_cursor)
+            if self._seeks.get(key) is entry:
+                del self._seeks[key]
+            return max(-MAX_SEEK_OFFSET_S, min(MAX_SEEK_OFFSET_S, entry[0]))
 
     def close(self) -> None:
         ex, self._executor = self._executor, None
@@ -362,6 +420,7 @@ class MediaController:
 
     def _close_provider(self) -> None:
         provider, self._provider = self._provider, None
+        self._volume_target = self._last_state = None
         if provider is not None:
             try:
                 provider.close()
@@ -400,10 +459,12 @@ class MediaController:
                     fullscreen = window.fullscreen_state()
             except Exception:
                 log.debug("could not read video fullscreen state", exc_info=True)
-        return MediaStateMessage(available=True, sessions=tuple(sessions),
-                                 target=target.id if target else None, result=result,
-                                 can_target_fullscreen=self._find_video_window is not None,
-                                 video_fullscreen=fullscreen)
+        state = MediaStateMessage(available=True, sessions=tuple(sessions),
+                                  target=target.id if target else None, result=result,
+                                  can_target_fullscreen=self._find_video_window is not None,
+                                  video_fullscreen=fullscreen)
+        self._last_state = state
+        return state
 
     async def activate_jump(self, session: MediaSession) -> str | None:
         """Foreground the target window and activate a background tab on the media worker."""
@@ -496,8 +557,11 @@ class MediaController:
         except (TimeoutError, RuntimeError):
             return "cursor_only"
 
-    def _work(self, msg: MediaSessionMessage) -> MediaStateMessage | VideoWindow:
+    def _work(self, msg: MediaSessionMessage,
+              seek: list[float] | None = None) -> MediaStateMessage | VideoWindow:
         provider = self._ensure_provider()
+        if msg.action != "query":
+            self._volume_target = None  # the command may change which player is meant
         if msg.action in FULLSCREEN_ACTIONS:
             if provider is None or self._find_video_window is None:
                 return fullscreen_reply("unavailable")
@@ -549,15 +613,20 @@ class MediaController:
                     self._preactivated_jump = (match.id, activated_hwnd)
                     match = replace(match, monitor_center=center)
                 return MediaStateMessage(available=True, sessions=(match,), target=match.id)
-            state = self._snapshot(provider, None if msg.follow_cursor else msg.session, None)
+            requested = None if msg.follow_cursor else msg.session
             if msg.action == "query":
-                return state
-            target = next((s for s in state.sessions if s.id == state.target), None)
+                return self._snapshot(provider, requested, None)
+            # Volume and fullscreen state are only needed for the reply, not to find the target.
+            target = pick_target(order_sessions(self._sessions(provider)), requested)
             if target is None:
-                return replace(state, result="no_session")
+                return self._snapshot(provider, requested, "no_session")
             if not getattr(target, _NEEDS[msg.action]):
-                return replace(state, result="unsupported")
-            ok = provider.control(target.id, msg.action, msg.offset)
+                return self._snapshot(provider, requested, "unsupported")
+            offset = self._take_seek(msg, seek) if seek is not None else msg.offset
+            if seek is not None and offset == 0:  # one tap forward, one back
+                return self._snapshot(provider, target.id, "ok")
+            ok = provider.control(target.id, msg.action, offset)
+            self._sent = (msg, ok)
             log.debug("media %s -> %s: %s", msg.action, target.id, ok)
             if self._settle > 0:
                 time.sleep(self._settle)

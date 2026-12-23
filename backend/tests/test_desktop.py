@@ -505,6 +505,7 @@ def test_single_instance_ignores_wrong_request() -> None:
 class FakeRunKey:
     def __init__(self) -> None:
         self.values: dict[str, str] = {}
+        self.disabled: set[str] = set()  # switched off in Task Manager
         self.fail = False
 
     def get(self, name: str) -> str | None:
@@ -519,6 +520,12 @@ class FakeRunKey:
 
     def delete(self, name: str) -> None:
         self.values.pop(name, None)
+
+    def approved(self, name: str) -> bool:
+        return name not in self.disabled
+
+    def clear_approval(self, name: str) -> None:
+        self.disabled.discard(name)
 
 
 def test_launch_command_frozen_exe() -> None:
