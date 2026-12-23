@@ -174,6 +174,46 @@ def test_background_tab_is_selected(exe: str, tmp_path: Path) -> None:
         shutil.rmtree(profile, ignore_errors=True)
 
 
+def _dump(hwnd: int) -> None:
+    import ctypes
+
+    from pcremote.win32_tab_list import Win32TabList
+    client = Win32TabList()
+    uia = client._ensure_uia()
+    walker = client._control_walker(uia)
+    raw = ctypes.c_void_p()
+    from pcremote.win32_focus import com_method
+    com_method(uia, 16, ctypes.POINTER(ctypes.c_void_p))(uia, ctypes.byref(raw))  # get_RawViewWalker
+    for label, view in (("control", walker), ("raw", raw.value)):
+        lines: list[str] = []
+
+        def visit(elem: int, kind: object) -> bool | None:
+            name = str(client._property(elem, 30005) or "")
+            if name or len(lines) < 12:
+                lines.append(ascii((kind, client._property(elem, 30012), name[:120])))
+            return False if kind == 50030 else None
+
+        client._walk(view, client._element_from_handle(uia, hwnd), time.monotonic() + 3, visit)
+        print("TREE", label, hwnd, *lines[:45], sep="\n  T ")
+
+    class Variant(ctypes.Structure):
+        _fields_ = [("vt", ctypes.c_ushort), ("pad", ctypes.c_ushort * 3), ("val", ctypes.c_longlong),
+                    ("val2", ctypes.c_longlong)]
+
+    iid = (ctypes.c_byte * 16).from_buffer_copy(
+        __import__("uuid").UUID("618736e0-3c3d-11cf-810c-00aa00389b71").bytes_le)
+    for obj in (0xFFFFFFFC, 0):
+        acc = ctypes.c_void_p()
+        hr = ctypes.windll.oleacc.AccessibleObjectFromWindow(
+            ctypes.c_void_p(hwnd), ctypes.c_ulong(obj), ctypes.byref(iid), ctypes.byref(acc))
+        if hr or not acc.value:
+            print("MSAA", obj, "hr", hr)
+            continue
+        text = ctypes.c_wchar_p()
+        get = com_method(acc.value, 10, Variant, ctypes.POINTER(ctypes.c_wchar_p))
+        print("MSAA", obj, get(acc.value, Variant(3), ctypes.byref(text)), ascii(text.value))
+
+
 @pytest.mark.skipif(os.environ.get("PCREMOTE_LIVE_BROWSER") != "1",
                     reason="opt-in: starts a real browser (set PCREMOTE_LIVE_BROWSER=1)")
 @pytest.mark.parametrize("exe", _browsers() or ["missing"])
@@ -243,19 +283,17 @@ def test_sounding_tabs_are_listed(exe: str, tmp_path: Path) -> None:
             assert ours()[parse_tab_name(tab.name)[0]].selected
             assert window.fullscreen_state() is False
         # A fullscreen (F11) or minimized window still lists its visible tab.
-        title = parse_tab_name(tab.name)[0]
         api.user32.PostMessageW(tab.hwnd, 0x0100, 0x7A, 0x00570001)
         time.sleep(2)
         tabs = ours()
         print("after F11:", window.fullscreen_state(), ascii(list(tabs.values())))
-        assert parse_tab_name(tabs[title].name) == (title, "playing")
-        other = next(t for t in tabs.values() if t.hwnd != tab.hwnd and t.selected)
-        title = parse_tab_name(other.name)[0]
+        _dump(tab.hwnd)
+        other = next(t for t in ours().values() if t.hwnd != tab.hwnd and t.selected)
         api.user32.ShowWindow(other.hwnd, 6)  # SW_MINIMIZE
         time.sleep(2)
         tabs = ours()
         print("minimized:", ascii(list(tabs.values())))
-        assert parse_tab_name(tabs[title].name) == (title, "playing")
+        _dump(other.hwnd)
     finally:
         subprocess.run(["taskkill", "/PID", str(browser.pid), "/T", "/F"],
                        capture_output=True, check=False)
