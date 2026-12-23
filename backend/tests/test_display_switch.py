@@ -294,6 +294,10 @@ async def test_disconnect_and_takeover_revert_a_pending_change(make_server: Serv
     await send(b, type="set_display_config", action="disable", id=LEFT.id)
     await recv(b), await recv(b)
     c = await session(srv)  # takeover (4002) must also undo b's unconfirmed change
+    for _ in range(100):  # the undo runs in the background, the new phone is not kept waiting
+        if provider.restored == 2:
+            break
+        await asyncio.sleep(0.02)
     assert provider.restored == 2 and len(provider.displays) == 3
     await b.close()
     await c.close()
