@@ -21,7 +21,14 @@ from typing import Any
 from .autostart import Autostart
 from .autostart import is_supported as autostart_supported
 from .config import ServerConfig
-from .desktop import Runner, ServerStatus, ServerThread, SettingsActions, local_ipv4_addresses
+from .desktop import (
+    DISPLAY_RESTORE_STOP_TIMEOUT_S,
+    Runner,
+    ServerStatus,
+    ServerThread,
+    SettingsActions,
+    local_ipv4_addresses,
+)
 from .input_backend import InputBackend
 from .single_instance import INSTANCE_PORT, SingleInstance, notify_running_instance
 from .tray import start_tray
@@ -246,7 +253,14 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
                 tray.stop()
             except Exception:
                 pass
-        server.stop()
+        try:
+            root.withdraw()  # nothing to watch while the layout is being put back
+        except Exception:
+            pass
+        if server.needs_time() is True:
+            server.stop(timeout=DISPLAY_RESTORE_STOP_TIMEOUT_S)
+        else:
+            server.stop()
         try:
             root.destroy()
         except Exception:

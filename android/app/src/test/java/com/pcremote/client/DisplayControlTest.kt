@@ -7,7 +7,10 @@ import com.pcremote.client.data.InMemorySettingsStore
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.LoopbackMockTransport
 import com.pcremote.client.protocol.ClientMessage
+import com.pcremote.client.protocol.ConfirmDisplayChangeMessage
+import com.pcremote.client.protocol.DisplayChangePendingMessage
 import com.pcremote.client.protocol.DisplayInfo
+import com.pcremote.client.protocol.SetDisplayConfigMessage
 import com.pcremote.client.protocol.DisplaysMessage
 import com.pcremote.client.protocol.ErrorMessage
 import com.pcremote.client.protocol.FocusDisplayMessage
@@ -294,6 +297,62 @@ class DisplayControlTest {
         assertTrue(displayResultHint(displays.lastResult)!!.contains("gone"))
         assertNull(displayResultHint("ok"))
         assertNull(displayResultHint(null))
+    }
+
+    // ---- M5.3 display switching -------------------------------------------------------
+
+    @Test
+    fun switchMessages_matchWireContract() {
+        fun json(m: ClientMessage) = Json.parseToJsonElement(ProtocolJson.encodeToString(ClientMessage.serializer(), m))
+        assertEquals(
+            Json.parseToJsonElement("""{"type":"set_display_config","action":"only","id":"a-3"}"""),
+            json(SetDisplayConfigMessage("only", "a-3")),
+        )
+        assertEquals(
+            Json.parseToJsonElement("""{"type":"set_display_config","action":"extend_all"}"""),
+            json(SetDisplayConfigMessage("extend_all")),
+        )
+        assertEquals(
+            Json.parseToJsonElement("""{"type":"confirm_display_change","keep":false}"""),
+            json(ConfirmDisplayChangeMessage(false)),
+        )
+        val pending = ProtocolJson.decodeFromString(
+            ServerMessage.serializer(), """{"type":"display_change_pending","seconds":15}""",
+        )
+        assertEquals(DisplayChangePendingMessage(15), pending)
+    }
+
+    @Test
+    fun pendingChange_showsCountdown_andClearsOnConfirmedOrReverted() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        transport.simulateServerMessage(three)
+        runPending()
+        transport.clearSentMessages()
+
+        assertTrue(vm.switchDisplays("only", "a-3"))
+        assertEquals(listOf<ClientMessage>(SetDisplayConfigMessage("only", "a-3")),
+            transport.getSentMessages().filter { it is SetDisplayConfigMessage })
+
+        transport.simulateServerMessage(DisplayChangePendingMessage(15))
+        runPending()
+        var state = vm.uiState.value
+        assertEquals(15, state.displays.pendingRevertSeconds)
+        assertTrue(state.isDisplaySheetOpen) // Keep / Revert must be visible
+        assertFalse(vm.switchDisplays("extend_all")) // one change at a time
+
+        mainDispatcherRule.dispatcher.scheduler.advanceTimeBy(3_000)
+        runPending()
+        assertEquals(12, vm.uiState.value.displays.pendingRevertSeconds)
+
+        vm.confirmDisplayChange(false)
+        assertTrue(transport.getSentMessages().contains(ConfirmDisplayChangeMessage(false)))
+        transport.simulateServerMessage(three.copy(result = "reverted"))
+        runPending()
+        state = vm.uiState.value
+        assertNull(state.displays.pendingRevertSeconds)
+        assertTrue(displayResultHint(state.displays.lastResult)!!.contains("previous"))
+        assertTrue(vm.switchDisplays("extend_all")) // free again
     }
 
     // ---- layout map ------------------------------------------------------------------

@@ -19,7 +19,10 @@ import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.ClipboardResultMessage
 import com.pcremote.client.protocol.ConfigMessage
 import com.pcremote.client.protocol.DisplayInfo
+import com.pcremote.client.protocol.ConfirmDisplayChangeMessage
+import com.pcremote.client.protocol.DisplayChangePendingMessage
 import com.pcremote.client.protocol.DisplaysMessage
+import com.pcremote.client.protocol.SetDisplayConfigMessage
 import com.pcremote.client.protocol.ErrorMessage
 import com.pcremote.client.protocol.FocusDisplayMessage
 import com.pcremote.client.protocol.FocusIntent
@@ -84,6 +87,8 @@ data class DisplayUiState(
     val locked: String? = null,
     /** Result of the last display command. */
     val lastResult: String? = null,
+    /** Seconds left to keep or undo a just-applied display change; null = nothing pending. */
+    val pendingRevertSeconds: Int? = null,
     /** Counts results, so the same error twice is shown twice. */
     val resultCount: Int = 0,
 ) {
@@ -231,6 +236,12 @@ class RemoteViewModel(
         viewModelScope.launch { settingsStore.saveMediaVolumeTarget(target) }
     }
 
+    private var revertCountdown: Job? = null
+    private var answeringConfirm = false
+
+    /** Until when a sent display change blocks another one; an answer clears it earlier. */
+    private var switchInFlightUntilMs = 0L
+
     init {
         observeSettings()
         observeConnectionState()
@@ -292,9 +303,14 @@ class RemoteViewModel(
                             pcTextFieldFocused = false,
                             clipboardAvailable = connected?.clipboardText == true,
                             media = MediaUiState(pinnedSession = it.media.pinnedSession),
-                            displays = it.displays.copy(locked = null, displays = reportedDisplays),
+                            displays = it.displays.copy(locked = null, displays = reportedDisplays,
+                                pendingRevertSeconds = null),
                         )
                     }
+                    // The PC reverts by itself when the session ends.
+                    revertCountdown?.cancel()
+                    switchInFlightUntilMs = 0L
+                    answeringConfirm = false
                 }
                 if (newState is ConnectionState.PinRequired) candidatePin = null
                 previousConnectionState = newState
@@ -436,6 +452,9 @@ class RemoteViewModel(
                 }
                 if (msg is DisplaysMessage) {
                     onDisplays(msg)
+                }
+                if (msg is DisplayChangePendingMessage) {
+                    onDisplayChangePending(msg.seconds)
                 }
             }
         }
@@ -859,6 +878,8 @@ class RemoteViewModel(
     fun toggleDisplaySheet() = setDisplaySheetOpen(!_uiState.value.isDisplaySheetOpen)
 
     fun setDisplaySheetOpen(open: Boolean) {
+        // Keep / Revert must stay reachable until the PC has answered.
+        if (!open && _uiState.value.displays.pendingRevertSeconds != null) return
         leaveContext()
         if (open) {
             restoreMediaSessionId = null
@@ -956,7 +977,58 @@ class RemoteViewModel(
         }
     }
 
+
+    /** Switch the Windows display setup; the PC reverts it unless [confirmDisplayChange] follows. */
+    fun switchDisplays(action: String, id: String? = null): Boolean {
+        val d = _uiState.value.displays
+        if (!d.supported || !d.available || d.pendingRevertSeconds != null || clockMs() < switchInFlightUntilMs) return false
+        if (!sendTransportMessage(SetDisplayConfigMessage(action, id))) return false
+        switchInFlightUntilMs = clockMs() + 25_000L
+        _uiState.update { it.copy(displays = it.displays.copy(lastResult = null)) }
+        return true
+    }
+
+    /** Keep the changed layout, or undo it right now. */
+    fun confirmDisplayChange(keep: Boolean) {
+        if (_uiState.value.displays.pendingRevertSeconds == null) return
+        answeringConfirm = sendTransportMessage(ConfirmDisplayChangeMessage(keep))
+    }
+
+    private fun onDisplayChangePending(seconds: Int) {
+        revertCountdown?.cancel()
+        switchInFlightUntilMs = 0L
+        answeringConfirm = false
+        val total = seconds.coerceIn(1, 60)
+        _uiState.update {
+            it.copy(
+                isSettingsSheetOpen = false, isConnectionSheetOpen = false, // both would cover the buttons
+                isDisplaySheetOpen = true, // the screen may have gone dark: show Keep / Revert
+                isKeyboardSheetOpen = false, isMediaSheetOpen = false,
+                displays = it.displays.copy(pendingRevertSeconds = total, lastResult = null),
+            )
+        }
+        revertCountdown = viewModelScope.launch {
+            var left = total
+            while (left > 0) {
+                delay(1000)
+                left--
+                _uiState.update { s ->
+                    if (s.displays.pendingRevertSeconds == null) s
+                    else s.copy(displays = s.displays.copy(pendingRevertSeconds = left.takeIf { it > 0 }))
+                }
+            }
+        }
+    }
+
     private fun onDisplays(msg: DisplaysMessage) {
+        val finished = msg.result == "confirmed" || msg.result == "reverted" ||
+            (answeringConfirm && msg.result == "no_change")
+        if (msg.result != null) switchInFlightUntilMs = 0L
+        if (finished) {
+            answeringConfirm = false
+            revertCountdown?.cancel()
+            _uiState.update { it.copy(displays = it.displays.copy(pendingRevertSeconds = null)) }
+        }
         if (!msg.available && msg.result == "failed" && _uiState.value.displays.displays.isNotEmpty()) {
             _uiState.update { it.copy(displays = it.displays.copy(loading = false, lastResult = "failed",
                 resultCount = it.displays.resultCount + 1)) }

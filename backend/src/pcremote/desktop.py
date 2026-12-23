@@ -23,6 +23,7 @@ from .server import PcRemoteServer
 log = logging.getLogger("pcremote.desktop")
 
 STOP_TIMEOUT_S = 5.0
+DISPLAY_RESTORE_STOP_TIMEOUT_S = 25.0  # an unconfirmed display change is undone on quit
 RETRY_DELAYS_S = (5.0, 10.0, 20.0, 30.0)  # after a failed start; the last one repeats
 
 # pcremote.__main__.run: (cfg, backend, *, stop, on_ready) -> serve until ``stop`` is set
@@ -104,6 +105,11 @@ class ServerThread:
                     pass
         if thread is not None:
             thread.join(timeout)
+
+    def needs_time(self) -> bool:
+        """An unconfirmed display change is still being undone: quitting must wait for it."""
+        server = self.server
+        return server is not None and server.display_guard.pending
 
     def restart(self) -> None:
         """Apply settings that the server only reads at start. Blocks until the old one is gone."""
