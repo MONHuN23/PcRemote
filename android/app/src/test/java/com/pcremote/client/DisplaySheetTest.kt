@@ -434,4 +434,17 @@ class DisplaySheetTest {
         }
         assertOnlySelected(1, count = 3)
     }
+
+    @Test
+    fun fe22_sameErrorTwiceIsShownTwice() {
+        val shown = mutableStateOf(state.copy(lastResult = "failed", resultCount = 1))
+        composeRule.setContent {
+            PcRemoteTheme { DisplaySheet(shown.value, false, { true }, { _, _ -> true }, { _, _ -> }, {}) }
+        }
+        composeRule.onNodeWithTag("display_result").assertExists()
+        composeRule.mainClock.advanceTimeBy(5000)
+        composeRule.onNodeWithTag("display_result").assertDoesNotExist()
+        shown.value = shown.value.copy(resultCount = 2)
+        composeRule.onNodeWithTag("display_result").assertExists()
+    }
 }

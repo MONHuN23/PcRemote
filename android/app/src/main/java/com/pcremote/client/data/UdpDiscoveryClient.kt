@@ -5,6 +5,7 @@ import com.pcremote.client.protocol.DiscoverProbe
 import com.pcremote.client.protocol.DiscoveryMessage
 import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.protocol.ProtocolJson
+import com.pcremote.client.protocol.boundedHostname
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -65,7 +66,7 @@ class UdpDiscoveryClient(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val socketFactory: () -> DiscoverySocket = { DatagramDiscoverySocket() },
     private val broadcastAddressProvider: () -> List<InetAddress> = ::defaultBroadcastAddresses,
-    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
 
     suspend fun discover(timeoutMs: Long = 1500L): List<DiscoveredHost> = withContext(ioDispatcher) {
@@ -82,57 +83,67 @@ class UdpDiscoveryClient(
         socketFactory().use { socket ->
             socket.broadcast = true
 
-            for (addr in targets) {
-                try {
-                    val packet = DatagramPacket(probeBytes, probeBytes.size, addr, discoveryPort)
-                    socket.send(packet)
-                } catch (_: IOException) {
-                    // Ignore restricted/virtual/disconnected interface send failures.
-                } catch (_: SecurityException) {
-                    // Ignore interface permission errors so valid LAN adapters proceed.
+            fun probe() {
+                for (addr in targets) {
+                    try {
+                        val packet = DatagramPacket(probeBytes, probeBytes.size, addr, discoveryPort)
+                        socket.send(packet)
+                    } catch (_: IOException) {
+                        // Ignore restricted/virtual/disconnected interface send failures.
+                    } catch (_: SecurityException) {
+                        // Ignore interface permission errors so valid LAN adapters proceed.
+                    }
                 }
             }
 
-            val deadline = clockMs() + timeoutMs.coerceAtLeast(1L)
-            while (true) {
-                val remainingMs = deadline - clockMs()
-                if (remainingMs <= 0L) break
+            // Wi-Fi may drop a broadcast, so ask more than once.
+            val start = clockMs()
+            val total = timeoutMs.coerceAtLeast(1L)
+            val ends = PROBE_AT_MS.drop(1).filter { it < total } + total
+            for (end in ends) {
+                probe()
+                val deadline = start + end
+                while (discovered.size < MAX_RESULTS) {
+                    val remainingMs = deadline - clockMs()
+                    if (remainingMs <= 0L) break
 
-                socket.soTimeout = remainingMs.toInt().coerceAtLeast(1)
-                val buffer = ByteArray(2048)
-                val packet = DatagramPacket(buffer, buffer.size)
+                    socket.soTimeout = remainingMs.toInt().coerceAtLeast(1)
+                    val buffer = ByteArray(2048)
+                    val packet = DatagramPacket(buffer, buffer.size)
 
-                try {
-                    socket.receive(packet)
-                } catch (_: SocketTimeoutException) {
-                    break
-                } catch (_: IOException) {
-                    break
-                }
+                    try {
+                        socket.receive(packet)
+                    } catch (_: SocketTimeoutException) {
+                        break
+                    } catch (_: IOException) {
+                        break
+                    }
 
-                val payload = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
-                val msg = try {
-                    ProtocolJson.decodeFromString(DiscoveryMessage.serializer(), payload)
-                } catch (_: Exception) {
-                    continue
-                }
+                    val payload = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+                    val msg = try {
+                        ProtocolJson.decodeFromString(DiscoveryMessage.serializer(), payload)
+                    } catch (_: Exception) {
+                        continue
+                    }
 
-                if (msg is AnnounceReply &&
-                    msg.app == ProtocolConstants.APP_NAME &&
-                    msg.version == ProtocolConstants.PROTOCOL_VERSION
-                ) {
-                    val rawAddress = packet.address?.hostAddress ?: continue
-                    val cleanHost = rawAddress.substringBefore('%')
-                    val key = "$cleanHost:${msg.wsPort}"
-                    discovered.putIfAbsent(
-                        key,
-                        DiscoveredHost(
-                            host = cleanHost,
-                            port = msg.wsPort,
-                            hostname = msg.hostname,
-                            authRequired = msg.authRequired,
-                        ),
-                    )
+                    if (msg is AnnounceReply &&
+                        msg.app == ProtocolConstants.APP_NAME &&
+                        msg.version == ProtocolConstants.PROTOCOL_VERSION &&
+                        msg.wsPort in 1..65535
+                    ) {
+                        val rawAddress = packet.address?.hostAddress ?: continue
+                        val cleanHost = rawAddress.substringBefore('%')
+                        val key = "$cleanHost:${msg.wsPort}"
+                        discovered.putIfAbsent(
+                            key,
+                            DiscoveredHost(
+                                host = cleanHost,
+                                port = msg.wsPort,
+                                hostname = boundedHostname(msg.hostname),
+                                authRequired = msg.authRequired,
+                            ),
+                        )
+                    }
                 }
             }
         }
@@ -140,6 +151,9 @@ class UdpDiscoveryClient(
         discovered.values.toList()
     }
 }
+
+private const val MAX_RESULTS = 32
+private val PROBE_AT_MS = listOf(0L, 300L, 700L)
 
 fun defaultBroadcastAddresses(): List<InetAddress> {
     val byAddress = LinkedHashMap<String, InetAddress>()

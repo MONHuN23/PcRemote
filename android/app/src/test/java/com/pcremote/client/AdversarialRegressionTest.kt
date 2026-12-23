@@ -216,7 +216,7 @@ class AdversarialRegressionTest {
         val delayedSettings = MutableSharedFlow<AppSettings>(replay = 0)
         val store = object : SettingsStore {
             override val settings: Flow<AppSettings> = delayedSettings
-            override suspend fun saveLastHost(host: String, port: Int, pin: String?) = Unit
+            override suspend fun saveLastHost(host: String, port: Int, pin: String?, hostname: String?) = Unit
             override suspend fun saveShortcuts(value: List<KeyboardShortcut>) = Unit
             override suspend fun saveGestures(value: GesturePreferences) = Unit
             override suspend fun saveDragLock(enabled: Boolean) = Unit

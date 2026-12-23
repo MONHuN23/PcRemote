@@ -1,5 +1,9 @@
 package com.pcremote.client
 
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
@@ -222,5 +226,85 @@ class ConnectionSheetTest {
         port.performTextReplacement("")
         connect.performClick()
         assertEquals(listOf(9876), sent)
+    }
+
+    @Test
+    fun fe24_addressErrorIsShownWhileDisconnected() {
+        composeRule.setContent {
+            PcRemoteTheme {
+                ConnectionSheetContent(UiState(errorMessage = "Enter a valid host and port (1-65535)"), {}, { _, _, _ -> }, {}, {})
+            }
+        }
+        composeRule.onNodeWithTag("connection_error").assertTextContains("valid host", substring = true)
+    }
+
+    @Test
+    fun fe01_pastedAddressWithPortConnects() {
+        val sent = mutableListOf<Pair<String, Int>>()
+        composeRule.setContent {
+            PcRemoteTheme { ConnectionSheetContent(UiState(), {}, { h, p, _ -> sent += h to p }, {}, {}) }
+        }
+        composeRule.onNodeWithTag("manual_connection").performScrollTo().performClick()
+        val host = composeRule.onNodeWithTag("manual_host_input")
+        val connect = composeRule.onNodeWithTag("btn_manual_connect")
+        for (address in listOf(" 192.168.1.5:9880 ", "192.168.1.5", "fe80::1")) {
+            host.performScrollTo().performTextReplacement(address)
+            connect.performScrollTo().performClick()
+        }
+        assertEquals(listOf("192.168.1.5" to 9880, "192.168.1.5" to 9876, "fe80::1" to 9876), sent)
+        host.performScrollTo().performTextReplacement("192.168.1.5:99999")
+        connect.performScrollTo().assertIsNotEnabled()
+    }
+
+    @Test
+    fun sec03_noPinQuestionOffersBothAnswers() {
+        val answers = mutableListOf<String>()
+        composeRule.setContent {
+            PcRemoteTheme {
+                ConnectionSheetContent(
+                    UiState(connectionState = ConnectionState.NoPinConfirmation("TV-PC"), currentHost = "10.0.0.2"),
+                    {}, { _, _, _ -> }, {}, onDisconnect = { answers += "cancel" }, onAcceptNoPin = { answers += "accept" },
+                )
+            }
+        }
+        composeRule.onNodeWithTag("btn_reconnect").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn_accept_no_pin").performScrollTo().performClick()
+        composeRule.onNodeWithTag("btn_cancel_no_pin").performScrollTo().performClick()
+        assertEquals(listOf("accept", "cancel"), answers)
+    }
+
+    @Test
+    fun fe12_movedPcConnectsOnTap() {
+        val sent = mutableListOf<String>()
+        composeRule.setContent {
+            PcRemoteTheme {
+                ConnectionSheetContent(
+                    UiState(connectionState = ConnectionState.Reconnecting(4), currentHost = "10.0.0.2",
+                        movedHost = DiscoveredHost("10.0.0.9", 9876, "TV-PC", true)),
+                    {}, { h, _, _ -> sent += h }, {}, {},
+                )
+            }
+        }
+        composeRule.onNodeWithTag("moved_host").assertTextContains("TV-PC", substring = true)
+        composeRule.onNodeWithTag("btn_moved_host").performScrollTo().performClick()
+        assertEquals(listOf("10.0.0.9"), sent)
+    }
+
+    @Test
+    fun fe09_sliderSavesOnceOnRelease() {
+        val saved = mutableListOf<Float>()
+        composeRule.setContent {
+            PcRemoteTheme { SettingsSheetContent(UiState(), { saved += it }, {}, {}, {}, {}, {}) }
+        }
+        val slider = composeRule.onNodeWithTag("slider_sensitivity")
+        slider.performTouchInput {
+            down(center)
+            for (i in 1..8) moveBy(Offset(width / 20f, 0f))
+        }
+        composeRule.runOnIdle { assertEquals(emptyList<Float>(), saved) }
+        slider.performTouchInput { up() }
+        composeRule.runOnIdle { assertEquals(1, saved.size) }
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { it(2f) } // what TalkBack does
+        composeRule.runOnIdle { assertEquals(listOf(2f), saved.drop(1)) }
     }
 }

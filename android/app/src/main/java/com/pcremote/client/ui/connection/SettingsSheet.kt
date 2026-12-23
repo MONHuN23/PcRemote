@@ -85,10 +85,8 @@ fun SettingsSheetContent(
         }
         Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
             Heading("Touchpad")
-            Level("Pointer sensitivity", "%.2f×".format(Locale.ROOT, uiState.sensitivity),
-                uiState.sensitivity, .5f..2.5f, "slider_sensitivity", onSensitivityChange)
-            Level("Scroll speed", "%.2f×".format(Locale.ROOT, uiState.scrollSpeed),
-                uiState.scrollSpeed, .5f..2.5f, "slider_scroll_speed", onScrollSpeedChange)
+            ScaleSlider("Pointer sensitivity", uiState.sensitivity, "slider_sensitivity", onSensitivityChange)
+            ScaleSlider("Scroll speed", uiState.scrollSpeed, "slider_scroll_speed", onScrollSpeedChange)
             Toggle("Natural scrolling", "Content follows your fingers", "switch_natural_scroll",
                 uiState.naturalScroll, onNaturalScrollChange)
             Toggle("Haptic feedback", "Vibrate for taps, drags and controls", "switch_haptics",
@@ -255,4 +253,14 @@ private fun <T> GesturePicker(title: String, current: T, options: List<T>, label
                 Modifier.padding(horizontal = 16.dp), color = TextSecondary, style = Detail)
         }
     }
+}
+
+/** Shows the finger's value while dragging and saves once, on release. */
+@Composable
+private fun ScaleSlider(label: String, saved: Float, tag: String, save: (Float) -> Unit) {
+    var draft by remember { mutableStateOf<Float?>(null) }
+    val shown = draft ?: saved
+    Level(label, "%.2f×".format(Locale.ROOT, shown), shown, .5f..2.5f, tag,
+        change = { draft = it },
+        finish = { draft?.let(save); draft = null })
 }
