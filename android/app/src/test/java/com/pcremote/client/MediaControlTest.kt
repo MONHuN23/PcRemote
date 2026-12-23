@@ -102,6 +102,8 @@ class MediaControlTest {
         assertEquals(
             listOf(
                 """{"type":"media_session","action":"jump","session":"chrome.exe","offset":0.0}""",
+                """{"type":"media_session","action":"list_tabs","session":null,"offset":0.0}""",
+                """{"type":"media_session","action":"jump_tab","session":null,"offset":0.0}""",
                 """{"type":"media_session","action":"query","session":null,"offset":0.0}""",
                 """{"type":"media_session","action":"toggle_fullscreen","session":"chrome.exe","offset":0.0}""",
                 """{"type":"media_session","action":"exit_fullscreen","session":"chrome.exe","offset":0.0}""",

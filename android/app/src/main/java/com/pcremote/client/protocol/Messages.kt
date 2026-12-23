@@ -86,6 +86,12 @@ enum class MediaSessionAction {
     @SerialName("jump")
     JUMP,
 
+    @SerialName("list_tabs")
+    LIST_TABS,
+
+    @SerialName("jump_tab")
+    JUMP_TAB,
+
     @SerialName("query")
     QUERY,
 
@@ -259,7 +265,9 @@ data class PingMessage(
  * Control (or just [MediaSessionAction.QUERY]) a media session on the PC. [session] is an
  * id from the last [MediaStateMessage] and is required for targeted fullscreen.
  * [offset] is the relative jump in seconds for [MediaSessionAction.SEEK].
- * The server answers with a [MediaStateMessage].
+ * [tab] is an id from the last [MediaTabsMessage], for [MediaSessionAction.JUMP_TAB];
+ * [fullscreen] = true also makes that tab's video fullscreen.
+ * The server answers with a [MediaStateMessage], or a [MediaTabsMessage] for [MediaSessionAction.LIST_TABS].
  */
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -270,6 +278,10 @@ data class MediaSessionMessage(
     val offset: Float = 0f,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("follow_cursor") val followCursor: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val tab: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val fullscreen: Boolean = false,
 ) : ClientMessage
 
 /** Ask for the PC's displays (monitors / TV); the server answers with [DisplaysMessage]. */
@@ -466,6 +478,33 @@ data class MediaStateMessage(
     val canTargetFullscreen: Boolean = false,
     @SerialName("video_fullscreen")
     val videoFullscreen: Boolean? = null,
+    /** The PC can answer [MediaSessionAction.LIST_TABS] now (M7.9). */
+    @SerialName("can_list_tabs")
+    val canListTabs: Boolean = false,
+) : ServerMessage
+
+/** A browser tab with sound; [id] is valid until the next list. */
+@Serializable
+data class BrowserTab(
+    val id: String,
+    val app: String,
+    val title: String = "",
+    /** playing | muted (muted in the browser) */
+    val state: String = "playing",
+    /** The visible tab of its window. */
+    val selected: Boolean = false,
+    @SerialName("under_cursor") val underCursor: Boolean = false,
+    @SerialName("display_id") val displayId: String? = null,
+    @SerialName("display_name") val displayName: String? = null,
+)
+
+/** Reply to [MediaSessionAction.LIST_TABS]; [complete] = false when tabs may be missing. */
+@Serializable
+@SerialName("media_tabs")
+data class MediaTabsMessage(
+    val available: Boolean,
+    val complete: Boolean = true,
+    val tabs: List<BrowserTab> = emptyList(),
 ) : ServerMessage
 
 /** One active display on the PC; position and size are physical pixels on the Windows desktop. */

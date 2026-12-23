@@ -22,6 +22,7 @@ import com.pcremote.client.protocol.MediaMessage
 import com.pcremote.client.protocol.MediaSessionAction
 import com.pcremote.client.protocol.MediaSessionMessage
 import com.pcremote.client.protocol.MediaStateMessage
+import com.pcremote.client.protocol.MediaTabsMessage
 import com.pcremote.client.protocol.MouseButton
 import com.pcremote.client.protocol.MoveMessage
 import com.pcremote.client.protocol.PingMessage
@@ -198,6 +199,25 @@ class LiveBackendIntegrationTest {
             val jumped = displayReply(MediaSessionMessage(MediaSessionAction.JUMP, session = demo.id))
             assertEquals(tv.id, jumped.locked)
             assertTrue(jumped.displays.single { it.id == tv.id }.cursor)
+
+            // Browser tabs with sound: listed, then one in the background shown and made fullscreen.
+            assertTrue(state.canListTabs)
+            val tabsDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<MediaTabsMessage>().first() }
+            }
+            assertTrue(transport.send(MediaSessionMessage(MediaSessionAction.LIST_TABS)))
+            val tabs = tabsDeferred.await()
+            assertTrue(tabs.available && tabs.complete)
+            assertEquals(3, tabs.tabs.size)
+            val background = tabs.tabs.first { !it.selected }
+            val fullscreen = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<MediaStateMessage>().first() }
+            }
+            val shown = displayReply(MediaSessionMessage(MediaSessionAction.JUMP_TAB, tab = background.id,
+                fullscreen = true))
+            assertEquals("tab_activated", shown.jumpDetail)
+            assertEquals(background.displayId, shown.displays.single { it.cursor }.id)
+            assertEquals("fullscreen_ok", fullscreen.await().result)
             assertTrue(tv.canRename)
             val renamed = displayReply(RenameDisplayMessage(tv.id, "Living room"))
             assertEquals("ok", renamed.result)

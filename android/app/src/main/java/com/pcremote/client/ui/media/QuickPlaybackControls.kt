@@ -32,7 +32,7 @@ private fun playbackIcon(name: String, data: String): ImageVector =
         .build()
 
 internal val PlaybackPauseIcon = playbackIcon("Pause", "M9 5v14m6-14v14")
-private val EnterFullscreenIcon = playbackIcon("Enter fullscreen", "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5")
+internal val EnterFullscreenIcon = playbackIcon("Enter fullscreen", "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5")
 private val ExitFullscreenIcon = playbackIcon("Exit fullscreen", "M4 9h5V4m6 0v5h5m0 6h-5v5m-6 0v-5H4")
 internal val PlaybackJumpIcon = playbackIcon("Jump to Media",
     "M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M12 2v3m0 14v3M2 12h3m14 0h3")
@@ -43,13 +43,15 @@ internal fun QuickPlaybackControls(
     seekWidth: androidx.compose.ui.unit.Dp = 48.dp,
     wrap: Boolean = false,
     target: MediaSessionInfo,
-    sessions: List<MediaSessionInfo>,
+    media: MediaUiState,
     onJump: (String) -> Unit,
     fullscreen: Boolean?,
     onCommand: (MediaSessionAction, Float) -> Unit,
     onVideoKey: (KeyMessage) -> Unit,
     modifier: Modifier = Modifier,
     onAutoJump: (() -> Unit)? = null,
+    onOpenTabs: () -> Unit = {},
+    onJumpTab: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     Surface(
         modifier = modifier.testTag("quick_playback"),
@@ -90,7 +92,8 @@ internal fun QuickPlaybackControls(
                         tint = TextPrimary,
                     )
                 }
-                JumpToMedia(sessions, onAutoJump = onAutoJump, onJump = onJump)
+                JumpToMedia(media, onAutoJump = onAutoJump, onJump = onJump,
+                    onOpenTabs = onOpenTabs, onJumpTab = onJumpTab)
             }
             if (wrap) Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Row { main() }

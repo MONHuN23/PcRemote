@@ -74,6 +74,8 @@ fun MediaSheet(
     focusVideoForFullscreen: Boolean = false,
     onJumpMedia: (String) -> Boolean = { false },
     onAutoJumpMedia: (() -> Boolean)? = null,
+    onOpenMediaTabs: () -> Unit = {},
+    onJumpTab: (String, Boolean) -> Boolean = { _, _ -> false },
     volumeTarget: MediaVolumeTarget = MediaVolumeTarget.SYSTEM,
     onVolumeTargetChange: (MediaVolumeTarget) -> Unit = {},
     onAppVolume: (String, Int) -> Unit = { _, _ -> },
@@ -101,8 +103,7 @@ fun MediaSheet(
         val measure = widths()
         val compactMeasure = widths(Compact)
         val sessions = if (ready) media.sessions else emptyList()
-        val hasJumpChoice = sessions.count { it.isEligibleForJump } >= 2
-        val jumpExtra = if (hasJumpChoice) 49.dp else 0.dp
+        val jumpExtra = if (ready && media.hasJumpChoice) 49.dp else 0.dp
         val videoWidth = maxOf(48.dp, measure("Video") + 52.dp)
         val jumpWidth = maxOf(48.dp, measure("Jump") + 52.dp) + jumpExtra
         val jumpIconWidth = 48.dp + jumpExtra
@@ -111,6 +112,14 @@ fun MediaSheet(
         val autoJump: () -> Unit = {
             val ok = onAutoJumpMedia?.invoke() ?: false
             if (ok) tick()
+        }
+        val jumpButton: @Composable (String?) -> Unit = { label ->
+            if (ready) JumpToMedia(
+                media, label = label, panel = true,
+                onAutoJump = onAutoJumpMedia?.let { { autoJump() } }, onJump = jump,
+                onOpenTabs = onOpenMediaTabs,
+                onJumpTab = { id, fullscreen -> if (onJumpTab(id, fullscreen)) tick() },
+            )
         }
         val sendVideoKey: (KeyMessage) -> Unit = { if (onVideoKey(it)) tick() }
         val videoOpen = showVideoControls && connected && !blocked
@@ -134,24 +143,15 @@ fun MediaSheet(
             WorkPanel(workPanelModifier, header = {
                 if (spare >= 0.dp) Text("Media", Modifier.weight(1f), style = Title)
                 else Spacer(Modifier.weight(1f))
-                if (spare >= jumpWidth) JumpToMedia(
-                    sessions, label = "Jump", panel = true,
-                    onAutoJump = onAutoJumpMedia?.let { { autoJump() } }, onJump = jump,
-                )
-                else if (spare >= jumpIconWidth) JumpToMedia(
-                    sessions, panel = true,
-                    onAutoJump = onAutoJumpMedia?.let { { autoJump() } }, onJump = jump,
-                )
+                if (spare >= jumpWidth) jumpButton("Jump")
+                else if (spare >= jumpIconWidth) jumpButton(null)
                 VideoMenuButton(expanded = videoOpen, enabled = connected) {
                     showVideoControls = !showVideoControls
                 }
                 Close("btn_close_media", onClose)
             }) {
                 if (spare < 0.dp) Text("Media", style = Title)
-                if (spare < jumpIconWidth) JumpToMedia(
-                    sessions, label = "Jump to Media", panel = true,
-                    onAutoJump = onAutoJumpMedia?.let { { autoJump() } }, onJump = jump,
-                )
+                if (spare < jumpIconWidth) jumpButton("Jump to Media")
                 val message = when {
                     !connected -> "Connect to a PC"
                     !media.supported -> "Update PcRemote on the PC to control videos"

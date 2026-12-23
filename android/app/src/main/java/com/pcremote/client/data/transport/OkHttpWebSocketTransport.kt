@@ -10,6 +10,7 @@ import com.pcremote.client.protocol.ErrorMessage
 import com.pcremote.client.protocol.FocusMessage
 import com.pcremote.client.protocol.HelloMessage
 import com.pcremote.client.protocol.MediaStateMessage
+import com.pcremote.client.protocol.MediaTabsMessage
 import com.pcremote.client.protocol.MoveMessage
 import com.pcremote.client.protocol.PingMessage
 import com.pcremote.client.protocol.PongMessage
@@ -374,7 +375,8 @@ class OkHttpWebSocketTransport(
 
                     is PongMessage -> pingSentAtMs = null
 
-                    is ClipboardResultMessage, is FocusMessage, is MediaStateMessage, is DisplaysMessage,
+                    is ClipboardResultMessage, is FocusMessage, is MediaStateMessage,
+                    is MediaTabsMessage, is DisplaysMessage,
                     is com.pcremote.client.protocol.DisplayChangePendingMessage -> Unit
                 }
                 _incomingMessages.tryEmit(gen to msg)
