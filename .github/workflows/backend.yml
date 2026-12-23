@@ -24,12 +24,13 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
-      - run: python -m pip install --upgrade pip
-      - run: pip install -e ".[dev,gui]"
+      # Exact versions + hashes (see docs/backend/release.md, "Pinned packages").
+      - run: pip install --require-hashes -r requirements-build.txt
+      - run: pip install --no-deps --no-build-isolation -e .
       - name: Tests (window smoke test runs on a virtual display)
         run: |
           command -v xvfb-run >/dev/null || (sudo apt-get update && sudo apt-get install -y xvfb)
@@ -44,31 +45,33 @@ jobs:
         shell: pwsh
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
       - name: Stamp version from tag
         if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          $version = "${{ github.ref_name }}".Substring(1)
+          if ($env:TAG -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') { throw "Unexpected tag name" }
+          $version = $env:TAG.Substring(1)
           (Get-Content src/pcremote/__init__.py) -replace '__version__ = ".*"', "__version__ = `"$version`"" |
             Set-Content src/pcremote/__init__.py
           Get-Content src/pcremote/__init__.py
 
       - name: Install
         run: |
-          python -m pip install --upgrade pip
-          pip install ".[gui,media]" pyinstaller
+          pip install --require-hashes -r requirements-build.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pip install --no-deps --no-build-isolation .
 
-      - name: Focus detection, displays + desktop app tests on real Windows (read-only UIA/CCD, test registry value)
-        run: |
-          pip install pytest pytest-asyncio
-          python -m pytest -v tests/test_focus.py tests/test_win32_focus.py tests/test_win32_focus_live.py tests/test_desktop.py tests/test_media.py tests/test_win32_media_live.py tests/test_display.py tests/test_win32_display_live.py
+      - name: All tests on real Windows (fake input, read-only UIA/CCD, test registry value)
+        run: python -m pytest -v
 
       # Best effort: a runner may have no audio device or browser media session support.
-      - name: Media sessions with a real browser tab (pause / seek through Windows, no keystrokes)
+      - name: Real browser tabs (pause / seek through Windows, switch to a background tab; no keystrokes)
         continue-on-error: true
         env:
           PCREMOTE_LIVE_BROWSER: "1"
@@ -138,7 +141,7 @@ jobs:
             throw "PcRemote.exe smoke test failed"
           }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: PcRemote-windows
           path: backend/dist/PcRemote.exe
@@ -150,14 +153,17 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: PcRemote-windows
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
         run: |
-          TAG="${{ github.ref_name }}"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Unexpected tag name"; exit 1; }
+          sha256sum PcRemote.exe > PcRemote.exe.sha256
           PRERELEASE_FLAG=()
           if [[ "$TAG" == *-* ]]; then
             PRERELEASE_FLAG+=(--prerelease)
@@ -169,20 +175,21 @@ jobs:
           - Closing the window keeps PcRemote running in the system tray (bottom-right, near the clock). Use **Quit PcRemote** in the window or the tray menu to stop it. Starting the exe again just brings the window back.
           - "Start with Windows" in the window makes it start hidden in the tray when you sign in.
           - First run: Windows SmartScreen may say "Windows protected your PC" (the exe is not code-signed): click **More info -> Run anyway**. When Windows Firewall asks, allow access on **Private networks** so the phone can find and reach the PC (TCP 9876, UDP 9877).
+          - To check the download, compare `Get-FileHash PcRemote.exe` in PowerShell with `PcRemote.exe.sha256`.
           - Settings and the PIN are kept in `%APPDATA%\PcRemote\config.json`.
           - Optional flags (from a terminal or a shortcut): `--no-gui` (console only, no window), `--minimized` (start in the tray), `--no-pin`, `--dry-run`, `--verbose`, `--no-focus-detect` (don't open the phone keyboard automatically), `--no-media-control` (don't let the phone pause/seek browser videos).
           EOF
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             # Release already exists (created by hand or by the Android workflow): attach the exe.
-            gh release upload "$TAG" PcRemote.exe --clobber --repo "${{ github.repository }}"
+            gh release upload "$TAG" PcRemote.exe PcRemote.exe.sha256 --clobber --repo "$REPO"
           else
-            if ! gh release create "$TAG" PcRemote.exe \
-              --repo "${{ github.repository }}" \
+            if ! gh release create "$TAG" PcRemote.exe PcRemote.exe.sha256 \
+              --repo "$REPO" \
               --title "PcRemote $TAG" \
               --notes-file notes.md \
               --generate-notes \
               "${PRERELEASE_FLAG[@]}"; then
               # Handle race if the Android workflow created the release concurrently.
-              gh release upload "$TAG" PcRemote.exe --clobber --repo "${{ github.repository }}"
+              gh release upload "$TAG" PcRemote.exe PcRemote.exe.sha256 --clobber --repo "$REPO"
             fi
           fi
