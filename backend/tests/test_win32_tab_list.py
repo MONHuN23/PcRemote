@@ -62,7 +62,7 @@ class FakeBrowser:
         self.uia = FakeComObject({
             wt.SLOT_ELEMENT_FROM_HANDLE: self._fn(from_handle, void, out),
             wt.SLOT_GET_CONTROL_VIEW_WALKER: self._fn(get_walker, out),
-        })
+        }, size=24)
 
     @staticmethod
     def _fn(func: Any, *args: Any) -> Any:

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Container, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from .media import VideoWindow
 
 # Chromium appends these after the page title, translated, as "<title> - <text>" (en) or
-# "<title> – <text>" (hu, de). Order: split view, group, pinned, ONE alert, inactive/memory.
+# "<title> – <text>" (hu, de). A fullscreen Brave window adds " -- Brave". Order: split view, group, pinned, ONE alert, inactive/memory.
 _PLAYING = ("audio playing", "hanglejátszás", "audiowiedergabe")
 _MUTED = ("audio muted", "hang kikapcsolva", "stummgeschaltet")
 _PIP = ("video playing in picture-in-picture mode",
@@ -26,7 +26,7 @@ _PIP = ("video playing in picture-in-picture mode",
         "video wird im bild-im-bild-modus abgespielt")
 _STATES = {**dict.fromkeys(_PLAYING, "playing"), **dict.fromkeys(_MUTED, "muted"),
            **dict.fromkeys(_PIP, "playing")}
-_MARKER = re.compile(r" [-–] (" + "|".join(map(re.escape, _STATES)) + r")(?= [-–] |$)", re.IGNORECASE)
+_MARKER = re.compile(r" [-–] (" + "|".join(map(re.escape, _STATES)) + r")(?= (?:[-–]|--) |$)", re.IGNORECASE)
 _BEFORE_ALERT = re.compile(
     r" [-–] (?:pinned|kitűzve|angepinnt|part of unnamed group|név nélküli csoport tagja"
     r"|teil einer unbenannten gruppe|part of group .+|a\(z\) .+ csoport része|teil der gruppe .+)$",
@@ -155,10 +155,25 @@ class BrowserTabs(Protocol):
 
     def video_window(self, tab: RawTab) -> VideoWindow | None: ...
 
+    # Inside the visible page, only after the user asked for fullscreen:
+
+    def press_fullscreen(self, hwnd: int, skip: Container[tuple[int, ...]],
+                         allowed: Callable[[], bool]) -> tuple[int, ...] | None:
+        """Press the player's fullscreen button and return its id; None if there is none except
+        those in ``skip``. ``allowed`` is asked right before the press."""
+
+    def player_area(self, hwnd: int) -> tuple[int, int, int, int] | None: ...
+
+    def focus_player(self, hwnd: int) -> bool:
+        """Give the embedded page with the player the keyboard focus; False if there is none."""
+
 
 # ---- dry run ---------------------------------------------------------------------
 
 class _DemoWindow:
+    def __init__(self, page: int, full: set[int]) -> None:
+        self.page, self._full = page, full
+
     def activate(self) -> bool:
         return True
 
@@ -166,7 +181,7 @@ class _DemoWindow:
         return True
 
     def fullscreen_state(self) -> bool | None:
-        return False
+        return self.page in self._full
 
 
 class DemoBrowserTabs:
@@ -175,6 +190,7 @@ class DemoBrowserTabs:
     apps = frozenset({"PcRemote demo"})
 
     def __init__(self) -> None:
+        self._full: set[int] = set()
         self._displays = {1: MOCK_DISPLAYS[0], 2: MOCK_DISPLAYS[2]}
         self._tabs = [
             RawTab(1, 0, "Rain sounds for deep sleep - YouTube - Audio muted", True, app="Brave"),
@@ -190,6 +206,8 @@ class DemoBrowserTabs:
     def select(self, tab: RawTab) -> RawTab | None:
         found = refind(tab, [t for t in self._tabs if t.hwnd == tab.hwnd])
         if found is not None:
+            if not found.selected:
+                self._full.discard(found.hwnd)
             self._tabs = [replace(t, selected=t == found) if t.hwnd == found.hwnd else t
                           for t in self._tabs]
         return found
@@ -205,4 +223,17 @@ class DemoBrowserTabs:
         return True
 
     def video_window(self, tab: RawTab) -> VideoWindow | None:
-        return _DemoWindow()
+        return _DemoWindow(tab.hwnd, self._full)
+
+    def press_fullscreen(self, hwnd: int, skip: Container[tuple[int, ...]],
+                         allowed: Callable[[], bool]) -> tuple[int, ...] | None:
+        if not allowed():
+            return None
+        self._full.add(hwnd)
+        return (hwnd,)
+
+    def player_area(self, hwnd: int) -> tuple[int, int, int, int] | None:
+        return None
+
+    def focus_player(self, hwnd: int) -> bool:
+        return False

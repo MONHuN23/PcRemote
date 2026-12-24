@@ -13,7 +13,7 @@ import logging
 import time
 from collections import deque
 from collections.abc import Callable, Container, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .browser_tabs import RawTab, TabScan, parse_tab_name, refind
 from .media import VideoWindow
@@ -34,6 +34,9 @@ from .win32_video import (
     is_fullscreen,
     send_alt_key,
 )
+
+if TYPE_CHECKING:
+    from .win32_page import Win32Page
 
 log = logging.getLogger("pcremote.win32_tab_list")
 
@@ -227,12 +230,12 @@ class Win32TabList(Win32TabFinder):
                 com_release(elem)
             com_release(walker)
 
-    def focus_page(self, hwnd: int) -> bool:
-        """Give the visible page the keyboard focus. Only for a window in the foreground."""
+    def visible_page(self, hwnd: int) -> int | None:
+        """The document of the visible tab (the caller releases it); waits a moment for it."""
         uia = self._ensure_uia()
         walker = self._control_walker(uia) if uia is not None else None
         if uia is None or walker is None:
-            return False
+            return None
         pages: list[int] = []
 
         def visit(elem: int, control_type: Any) -> bool | None:
@@ -254,15 +257,33 @@ class Win32TabList(Win32TabFinder):
                 self._walk(walker, root, end, visit)
                 if not pages:
                     self._sleep(0.05)
-            return bool(pages) and com_method(pages[0], SLOT_SET_FOCUS)(pages[0]) >= 0
+            return pages[0] if pages else None
         finally:
-            for elem in pages:
-                com_release(elem)
             com_release(walker)
+
+    def focus_page(self, hwnd: int) -> bool:
+        """Give the visible page the keyboard focus. Only for a window in the foreground."""
+        page = self.visible_page(hwnd)
+        if page is None:
+            return False
+        try:
+            return com_method(page, SLOT_SET_FOCUS)(page) >= 0
+        finally:
+            com_release(page)
 
 
 def _add_ref(obj: int) -> None:
     com_method(obj, 1)(obj)  # IUnknown::AddRef; its result is a count, not an HRESULT
+
+
+def _with_page(use: Callable[[Win32Page], Any]) -> Any:
+    from .win32_page import Win32Page
+
+    page = Win32Page()
+    try:
+        return use(page)
+    finally:
+        page.close()
 
 
 class Win32BrowserTabs:
@@ -307,7 +328,17 @@ class Win32BrowserTabs:
         finally:
             finder.close()
 
+    def press_fullscreen(self, hwnd: int, skip: Container[tuple[int, ...]],
+                         allowed: Callable[[], bool]) -> tuple[int, ...] | None:
+        return _with_page(lambda page: page.press_fullscreen(hwnd, skip, allowed))
+
+    def player_area(self, hwnd: int) -> tuple[int, int, int, int] | None:
+        return _with_page(lambda page: page.player_area(hwnd))
+
+    def focus_player(self, hwnd: int) -> bool:
+        return _with_page(lambda page: page.focus_player(hwnd))
+
     def video_window(self, tab: RawTab) -> VideoWindow | None:
         api = _window_api()
         title = parse_tab_name(tab.name)[0]
-        return MatchedVideoWindow(api, tab.hwnd, api.pid(tab.hwnd), title, tab.app == "Edge")
+        return MatchedVideoWindow(api, tab.hwnd, api.pid(tab.hwnd), title, tab.app)

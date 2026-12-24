@@ -50,15 +50,38 @@ For a playing session of a Chromium browser, Jump first looks through the tabs o
 
 A browser has one media session, so the session list can't tell two playing videos apart. The tab strip can: Chromium adds "Audio playing" (translated) to the accessible name of a tab with sound.
 
-* `browser_tabs.py` is the part without Windows: `parse_tab_name` (English, Hungarian and German markers; with other languages the speaker icon decides), `sounding_tabs`, `refind` and `tab_of_session`. `win32_tab_list.py` reads the windows of Brave, Chrome, Edge, Vivaldi and Opera with UI Automation and never looks inside web pages.
+* `browser_tabs.py` is the part without Windows: `parse_tab_name` (English, Hungarian and German markers; with other languages the speaker icon decides), `sounding_tabs`, `refind` and `tab_of_session`. `win32_tab_list.py` reads the windows of Brave, Chrome, Edge, Vivaldi and Opera with UI Automation. The list never looks inside web pages.
 * `list_tabs` runs only when the phone opens the Jump list. Limits: 0.8 s per window, 2 s in all. Measured: 22 tabs in four Brave windows took 0.17 s. Only tabs with sound are sent. Names of silent tabs stay on the PC and out of the log.
-* A minimized or fullscreen window hides its tab strip. Its visible tab is still found, by the name of the window's root view. Its background tabs can't be seen. `complete` is `false` if a browser plays something that no visible tab matches.
-* `jump_tab` finds the tab again by its runtime id, else by an unambiguous title, and refuses to guess. Order: select the tab, move the pointer (lock rules as above), bring the window forward, focus the page, then F if fullscreen was asked for. A phone that is replaced meanwhile stops the rest.
+* A minimized or fullscreen window hides its tab strip. Its visible tab is still found, by the name of the window's root view (in fullscreen Brave "Title – Hanglejátszás -- Brave"). Its background tabs can't be seen. `complete` is `false` if a browser plays something that no visible tab matches.
+* `jump_tab` finds the tab again by its runtime id, else by an unambiguous title, and refuses to guess. Order: select the tab, move the pointer (lock rules as above), bring the window forward, focus the page, then the [fullscreen steps](#fullscreen-in-any-web-player-m710) if asked for. A phone that is replaced meanwhile stops the rest.
 * The page gets the focus for two reasons: F would otherwise go to the address bar, and the browser moves its media session to that tab, so ±15 s and pause act on it.
 
 ### Targeted fullscreen
 
-Multiple sources automatically enable targeted fullscreen on supported PCs. With one source the phone can opt in to targeting **Toggle fullscreen** and **Exit fullscreen** at the selected media session. `win32_video.py` matches the session title to a visible, non-minimized window belonging to the reported browser. The video tab needs to be selected in that window. The resolver runs on the media worker. Activation uses the same focus fallbacks as Jump and can take about half a second, so it must not run on the event loop. The server verifies that the phone still owns the session and that Windows foregrounded the matched window before sending F or Esc. A missing match, duplicate match or refused activation returns a status for the phone to show. The window stays on its current display and the pointer stays in place.
+Multiple sources automatically enable targeted fullscreen on supported PCs. With one source the phone can opt in to targeting **Toggle fullscreen** and **Exit fullscreen** at the selected media session. `win32_video.py` matches the session title to a visible, non-minimized window belonging to the reported browser. The video tab needs to be selected in that window. The resolver runs on the media worker. Activation uses the same focus fallbacks as Jump and can take about half a second, so it must not run on the event loop. The server verifies that the phone still owns the session and that Windows foregrounded the matched window before it presses anything. A missing match, duplicate match or refused activation returns a status for the phone to show. The window stays on its current display.
+
+A site can tell Windows another title than the page's (Videa does), so no caption matches. For an explicit fullscreen command only, the visible tab with sound is then used, if there is exactly one.
+
+### Fullscreen in any web player (M7.10)
+
+PcRemote looks inside a web page only after a fullscreen tap, never while polling. Nothing read there is logged or sent to the phone. There are no rules for single sites.
+
+| Module | Job |
+| :--- | :--- |
+| `fullscreen_button.py` | Pure rules: which elements are a fullscreen button, where the player is, which embedded page it is in |
+| `win32_page.py` | The search below the visible page (one cached UI Automation call), the press, the focus of a frame |
+| `fullscreen_flow.py` | The order of the steps, the waits and the stop rules |
+
+1. Already fullscreen: press nothing. (The quick button sends Esc instead.)
+2. Press the player's button, at most two different ones for one tap.
+3. No button: move the pointer onto the player, wait 0.25 s for its controls and look again. Not with a mouse button held or if the cursor lock excludes the player. After the quick button the pointer goes back, unless it was moved meanwhile.
+4. Send F to the player's embedded page, then to the main page. Never into a text field.
+
+Every step needs the window in front with the same caption and the same phone, and is checked with `is_fullscreen`. A press that opens an ad ends the flow, and a second tap usually works. The limit is 6 s. The permission is asked again on the worker right before each press, so a late worker presses nothing. Firefox keeps the plain F.
+
+`is_fullscreen` also accepts a window 1 px shorter than its display: Brave does that while another window on that display is active.
+
+Known limits: a button that UI Automation can't see (`aria-hidden`, `visibility: hidden`, a canvas) on a site without an F shortcut fails. A site may also forbid fullscreen for an embedded player.
 
 Media snapshots can report `video_fullscreen` for their target. The backend checks the matched window's frame and its bounds against that window's own display. A read performs no activation. If the window cannot be matched or measured, the snapshot omits fullscreen state. [Chromium fullscreen window behavior](https://chromium.googlesource.com/chromium/src/+/lkgr/ui/views/win/fullscreen_handler.cc)
 
@@ -104,9 +127,10 @@ Media snapshots can report `video_fullscreen` for their target. The backend chec
 | `MediaSession(...)`, `MediaStateMessage(available, sessions, target, result)` | `protocol.py` | Reply data |
 | `MediaProvider` (Protocol: `sessions()`, `control(id, action, offset)`, `close()`) | `media.py` | Blocking OS seam |
 | `BrowserTab(...)`, `MediaTabsMessage(available, tabs, complete)` | `protocol.py` | Reply to `list_tabs` |
-| `BrowserTabs` (Protocol: `apps`, `scan()`, `select(tab)`, `monitor(hwnd)`, `activate(hwnd)`, `focus_page(hwnd)`, `video_window(tab)`) | `browser_tabs.py` | Blocking OS seam for tabs |
+| `BrowserTabs` (Protocol: `apps`, `scan()`, `select(tab)`, `monitor(hwnd)`, `activate(hwnd)`, `focus_page(hwnd)`, `video_window(tab)`, `press_fullscreen(hwnd, skip, allowed)`, `player_area(hwnd)`, `focus_player(hwnd)`) | `browser_tabs.py` | Blocking OS seam for tabs |
 | `Win32BrowserTabs` / `DemoBrowserTabs` | `win32_tab_list.py` / `browser_tabs.py` | Windows / `--dry-run` tabs |
-| `MediaController(provider_factory, *, tabs, timeout, settle_delay, retry_after)` | `media.py` | `await handle(msg)`, `list_tabs()`, `select_tab(id)`, `activate_tab(jump)`, `warm_up()`, `close()` |
+| `MediaController(provider_factory, *, tabs, timeout, settle_delay, retry_after)` | `media.py` | `await handle(msg)`, `list_tabs()`, `select_tab(id)`, `activate_tab(jump)`, `on_page(step, *args)`, `warm_up()`, `close()` |
+| `enter_fullscreen(window, steps)` | `fullscreen_flow.py` | The fullscreen steps; `PageSteps` is what they need from the server |
 | `pick_target`, `order_sessions`, `extrapolate_position`, `seek_target`, `friendly_app_name` | `media.py` | Pure helpers |
 | `DemoMediaProvider` | `media.py` | `--dry-run` session |
 | `WinRtMediaProvider` | `win32_media.py` | Windows implementation |

@@ -15,6 +15,10 @@ from pcremote.browser_tabs import RawTab, parse_tab_name, refind, sounding_tabs,
     ("Clip - Part of group TV - Pinned - Audio playing - Memory usage - 312 MB", ("Clip", "playing")),
     ("How Audio playing works - Blog", ("How Audio playing works - Blog", None)),
     ("Film - Video playing in picture-in-picture mode", ("Film", "playing")),
+    # real, a fullscreen Brave window's root view
+    ("PcRemote teszt B - YouTube – Hanglejátszás -- Brave", ("PcRemote teszt B - YouTube", "playing")),
+    ("Cat - Audio playing -- Brave", ("Cat", "playing")),
+    ("Cat – Hang kikapcsolva -- Brave", ("Cat", "muted")),
     ("", ("", None)),
 ])
 def test_parse_tab_name(name: str, expected: tuple[str, str | None]) -> None:

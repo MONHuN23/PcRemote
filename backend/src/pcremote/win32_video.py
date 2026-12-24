@@ -82,13 +82,18 @@ class MatchedVideoWindow:
     hwnd: int
     pid: int
     title: str
-    edge: bool = False  # also accept Edge's "and 3 more pages" caption
+    app: str = ""
+
+    @property
+    def page(self) -> int | None:
+        return self.hwnd if self.app in CHROMIUM_APPS else None
 
     def _still_matches(self) -> bool:
         caption = self.api.title(self.hwnd)
         return self.api.pid(self.hwnd) == self.pid and (
             _title_matches(caption, self.title)
-            or (self.edge and _edge_title_matches(caption, self.title)))
+            # "and 3 more pages"
+            or (self.app == "Edge" and _edge_title_matches(caption, self.title)))
 
     def activate(self) -> bool:
         """Same focus fallbacks as Jump. Can wait ~0.5 s: don't call it on the event loop."""
@@ -123,7 +128,9 @@ def is_fullscreen(hwnd: int, api: _WindowApi) -> bool | None:
     screen = info.rcMonitor
     return (
         bounds.left == screen.left and bounds.top == screen.top
-        and bounds.right == screen.right and bounds.bottom == screen.bottom
+        and bounds.right == screen.right
+        # Brave makes it 1 px shorter while another window on that display is active.
+        and bounds.bottom in (screen.bottom, screen.bottom - 1)
     )
 
 
@@ -260,7 +267,7 @@ def _find_window(session: MediaSession, executable: str | None, api: Any) -> Mat
             if pid and ((executable and api.executable(pid) == executable)
                         or (package and api.app_id(pid) == package)):
                 (matches if exact else edge_matches).append(
-                    MatchedVideoWindow(api, hwnd, pid, session.title, edge))
+                    MatchedVideoWindow(api, hwnd, pid, session.title, session.app))
         return len(matches) < 2
 
     completed = user32.EnumWindows(inspect, 0)

@@ -84,6 +84,11 @@ class Desk:
         self.places = {10: MAIN, 20: TV}
         self.gate: threading.Event | None = None
         self.scans = 0
+        self.wins: tuple[Any, ...] | None = ("key", "f", ())  # the step that makes it fullscreen
+        self.buttons = 0  # fullscreen buttons in the page
+        self.area: tuple[int, int, int, int] | None = None
+        self.frame = False
+        self.before_press: Any = None
         self.tabs = [
             RawTab(10, 0, "Mail", True, runtime_id=(1,), app="Brave"),
             RawTab(10, 1, "Rain - Audio muted", False, runtime_id=(2,), app="Brave"),
@@ -115,6 +120,25 @@ class Desk:
         self.log.append(("focus", hwnd))
         return True
 
+    def press_fullscreen(self, hwnd: int, skip: Any, allowed: Any) -> tuple[int, ...] | None:
+        if self.before_press is not None:
+            self.before_press()
+        for n in range(self.buttons):
+            if (n,) not in skip:
+                if not allowed():
+                    return None
+                self.log.append(("press", n))
+                return (n,)
+        return None
+
+    def player_area(self, hwnd: int) -> tuple[int, int, int, int] | None:
+        return self.area
+
+    def focus_player(self, hwnd: int) -> bool:
+        if self.frame:
+            self.log.append(("frame", hwnd))
+        return self.frame
+
     def video_window(self, tab: RawTab) -> Any:
         return FakeWindow(self, tab.hwnd)
 
@@ -122,6 +146,7 @@ class Desk:
 class FakeWindow:
     def __init__(self, desk: Desk, hwnd: int) -> None:
         self.desk, self.hwnd = desk, hwnd
+        self.page = hwnd
 
     def activate(self) -> bool:
         return self.desk.activate(self.hwnd)
@@ -130,6 +155,8 @@ class FakeWindow:
         return self.desk.foreground == self.hwnd
 
     def fullscreen_state(self) -> bool | None:
+        if self.desk.wins in self.desk.log:
+            return True
         return self.desk.full.pop(0) if len(self.desk.full) > 1 else self.desk.full[0]
 
 
@@ -150,7 +177,7 @@ def jump(tab: str, **fields: Any) -> dict[str, Any]:
 
 
 def steps(log: list[Any]) -> list[str]:
-    return [e[0] for e in log if e[0] in ("select", "warp", "activate", "focus", "key")]
+    return [e[0] for e in log if e[0] in ("select", "warp", "activate", "focus", "press", "frame", "key")]
 
 
 # ---- list --------------------------------------------------------------------------
@@ -215,7 +242,7 @@ async def test_jump_tab_order_and_replies() -> None:
     srv, _, log = await start()
     try:
         _, moved, full = await _session_frames(srv, LIST, jump("1-2", fullscreen=True), replies=3)
-        assert steps(log) == ["select", "warp", "activate", "focus", "key"]
+        assert steps(log) == ["select", "warp", "activate", "focus", "focus", "key"]
         assert ("select", 20, 0) in log and ("warp", *display_center(TV)) in log
         assert log[-1][:2] == ("key", "f")
         assert moved["type"] == "displays" and moved["result"] == "ok"
@@ -420,5 +447,10 @@ async def test_dry_run_tabs_can_be_listed_and_jumped_to() -> None:
         assert isinstance(shown, TabJump) and shown.center == display_center(TV) and not shown.was_selected
         again = await controller.list_tabs()
         assert again is not None and [t.selected for t in again.tabs] == [True, False, True]
+        assert shown.window is not None and shown.window.fullscreen_state() is False
+        assert await controller.on_page("press_fullscreen", shown.hwnd, (), lambda: True)
+        assert shown.window.fullscreen_state() is True
+        assert await controller.select_tab(again.tabs[1].id) is not None  # another tab ends it
+        assert shown.window.fullscreen_state() is False
     finally:
         controller.close()

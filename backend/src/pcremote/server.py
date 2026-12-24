@@ -39,6 +39,8 @@ from .display_backend import (
 )
 from .focus import DEFAULT_CHECK_DELAYS, FocusProbe, FocusWatcher
 from .focus_rules import effective_popup_mode, is_popup_shortcut, is_text_input
+from .fullscreen_button import Rect, center
+from .fullscreen_flow import enter_fullscreen
 from .input_backend import InputBackend
 from .clipboard import Clipboard, ClipboardWorker
 from .media import MediaController, VideoWindow, fullscreen_reply
@@ -142,6 +144,42 @@ BACKGROUND_MESSAGES = (ClipboardGetMessage, ClipboardSetMessage, MediaSessionMes
 _Located = TypeVar("_Located", MediaSession, BrowserTab)
 
 
+class _PageSteps:
+    """``fullscreen_flow.PageSteps`` for one request of the phone."""
+
+    def __init__(self, server: PcRemoteServer, conn: ServerConnection, hwnd: int, check_text: bool) -> None:
+        self._server, self._conn, self._hwnd, self._check_text = server, conn, hwnd, check_text
+        self._pointer: tuple[tuple[int, int], tuple[int, int] | None] | None = None  # before, after
+
+    def alive(self) -> bool:
+        return self._server.active is self._conn
+
+    async def on_page(self, step: str, *args: Any) -> Any:
+        return await self._server.media.on_page(step, self._hwnd, *args)
+
+    def hover(self, area: Rect) -> bool:
+        inp, lock, (x, y) = self._server.input, self._server._lock_rect, center(area)
+        if self._server._holding or (lock is not None and not contains(lock, x, y)):
+            return False
+        before = inp.cursor_position()
+        inp.warp_cursor(x, y)
+        inp.move_cursor_pixels(4, 4)  # the pointer may have been there already
+        if before is not None:
+            self._pointer = before, inp.cursor_position()
+        return True
+
+    def restore_pointer(self) -> None:
+        """Undo ``hover``, unless the pointer was moved since then."""
+        if self._pointer is not None and self.alive() and self._server._cursor_position() == self._pointer[1]:
+            self._server.input.warp_cursor(*self._pointer[0])
+
+    async def typing(self) -> bool:
+        return self._check_text and await self._server._typing()
+
+    def send_f(self) -> None:
+        self._server.input.send_key("f", [])
+
+
 class PcRemoteServer:
     """Single-active-session remote control server."""
 
@@ -182,6 +220,7 @@ class PcRemoteServer:
         self._holding: set[str] = set()  # mouse buttons the phone holds down
         self._hold_task: asyncio.Task[None] | None = None
         self._drag_px = 0  # distance moved since a button went down
+        self._entering_fullscreen = False
         self._server: Server | None = None
         self._bg: set[asyncio.Task[None]] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -690,9 +729,11 @@ class PcRemoteServer:
             return
 
         async def fullscreen(window: VideoWindow) -> str:
-            key = "f" if msg.action == "toggle_fullscreen" else "escape"
-            return await self._send_fullscreen_key(
-                conn, window, key, check_text=self.keyboard_popup_mode != "disabled")
+            check_text = self.keyboard_popup_mode != "disabled"
+            if msg.action == "toggle_fullscreen":
+                if window.page is None or not window.fullscreen_state():
+                    return await self._enter_fullscreen(conn, window, check_text=check_text, keep_pointer=True)
+            return await self._send_fullscreen_key(conn, window, "escape", check_text=False)
 
         state = await self.media.handle(msg, apply_fullscreen=fullscreen)
         if msg.action == "jump" and self.active is conn:
@@ -715,6 +756,25 @@ class PcRemoteServer:
             if self.active is conn:
                 await self._send_quietly(conn, state)
 
+    async def _bring_forward(self, conn: ServerConnection, window: VideoWindow) -> bool:
+        async with asyncio.timeout(FULLSCREEN_ACTIVATE_TIMEOUT_S):
+            activated = (not window.is_foreground()
+                         and await asyncio.to_thread(window.activate))
+        if activated:
+            deadline = asyncio.get_running_loop().time() + 0.35
+            while self.active is conn and not window.is_foreground():
+                if asyncio.get_running_loop().time() >= deadline:
+                    break
+                await asyncio.sleep(0.015)
+        return self.active is conn and window.is_foreground()
+
+    async def _typing(self) -> bool:
+        """A text field has the focus, e.g. the search box: a letter would be typed there."""
+        if self.focus is None:
+            return False
+        info = await asyncio.to_thread(self.focus.query_now, FOCUS_QUERY_TIMEOUT_S)
+        return info is not None and is_text_input(info)
+
     async def _send_fullscreen_key(
         self, conn: ServerConnection, window: VideoWindow, key: str, *, check_text: bool,
     ) -> str:
@@ -724,21 +784,11 @@ class PcRemoteServer:
         if self.active is not conn:
             return "failed"
         try:
-            async with asyncio.timeout(FULLSCREEN_ACTIVATE_TIMEOUT_S):
-                activated = (not window.is_foreground()
-                             and await asyncio.to_thread(window.activate))
-            if activated:
-                deadline = asyncio.get_running_loop().time() + 0.35
-                while self.active is conn and not window.is_foreground():
-                    if asyncio.get_running_loop().time() >= deadline:
-                        break
-                    await asyncio.sleep(0.015)
-            if self.active is not conn or not window.is_foreground():
+            if not await self._bring_forward(conn, window):
                 return "focus_denied"
-            if key == "f" and check_text and self.focus is not None:
-                info = await asyncio.to_thread(self.focus.query_now, FOCUS_QUERY_TIMEOUT_S)
-                if info is not None and is_text_input(info):
-                    return "failed"  # e.g. the search box: the letter would be typed there
+            if key == "f" and check_text:
+                if await self._typing():
+                    return "failed"
                 if self.active is not conn or not window.is_foreground():
                     return "focus_denied"
             self.input.send_key(key, [])
@@ -747,8 +797,32 @@ class PcRemoteServer:
             log.debug("could not send fullscreen shortcut", exc_info=True)
             return "failed"
 
+    async def _enter_fullscreen(
+        self, conn: ServerConnection, window: VideoWindow, *, check_text: bool, keep_pointer: bool,
+    ) -> str:
+        """Make the window's video fullscreen; returns the ``fullscreen_*`` outcome."""
+        if window.page is None:  # not a browser whose pages we can search
+            return await self._send_fullscreen_key(conn, window, "f", check_text=check_text)
+        if self._entering_fullscreen:
+            return "busy"
+        if self.active is not conn:
+            return "failed"
+        self._entering_fullscreen = True
+        steps = _PageSteps(self, conn, window.page, check_text)
+        try:
+            if not await self._bring_forward(conn, window):
+                return "focus_denied"
+            return await enter_fullscreen(window, steps)
+        except Exception:
+            log.debug("could not make the video fullscreen", exc_info=True)
+            return "failed"
+        finally:
+            self._entering_fullscreen = False
+            if keep_pointer:
+                steps.restore_pointer()
+
     async def _jump_tab(self, conn: ServerConnection, msg: MediaSessionMessage) -> None:
-        """Select tab -> cursor -> foreground and page focus -> optional F, in this order."""
+        """Select tab -> cursor -> foreground and page focus -> optional fullscreen, in this order."""
         jump = await self.media.select_tab(msg.tab or "")
         if self.active is not conn:
             return
@@ -791,9 +865,9 @@ class PcRemoteServer:
         if state is None:
             return "window_not_found"
         if state:
-            return "ok"  # already fullscreen: F would end it
+            return "ok"  # already fullscreen: another press would end it
         # Always check for a text field here: the page may have refused the focus.
-        return await self._send_fullscreen_key(conn, window, "f", check_text=True)
+        return await self._enter_fullscreen(conn, window, check_text=True, keep_pointer=False)
 
     def _update_display_label_cache(self, displays: Sequence[DisplayInfo]) -> None:
         cache: dict[tuple[int, int, int, int], tuple[str, str]] = {}
