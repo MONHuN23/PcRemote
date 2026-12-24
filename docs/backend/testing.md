@@ -19,6 +19,9 @@
 | `test_browser_tabs.py` | Jump list (M7.9) | tab names in English, Hungarian and German, finding a listed tab again, the tab behind a media session |
 | `test_win32_tab_list.py` | Jump list (M7.9) | the tab search against in-process fake UI Automation vtables: vertical tabs, limits, several windows, minimized and fullscreen windows, runtime ids, page focus, no leaked COM references |
 | `test_jump_tabs.py` | Jump list (M7.9) | `list_tabs` / `jump_tab` over a real WebSocket: payload limits, order of the steps, failures, takeover while a jump runs, fullscreen, demo tabs |
+| `test_fullscreen_button.py` | fullscreen (M7.10) | button names and classes, lookalikes that must not be pressed, two players, the player's area and frame |
+| `test_win32_page.py` | fullscreen (M7.10) | the page search against fake UI Automation vtables: stays in the page, Invoke / Toggle / default action, empty page, no leaked COM references |
+| `test_fullscreen_flow.py` | fullscreen (M7.10) | the steps over a real WebSocket: each one wins once, ad window, text field, time limit, late worker, takeover, pointer put back |
 | `test_local_robustness.py` | config, input, display, autostart, exe | settings file location and encoding, refused key releases, brightness reads and overlapping calls, Task Manager's autostart switch, System32-only DLLs, exit with a blocked worker |
 | `test_display.py` | multi-monitor (M5.2) | `get_displays` / `focus_display` parsing, `displays` JSON, geometry helpers, mock + fake-Win32 jump on a mixed-DPI 3-display desk, lock clamp (both mouse modes), `release_all()` unlock, server round trips (jump, lock, flick, disconnect/takeover/disappeared display unlock, no/failing provider), CCD/`MONITORINFOEXW` `sizeof` + offsets, `build_displays` join/fallbacks |
 | `test_win32_display_live.py` | Windows only | real CCD + monitor listing (read-only; runs on the Windows CI job) |

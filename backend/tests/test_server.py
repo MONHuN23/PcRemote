@@ -997,6 +997,7 @@ async def test_fullscreen_key_is_not_typed_into_a_text_field(make_server: Server
     class Window:
         activated_on: list[threading.Thread] = []
         focused = False
+        page = None
 
         def is_foreground(self) -> bool:
             return self.focused

@@ -492,14 +492,16 @@ def test_fullscreen_window_covers_its_own_monitor_without_a_normal_frame() -> No
     style |= WS_CAPTION | WS_THICKFRAME
     assert matched.fullscreen_state() is False
     style &= ~(WS_CAPTION | WS_THICKFRAME)
-    window.bottom -= 48
+    window.bottom -= 1  # Brave, while another window on the same display is active
+    assert matched.fullscreen_state() is True
+    window.bottom -= 47
     assert matched.fullscreen_state() is False
     user32.GetMonitorInfoW = lambda *_args: False
     assert matched.fullscreen_state() is None
 
 
 async def test_server_fullscreen_requires_matching_session_and_confirmed_focus() -> None:
-    window = types.SimpleNamespace(focused=False, allow=True)
+    window = types.SimpleNamespace(focused=False, allow=True, page=None)
 
     def activate() -> bool:
         window.focused = window.allow

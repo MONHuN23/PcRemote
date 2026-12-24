@@ -909,7 +909,7 @@ class RemoteViewModel(
                 "fullscreen_focus_denied" -> "Windows couldn’t focus the video window. Select it on the PC and try again."
                 "fullscreen_busy" -> "A fullscreen command is already in progress."
                 "fullscreen_unavailable" -> "Targeted fullscreen is unavailable on this PC."
-                else -> "Couldn’t send the fullscreen shortcut."
+                else -> "The video didn’t go fullscreen. Tap again, or use the button in the player."
             }
             _videoFeedback.tryEmit(hint)
             return

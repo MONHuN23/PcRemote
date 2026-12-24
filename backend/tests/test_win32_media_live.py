@@ -5,7 +5,8 @@ The first test only reads the session list. The browser test (opt-in with
 generated tone, then pauses it and seeks it through Windows' media sessions,
 exactly as the phone's media card does. The tab test (same opt-in) opens two tabs
 and switches to the one in the background. The sound test opens two windows with two
-playing tabs each and lists, selects and focuses them. They never touch mouse or keyboard.
+playing tabs each and lists, selects and focuses them. Those never touch mouse or keyboard.
+The fullscreen test moves the pointer and sends F, so it only runs on a CI machine.
 """
 from __future__ import annotations
 
@@ -261,5 +262,99 @@ def test_sounding_tabs_are_listed(exe: str, tmp_path: Path) -> None:
     finally:
         subprocess.run(["taskkill", "/PID", str(browser.pid), "/T", "/F"],
                        capture_output=True, check=False)
+        time.sleep(1)
+        shutil.rmtree(profile, ignore_errors=True)
+
+
+PLAYER = """<!doctype html><title>Player</title><style>body{{margin:0}}#p{{width:640px;height:400px;background:#123}}</style>
+<div id=p class=player>{0}</div><script>
+const go=()=>document.fullscreenElement?document.exitFullscreen():p.requestFullscreen();
+{1}</script>"""
+PRESS = "document.querySelector('button').onclick=go;"
+FULLSCREEN_PAGES = {  # name -> (content of the player, script, in an embedded page, step that wins)
+    "unnamed button in a frame": ('<button class="x-toolbar-fullscreen"><svg width=9 height=9></svg></button>',
+                                  PRESS, True, "press"),
+    "button shown by the pointer": ('<div id=b style="display:none"><button aria-label="Full screen">x</button></div>',
+                                    PRESS + "p.onmousemove=()=>{b.style.display='block'}", False, "hover"),
+    "F in the frame only": ("", "onkeydown=e=>{if(e.key=='f')go()}", True, "f"),
+    "an ad opens first": ('<button class="fullscreen">x</button>',
+                          "document.querySelector('button').onclick=()=>window.open('about:blank','_blank');"
+                          "onkeydown=go;", False, None),
+}
+
+
+@pytest.mark.skipif(os.environ.get("PCREMOTE_LIVE_BROWSER") != "1" or not os.environ.get("CI"),
+                    reason="CI only: starts a real browser, moves the pointer and presses keys")
+@pytest.mark.parametrize("page", FULLSCREEN_PAGES)
+@pytest.mark.parametrize("exe", _browsers() or ["missing"])
+async def test_video_becomes_fullscreen(exe: str, page: str, tmp_path: Path) -> None:
+    if exe == "missing":
+        pytest.skip("no Edge/Chrome installed")
+    from pcremote.fullscreen_button import center
+    from pcremote.fullscreen_flow import enter_fullscreen
+    from pcremote.win32_input import Win32InputController
+    from pcremote.win32_tab_list import Win32BrowserTabs
+    from pcremote.win32_video import (
+        MatchedVideoWindow,
+        _window_api,
+        activate_window,
+        chromium_windows,
+        send_alt_key,
+    )
+
+    title = "PcRemote fullscreen page"
+    content, script, framed, winner = FULLSCREEN_PAGES[page]
+    player = PLAYER.format(content, script)
+    (tmp_path / "player.html").write_text(player, encoding="utf-8")
+    (tmp_path / "page.html").write_text(
+        f"<!doctype html><title>{title}</title><a href='#'>Fullscreen tips</a><br>"
+        "<iframe src=player.html allow='fullscreen *' width=700 height=450></iframe>"
+        if framed else player.replace("<title>Player", f"<title>{title}"), encoding="utf-8")
+    profile = tmp_path / "profile"
+    browser = subprocess.Popen([exe, f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
+                                "--new-window", (tmp_path / "page.html").as_uri()])
+    api, tabs, inp = _window_api(), Win32BrowserTabs(), Win32InputController()
+    used: list[str] = []
+    try:
+        hwnd = None
+        deadline = time.monotonic() + 45
+        while hwnd is None and time.monotonic() < deadline:
+            time.sleep(0.3)
+            hwnd = next((h for h, _ in chromium_windows()[1] if title in api.title(h)), None)
+        assert hwnd is not None, "no browser window with the test page"
+        window = MatchedVideoWindow(api, hwnd, api.pid(hwnd), title, "Edge" if "msedge" in exe else "Chrome")
+
+        class Steps:
+            def alive(self) -> bool:
+                return True
+
+            async def on_page(self, step: str, *args):  # type: ignore[no-untyped-def]
+                found = getattr(tabs, step)(hwnd, *args)
+                if step == "press_fullscreen" and found:
+                    used.append("press")
+                return found
+
+            def hover(self, area) -> bool:  # type: ignore[no-untyped-def]
+                used.append("hover")
+                inp.warp_cursor(*center(area))
+                inp.move_cursor_pixels(4, 4)
+                return True
+
+            async def typing(self) -> bool:
+                return False
+
+            def send_f(self) -> None:
+                used.append("f")
+                inp.send_key("f", [])
+
+        assert activate_window(hwnd, api, alt_key_event=send_alt_key)
+        time.sleep(1)
+        started = time.monotonic()
+        result = await enter_fullscreen(window, Steps())
+        print(page, result, used, f"{time.monotonic() - started:.2f} s", ascii(api.title(hwnd)))
+        assert result == ("ok" if winner else "failed")
+        assert winner in used if winner else used == ["press"]
+    finally:
+        subprocess.run(["taskkill", "/PID", str(browser.pid), "/T", "/F"], capture_output=True, check=False)
         time.sleep(1)
         shutil.rmtree(profile, ignore_errors=True)

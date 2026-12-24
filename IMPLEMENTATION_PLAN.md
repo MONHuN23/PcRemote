@@ -2,7 +2,7 @@
 
 **Single roadmap · v0.2.0 baseline.** Read [AGENTS.md](AGENTS.md) for engineering constraints and [CONTEXT.md](CONTEXT.md) §6 for the v1 protocol. Update this plan and §10 after each milestone. Earlier plans and audit details remain in Git at `423727b`.
 
-**Next work** — Physical phone, PC and TV acceptance. The M7.7, M7.8 and M7.9 automated gates passed.
+**Next work** — Physical phone, PC and TV acceptance, now including [M7.10](#m710--fullscreen-in-any-web-player), fullscreen in any web player.
 
 ## Completed baseline
 
@@ -130,6 +130,145 @@ The approved HTML mockups, full preview and Main controls close-up specify the p
 - [x] **Android** — Jump list with "Browser tabs with sound" and "Other players", after the approved mockup. Older PCs get the players only.
 - [x] **Automated gate** — Backend 816 passed with 13 conditional skips. Android 218 passed, with the no-PIN dry-run loopback on. Windows CI lists and jumps between four tabs with sound in real Chrome and Edge. A read-only run on the user's PC found the three tabs with sound in Brave.
 - [ ] **Physical acceptance (user)** — Two Brave windows on two displays, a background tab, a minimized window, "Jump and fullscreen" (also with the address bar focused), and ±15 s after a jump.
+
+### M7.10 — Fullscreen in any web player
+
+**Status: implemented 24 December 2026, physical acceptance open.** Before it, "Jump and fullscreen" and the targeted fullscreen button only sent F. That works on YouTube. Videa has no F shortcut, and Indavideo only hears F when its embedded player frame has the focus. The goal is one generic way that works on any site with a normal web player. No site names, addresses or per-site rules in the code.
+
+#### Idea
+
+Do what a person does: press the player's own fullscreen button. UI Automation sees the buttons inside web pages, and Chromium treats its press as a real user action, so the page may enter fullscreen. The mouse is not needed for the press, and it also works on faded-out controls and inside embedded players. F stays as the fallback. After every step the PC checks whether the window really became fullscreen.
+
+```text
+start: window in front, right tab shown, phone still connected
+  0  already fullscreen?                          -> ok, press nothing
+  1  find the player's fullscreen button, press it -> fullscreen? ok
+  2  no button: move the pointer onto the player,
+     wait 0.25 s (hidden controls appear), search again, press -> ok
+  3  focus the player's own frame, send F          -> ok
+     focus the main page, send F                   -> ok
+  4  give up                                       -> fullscreen_failed
+stop at once if: fullscreen reached, another page opened, the window left the front, the phone was replaced
+```
+
+Leaving fullscreen stays Esc. The browser handles it itself, so it works on every site.
+
+#### What was tested
+
+Real Chrome and Edge on a Windows CI machine, with a throwaway script. Its code and workflow are in the project files under `PcRemote/research/fullscreen-any-player/`. Times are from the start of step 0 on a loaded page.
+
+| Page | What worked | Time |
+|---|---|---|
+| Videa | button without a name, class `videa-toolbar-fullscreen` | 0.4–0.6 s |
+| Indavideo, player alone | pointer move, then button `fulls_button` | 0.5 s |
+| Indavideo, full page with ad and consent box | F in the player's frame | 2.5–2.6 s |
+| Dailymotion, PeerTube, Streamable, Internet Archive, TED, videojs.org, browser's own video controls (W3Schools) | button | 0.1–0.6 s, once 1.4 s |
+| Twitch | pressing the button did nothing, then F | 1.4–1.6 s |
+| YouTube | F. The CI machine got a "not a bot" page, so its button was not seen | 1.1–1.2 s |
+| Local pages: embedded frame of another site, shadow DOM, invisible or off-screen button, two players, controls shown only on hover | button | up to 0.5 s |
+| Local page that opens an ad window on the first press | stopped as planned, no fullscreen | 1.3 s |
+| Local pages with a `visibility: hidden` button, or a plain `div` whose click is handled elsewhere, and no F | nothing | 1.4 s |
+
+Not tested: Brave, the user's PC, the phone, YouTube's own button, Vimeo (blocked the CI machine) and adult sites. Player libraries were also read from npm (video.js, Fluid Player, Flowplayer, Shaka, DPlayer, XGPlayer, OpenPlayerJS, Vidstack, Media Chrome, MediaElement, CKPlayer, MUI Player). Their button classes are the source of the rules below.
+
+#### Architecture
+
+| Part | Thread | Job |
+|---|---|---|
+| `fullscreen_button.py` (new, no Windows) | any | Score elements, pick at most two buttons, find the player's area and frame. Takes and returns plain data |
+| `win32_page.py` (new) | media worker | One cached UI Automation search below the page. Press a button, focus a frame. Releases every COM reference before it returns |
+| `fullscreen_flow.py` (new) | event loop | The steps above with their waits, time limit and stop rules. Knows only the interfaces |
+| `BrowserTabs` in `browser_tabs.py` | media worker | New `press_fullscreen(hwnd, skip)`, `player_area(hwnd)` and `focus_player(hwnd, attempt)`, also in `DemoBrowserTabs` and the test fakes |
+| `server.py` | event loop | `_fullscreen_tab` and `toggle_fullscreen` call the flow. `exit_fullscreen` keeps sending Esc |
+
+`server.py` already has 1,094 lines, so the flow must not go there. All UI Automation calls stay on the one media worker, as today. No new dependency, message, config key or setting. No Android change is required.
+
+**Finding the button** (`fullscreen_button.py`)
+
+- Search only below the page's document (`AutomationId` = `RootWebArea`). A search of the whole window found the browser's own Maximize button and pressed it.
+- Read in one call with `FindAllBuildCache`: Name, ClassName, AutomationId, HelpText, FullDescription, ControlType, BoundingRectangle and IsOffscreen. Chromium puts the HTML `class` in ClassName and the `id` in AutomationId.
+- A name match gives 4 points: "full screen", "fullscreen", "teljes képerny", "vollbild", "plein écran", "pantalla completa", "schermo intero", "tela cheia", "pełny ekran", "полноэкран", "полный экран", "全屏", "全画面". A class or id match gives 3: `fullscreen`, `full-screen`, `fullscr`, `fulls`, `btn-full`, `icon-full`, `full-button`, `full-switch`, `fs-button`. Test each class token on its own, not the joined text.
+- `btn-full` and the other forms without "scr" can also mean "full width". Accept them only on an element inside the player's area, or a "Subscribe" button could be pressed. This rule was not part of the tests, so cover it first.
+- A real button loses 0 points, a list item, text, link or image 1, a group 2. Anything that is not a button needs a class match, or "Fullscreen tips" links win.
+- Never accept: names with exit, leave, close, kilép, bezár, beenden, quitter or salir. Names over 60 characters. Class tokens such as `w-full`, `h-full`, `rounded-full`, `full-width`, `full-name`, `web-fullscreen`, `css-fullscreen`, `theater` or `tooltip`. "Web fullscreen" only fills the browser tab.
+- Order by score, then on-screen first, then the button inside the larger player. Try the second one only if the first press changed nothing.
+
+**Pressing** (`win32_page.py`)
+
+- Use Invoke. If the element lacks it, use Toggle, then LegacyIAccessible `DoDefaultAction`. Toggle buttons such as Dailymotion's have no Invoke.
+- Poll `is_fullscreen` every 20 ms for up to 1.2 s. In the tests it changed after 0.02–0.2 s.
+- The page tree can be empty just after a tab change. Wait up to 2 s for it, then go on to F. The longest wait seen was 4.5 s, in a fresh browser on a heavy page.
+
+**Player area and frame**
+
+- Read these from the **raw** view. `<video>` and plain containers are missing from the control view.
+- Area: visible, at least 200 × 110, width to height between 0.9 and 2.7. Prefer a class, id or name with video, player, vjs, jw, media or embed, then the largest.
+- Frame: the outermost page document that contains the centre of that area, excluding the main page. The order matters. Trying ad frames first took 4.6 s instead of 2.5 s.
+
+**Safety rules**
+
+- Check the caption, the foreground window and the active phone before every press, pointer move and key. After a press, a changed caption without fullscreen means that an ad opened. Stop there. Never send F into the new page. One tap does not press the same button twice.
+- Check `is_fullscreen` again directly before each F. A slow site may just have switched, and F would switch it back.
+- Keep the text-field check before F.
+- Never click with the mouse. A real click can open an ad, pause the video or hit an overlay.
+- The pointer move in step 2 respects the cursor lock. After `toggle_fullscreen` put the pointer back, because M7.5 promises that it stays in place. After a jump it may stay on the player.
+- Whole flow at most 6 s. A late worker result is ignored. A second request gets `fullscreen_busy`.
+- Page content is searched only after an explicit fullscreen tap, never while polling. Names from the page are not logged or sent to the phone.
+
+**Contract.** `fullscreen_ok` now means "fullscreen was seen". `CONTEXT.md` §6 says "the key was sent" today, so change that text first. `fullscreen_failed` covers every other end. For windows that are not one of the known Chromium browsers, keep today's behavior: send F and report that it was sent.
+
+#### Rejected
+
+| Option | Why not |
+|---|---|
+| Browser extension | Most exact, but needs an `AGENTS.md` exception, access to every page and a separate install in each browser |
+| DevTools port | Chrome ignores it for the normal profile since version 136 |
+| Rules per site | Breaks when a site changes and never covers "any site" |
+| Click at the usual button position | Hits ads and overlays, and the position differs per player |
+| Double click on the video | Works on many players, but it is a real click. Keep as a later opt-in idea if F and the button leave gaps |
+| F11 | Enlarges the browser, not the video |
+
+#### Steps
+
+- [x] **1. Fix two known errors first.** M7.10 depends on the first one.
+  - `is_fullscreen` (`win32_video.py`): also accept `bounds.bottom == screen.bottom - 1`. Brave makes a fullscreen window 1 px shorter while another window on that display is active. Without the fix the flow could end a running fullscreen.
+  - `_MARKER` (`browser_tabs.py`): also accept ` -- ` after the sound marker, as in "Title – Hanglejátszás -- Brave". Fullscreen videos are missing from the Jump list without it.
+- [x] **2. Check in real Brave on the user's PC**, before writing the product code. Use a separate temporary profile, never the user's tabs. Run the script on Videa, Indavideo and YouTube. If Brave hides the page tree or refuses the press, stop and report.
+- [x] **3. `fullscreen_button.py`** with its table of tests.
+- [x] **4. `win32_page.py`.** Raw `ctypes` with the helpers in `win32_focus.py` and `win32_tabs.py`. No `comtypes` in the product. Vtable slots: `ElementFromHandle` 6, `get_RawViewCondition` / `get_ControlViewCondition` 17 / 18, `CreateCacheRequest` 20, `CreateTrueCondition` 21, `CreatePropertyCondition` 23. Element: `SetFocus` 3, `FindFirst` 5, `FindAllBuildCache` 8, `GetCachedPropertyValue` 12, `GetCurrentPattern` 16. Cache request: `AddProperty` 3, `put_TreeFilter` 9. Array: `get_Length` 3, `GetElement` 4. `Invoke` 3, `Toggle` 3. `DoDefaultAction` 4.
+- [x] **5. `fullscreen_flow.py`** and the new `BrowserTabs` methods, the demo and the fakes. Connect "Jump and fullscreen".
+- [x] **6. Connect `toggle_fullscreen`.** Videa tells Windows another title than the page's, so the caption match finds no window. Then use `tab_of_session` (sound decides), but only if that tab is already the visible one in its window. Only on this explicit command, never for snapshots.
+- [x] **7. Docs.** `CONTEXT.md` §6 and §10, `docs/backend/media.md`, `docs/backend/testing.md`, `docs/index.md` and this plan. `media.md` says that PcRemote never looks inside web pages. That changes to "only after a fullscreen tap".
+- [x] **8. Optional, Android.** Change "Couldn’t send the fullscreen shortcut." to a text that helps: "The video didn’t go fullscreen. Tap again, or use the button in the player." The second tap matters on sites that open an ad first.
+
+**Result of step 2** (Brave 159, Hungarian, separate profile, product code): Videa by its button in 0.13 s, YouTube by its own button in 0.12 s, Indavideo with ad and consent box by F in the player's frame in 1.2 s. The local pages behaved as in the table above. Two fullscreen videos on two displays were both listed, and stayed fullscreen after selecting and activating each.
+
+**Checked from the phone** (Pixel, debug app, new server on the user's PC, Brave test profile): "Jump and fullscreen" and leaving fullscreen with the quick button on Videa, Indavideo and an embedded YouTube player. Two fullscreen windows on two displays both stayed in the Jump list and stayed fullscreen when jumping between them, also with a small window in front of one. In a window so small that the player is out of view, fullscreen fails with the message.
+
+**Differences from the plan.** `focus_player(hwnd)` has no `attempt`: the main page is focused with the existing `focus_page`. The page is found with the existing walk to the visible document, not by `AutomationId`. `press_fullscreen` also takes `allowed`, asked right before the press. The quick button sends Esc if the window is already fullscreen, because the phone may not know the state.
+
+#### Tests
+
+- [x] **Unit, no Windows.** One row per known button class and name, in English, Hungarian and German. Decoys: Maximize, Exit fullscreen, Theater, web fullscreen, `w-full`, `rounded-full`, a "Fullscreen tips" link. Two players. An ad frame beside the player.
+- [x] **Fake UI Automation**, as in `test_win32_tab_list.py`. Invoke missing, Toggle only, empty tree, time limit, search never leaves the page document, no leaked COM reference.
+- [x] **Flow over a real WebSocket**, as in `test_jump_tabs.py`. Each step wins once. Already fullscreen presses nothing. Late fullscreen sends no F. An ad window stops the flow without F. Takeover, lost foreground, text field, 6 s limit and pointer put back.
+- [x] **Windows CI with real Chrome and Edge**, in the "Real browser tabs" step of `test_win32_media_live.py`. Local pages only: unnamed button in an embedded frame, controls shown on hover, F only in the frame, ad window. Public sites are not a gate, because they change.
+- [x] Automated tests never move the real pointer on a user's PC. The live pages run only in CI.
+
+#### Acceptance (user)
+
+- [ ] In Brave, from the phone, "Jump and fullscreen" on Videa, Indavideo, YouTube and at least three other video sites of the user's choice. Each goes fullscreen, at the latest on the second tap where an ad opens first.
+- [ ] The same with the quick fullscreen button, then exit with the same button.
+- [ ] A video that is already fullscreen stays fullscreen after another jump to it.
+- [ ] Two videos on two displays. Only the chosen one changes.
+
+#### Known limits
+
+- A site that spends the first press on an ad window needs a second tap. This is common on free video sites.
+- A player fails if its button is not visible to UI Automation (`aria-hidden`, `visibility: hidden`, drawn on a canvas, or a bare `div` with its click handled elsewhere) and it has no F shortcut either. The phone then shows a message.
+- DRM and login do not matter, because nothing reads the video. A page that forbids fullscreen for an embedded player cannot be forced.
+- Firefox is not covered. It keeps the plain F.
+- The first search in a tab turns on the browser's accessibility support, which costs it some work. The tab list already does this for the browser window.
 
 ## E. Release checks
 

@@ -95,6 +95,10 @@ class MediaProvider(Protocol):
 class VideoWindow(Protocol):
     """A matched video window. These calls use only its top-level Win32 handle."""
 
+    @property
+    def page(self) -> int | None:
+        """Window handle for the page steps of ``BrowserTabs``; None = not a browser it knows."""
+
     def activate(self) -> bool: ...
 
     def is_foreground(self) -> bool: ...
@@ -597,6 +601,18 @@ class MediaController:
         self._preactivated_jump = (session.id, tab.hwnd, "focused" if tab.selected else "tab_activated")
         return replace(session, monitor_center=place[0], monitor_rect=place[1])
 
+    def _shown_tab_window(self, session: MediaSession) -> VideoWindow | None:
+        """The window of a video whose site tells Windows another title than the page's.
+
+        Sound decides, and the tab must already be the visible one in its window. Only for an
+        explicit fullscreen command.
+        """
+        if self._tabs is None or session.app not in self._tabs.apps or session.status != "playing":
+            return None
+        tabs, searched, _ = self._tabs.scan()
+        tab = tab_of_session(tabs, session.app, session.title) if searched else None
+        return self._tabs.video_window(tab) if tab is not None and tab.selected else None
+
     # -- browser tabs with sound ------------------------------------------------
 
     async def list_tabs(self) -> MediaTabsMessage | None:
@@ -621,6 +637,10 @@ class MediaController:
     async def activate_tab(self, jump: TabJump) -> str:
         """Bring the tab's window forward and focus the page; returns the ``jump_detail``."""
         return await self._run_tabs(self._activate_tab, jump) or "focus_denied"
+
+    async def on_page(self, step: str, *args: Any) -> Any:
+        """One page step of ``BrowserTabs`` for the fullscreen flow; None if it failed."""
+        return await self._run_tabs(lambda tabs: getattr(tabs, step)(*args))
 
     async def _run_tabs(self, func: Callable[..., Any], *args: Any) -> Any:
         """Run ``func(tabs, *args)`` on the media thread; None if it failed or took too long."""
@@ -702,7 +722,7 @@ class MediaController:
                           next((s for s in provider.sessions() if s.id == msg.session), None))
                 if target is None or target.status not in ("playing", "paused"):
                     return fullscreen_reply("no_session")
-                window = self._find_video_window(target)
+                window = self._find_video_window(target) or self._shown_tab_window(target)
                 return window if window is not None else fullscreen_reply("window_not_found")
             except Exception:
                 log.debug("could not resolve fullscreen window", exc_info=True)

@@ -25,7 +25,7 @@ Goal: when the user clicks (via the phone touchpad) into a search box or any oth
 
 If creating the probe fails (Windows may still be starting), the next trigger after 5, 15 and then every 60 s tries again; a probe without UI Automation (`degraded`) is replaced once after 5 s.
 
-`FocusWatcher.query_now(timeout)` answers "what has the focus now?" on the same thread. Targeted fullscreen uses it: with a text field focused it answers `fullscreen_failed` and does not send the `F` key. With no answer in 0.3 s, or mode `"disabled"`, the key is sent.
+`FocusWatcher.query_now(timeout)` answers "what has the focus now?" on the same thread. Targeted fullscreen uses it: with a text field focused it answers `fullscreen_failed` and does not send the `F` key. With no answer in 0.3 s, or mode `"disabled"`, the key is sent. The question is only asked before F, not before a press of the player's own button.
 
 All probe calls run on the watcher's daemon thread (COM initialized there as MTA), never on the event loop: cross-process UI Automation calls can take milliseconds or block on a hung app.
 

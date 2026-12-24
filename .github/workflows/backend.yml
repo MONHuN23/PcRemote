@@ -79,7 +79,7 @@ jobs:
         run: python -m pytest -v
 
       # Best effort: a runner may have no audio device or browser media session support.
-      - name: Real browser tabs (pause / seek through Windows, switch to a background tab; no keystrokes)
+      - name: Real browser tabs (pause / seek through Windows, switch to a background tab, fullscreen)
         continue-on-error: true
         env:
           PCREMOTE_LIVE_BROWSER: "1"
