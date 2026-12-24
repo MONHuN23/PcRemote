@@ -705,7 +705,7 @@ class PcRemoteServer:
                 if isinstance(msg, SetBrightnessMessage):
                     await self._display_request(conn, msg)
                 else:
-                    await self.media.set_app_volume(msg.session, msg.app_volume, msg.follow_cursor)
+                    await self.media.set_app_volume(msg.session, msg.app_volume, msg.follow_cursor, msg.muted)
             except Exception:
                 log.debug("Slider write unavailable", exc_info=True)
         if self._levels.get(kind) is pending:
@@ -752,6 +752,8 @@ class PcRemoteServer:
                         reply = replace(reply, jump_detail=jump_detail)
                     if self.active is conn:
                         await self._send_quietly(conn, reply)
+                    if msg.fullscreen and self.active is conn:
+                        await self._fullscreen_session(conn, match, jump_detail)
                     return
             state = MediaStateMessage(available=True, result="jump_failed")
         if state is not None and self.active is conn:
@@ -847,6 +849,26 @@ class PcRemoteServer:
             result = detail if detail == "focus_denied" else await self._fullscreen_tab(conn, jump)
             if self.active is conn:
                 await self._send_quietly(conn, fullscreen_reply(result))
+
+    async def _fullscreen_session(
+        self, conn: ServerConnection, session: MediaSession, jump_detail: str | None,
+    ) -> None:
+        """Make the video of a player that was just jumped to fullscreen, unless it already is."""
+        async def enter(window: VideoWindow) -> str:
+            if window.fullscreen_state():
+                return "ok"  # another press would end it
+            return await self._enter_fullscreen(conn, window, check_text=True, keep_pointer=False)
+
+        reply: MediaStateMessage | None = fullscreen_reply("focus_denied")
+        if jump_detail != "focus_denied":
+            find = MediaSessionMessage("toggle_fullscreen", session=session.id)
+            reply = await self.media.handle(find, apply_fullscreen=enter)
+            if reply is not None and reply.result == "fullscreen_window_not_found" and self.active is conn:
+                await asyncio.sleep(TAB_SHOWN_TIMEOUT_S)  # a tab shown just now: its caption comes later
+                if self.active is conn:
+                    reply = await self.media.handle(find, apply_fullscreen=enter)
+        if reply is not None and self.active is conn:
+            await self._send_quietly(conn, reply)
 
     async def _fullscreen_tab(self, conn: ServerConnection, jump: TabJump) -> str:
         window = jump.window

@@ -23,7 +23,7 @@ internal val LocalNotice = compositionLocalOf<String?> { null }
 internal val LocalBlocked = compositionLocalOf { false }
 internal val panelShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
 
-internal fun dockHeight(w: Dp, h: Dp) = if (h < 480.dp && w >= 460.dp) 56.dp else 108.dp
+internal fun dockHeight(w: Dp, h: Dp) = if (h < 480.dp && w >= 460.dp) 56.dp else 128.dp
 internal fun panelHeight(h: Dp, keyboard: Boolean) = when {
     keyboard -> if (h < 320.dp) h else minOf(320.dp, h - 128.dp)
     h < 320.dp -> (h - 48.dp).coerceIn(minOf(h, 104.dp), h)

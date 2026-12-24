@@ -42,6 +42,9 @@ enum class MediaVolumeTarget {
     SYSTEM, ACTIVE_MEDIA
 }
 
+/** The button at the end of the quick row on the touchpad. */
+enum class LastButton { DOUBLE_CLICK, ZOOM }
+
 data class AppSettings(
     val lastHost: String? = null,
     /** Name the PC at [lastHost] gave, to find it again at a new address. */
@@ -58,6 +61,7 @@ data class AppSettings(
     val keyboardPopupMode: KeyboardPopupMode = KeyboardPopupMode.SMART,
     val focusVideoForFullscreen: Boolean = false,
     val mediaVolumeTarget: MediaVolumeTarget = MediaVolumeTarget.SYSTEM,
+    val lastButton: LastButton = LastButton.DOUBLE_CLICK,
 )
 
 private fun parseKeyboardPopupMode(name: String?): KeyboardPopupMode =
@@ -79,6 +83,7 @@ interface SettingsStore {
     suspend fun saveKeyboardPopupMode(mode: KeyboardPopupMode)
     suspend fun saveFocusVideoForFullscreen(enabled: Boolean)
     suspend fun saveMediaVolumeTarget(target: MediaVolumeTarget)
+    suspend fun saveLastButton(button: LastButton)
 }
 
 private val Context.pcRemoteDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -106,6 +111,7 @@ class DataStoreSettingsStore(
         val KEYBOARD_POPUP_MODE = stringPreferencesKey("keyboard_popup_mode")
         val FOCUS_VIDEO_FOR_FULLSCREEN = booleanPreferencesKey("focus_video_for_fullscreen")
         val MEDIA_VOLUME_TARGET = stringPreferencesKey("media_volume_target")
+        val LAST_BUTTON = stringPreferencesKey("last_button")
     }
 
     override val settings: Flow<AppSettings> = context.pcRemoteDataStore.data.map { prefs ->
@@ -128,6 +134,7 @@ class DataStoreSettingsStore(
             keyboardPopupMode = parseKeyboardPopupMode(prefs[Keys.KEYBOARD_POPUP_MODE]),
             focusVideoForFullscreen = prefs[Keys.FOCUS_VIDEO_FOR_FULLSCREEN] ?: false,
             mediaVolumeTarget = parseMediaVolumeTarget(prefs[Keys.MEDIA_VOLUME_TARGET]),
+            lastButton = LastButton.entries.find { it.name == prefs[Keys.LAST_BUTTON] } ?: LastButton.DOUBLE_CLICK,
         )
     }
 
@@ -201,6 +208,10 @@ class DataStoreSettingsStore(
     override suspend fun saveMediaVolumeTarget(target: MediaVolumeTarget) {
         context.pcRemoteDataStore.edit { it[Keys.MEDIA_VOLUME_TARGET] = target.name }
     }
+
+    override suspend fun saveLastButton(button: LastButton) {
+        context.pcRemoteDataStore.edit { it[Keys.LAST_BUTTON] = button.name }
+    }
 }
 
 class InMemorySettingsStore(
@@ -265,5 +276,9 @@ class InMemorySettingsStore(
 
     override suspend fun saveMediaVolumeTarget(target: MediaVolumeTarget) {
         state.update { it.copy(mediaVolumeTarget = target) }
+    }
+
+    override suspend fun saveLastButton(button: LastButton) {
+        state.update { it.copy(lastButton = button) }
     }
 }

@@ -2,6 +2,7 @@ package com.pcremote.client.ui
 
 import android.os.SystemClock
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -10,8 +11,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.theme.*
@@ -62,7 +65,45 @@ internal fun PercentSlider(
     }
 }
 
+/** A slider with a thin line and a round handle. */
 @OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun LineSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    change: (Float) -> Unit,
+    finish: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    ink: Color = AccentBlue,
+    rest: Color = SlateBorder,
+    line: Dp = 4.dp,
+    handle: Dp = 14.dp,
+    says: String? = null,
+) {
+    val source = remember { MutableInteractionSource() }
+    val color = if (enabled) ink else DisabledInk
+    Slider(
+        value, change,
+        modifier.height(48.dp).semantics {
+            contentDescription = label
+            if (says != null) stateDescription = says
+        },
+        enabled = enabled,
+        valueRange = range, onValueChangeFinished = finish, interactionSource = source,
+        thumb = { Box(Modifier.size(handle).background(color, CircleShape)) },
+        track = {
+            val fraction = ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
+            Box(Modifier.fillMaxWidth().height(line).background(rest, CircleShape)) {
+                if (enabled && fraction > 0f) {
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(color, CircleShape))
+                }
+            }
+        },
+    )
+}
+
 @Composable
 internal fun Level(
     label: String,
@@ -75,27 +116,10 @@ internal fun Level(
     inlineValue: Boolean = false,
     enabled: Boolean = true,
 ) {
-    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-    val activeColor = if (enabled) AccentBlue else DisabledInk
     val labelColor = if (enabled) TextPrimary else DisabledInk
     val valueColor = if (enabled) AccentBlue else DisabledInk
     val slider: @Composable (Modifier) -> Unit = { modifier ->
-        Slider(
-            value, change,
-            modifier.height(48.dp)
-                .semantics { contentDescription = label }.testTag(tag),
-            enabled = enabled,
-            valueRange = range, onValueChangeFinished = finish, interactionSource = source,
-            thumb = { Box(Modifier.size(14.dp).background(activeColor, CircleShape)) },
-            track = {
-                val fraction = ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
-                Box(Modifier.fillMaxWidth().height(4.dp).background(SlateBorder, CircleShape)) {
-                    if (enabled && fraction > 0f) {
-                        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(activeColor, CircleShape))
-                    }
-                }
-            },
-        )
+        LineSlider(label, value, range, change, finish, modifier.testTag(tag), enabled)
     }
     if (inlineValue) Row(
         verticalAlignment = Alignment.CenterVertically,

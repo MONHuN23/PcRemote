@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.pcremote.client.data.AppSettings
 import com.pcremote.client.data.DiscoveredHost
+import com.pcremote.client.data.LastButton
 import com.pcremote.client.data.MediaVolumeTarget
 import com.pcremote.client.data.SettingsStore
 import com.pcremote.client.data.UdpDiscoveryClient
@@ -17,6 +18,9 @@ import com.pcremote.client.protocol.BrowserTab
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.ClickMessage
 import com.pcremote.client.protocol.KeyMessage
+import com.pcremote.client.protocol.KeyModifier
+import com.pcremote.client.protocol.MediaAction
+import com.pcremote.client.protocol.MediaMessage
 import com.pcremote.client.protocol.ClipboardResultMessage
 import com.pcremote.client.protocol.ConfigMessage
 import com.pcremote.client.protocol.DisplayInfo
@@ -40,6 +44,7 @@ import com.pcremote.client.protocol.RenameDisplayMessage
 import com.pcremote.client.protocol.SetAppVolumeMessage
 import com.pcremote.client.protocol.SetBrightnessMessage
 import com.pcremote.client.ui.media.autoJumpPreview
+import com.pcremote.client.ui.media.jumpRows
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -72,17 +77,22 @@ data class MediaUiState(
     val receivedAtMs: Long = 0L,
     /** The PC can list browser tabs with sound now. */
     val canListTabs: Boolean = false,
-    /** The PC's last answer, asked for each time the Jump list opens. */
+    /** The PC's last answer. Asked for when the players change and when the Jump list opens. */
     val tabs: List<BrowserTab> = emptyList(),
     val tabsLoading: Boolean = false,
     /** False when the PC couldn't check every tab, or didn't answer. */
     val tabsComplete: Boolean = true,
+    /** The PC's main volume is muted; null = the PC doesn't say. */
+    val systemMuted: Boolean? = null,
+    /** Where a jump just went, such as "Brave, TV"; shown for a moment. */
+    val jumpedTo: String? = null,
 ) {
     /** Sessions worth a jump; empty while the PC offers no media control. */
     val jumpSources: List<MediaSessionInfo> get() =
         if (supported && available) sessions.filter { it.isEligibleForJump } else emptyList()
-    /** The arrow beside Jump: there may be more than one place to go. */
-    val hasJumpChoice: Boolean get() = jumpSources.size >= 2 || (canListTabs && jumpSources.isNotEmpty())
+    /** Jump opens a list: there is more than one place to go, or the PC couldn't check every tab. */
+    val hasJumpChoice: Boolean get() = jumpSources.isNotEmpty() &&
+        (jumpRows().size >= 2 || (canListTabs && !tabsComplete))
     val multipleSources: Boolean get() = sessions.count { it.isPlaying || it.status == "paused" } > 1
     val followCursor: Boolean get() = multipleSources && pinnedSession == null
     val targetSession: MediaSessionInfo? get() = sessions.firstOrNull { it.id == target }
@@ -131,6 +141,9 @@ data class UiState(
     val transferFeedback: String? = null,
     val hapticsEnabled: Boolean = true,
     val focusVideoForFullscreen: Boolean = false,
+    val lastButton: LastButton = LastButton.DOUBLE_CLICK,
+    /** This phone switched the Windows magnifier on. */
+    val zoomed: Boolean = false,
     val isConnectionSheetOpen: Boolean = false,
     val isSettingsSheetOpen: Boolean = false,
     val isKeyboardSheetOpen: Boolean = false,
@@ -226,6 +239,16 @@ class RemoteViewModel(
     private var findMovedJob: Job? = null
     private var mediaPollJob: Job? = null
     private var tabsTimeout: Job? = null
+    private var tabsRefresh: Job? = null
+    private var tabsAskedAtMs: Long? = null
+
+    /** The players the last list of tabs was asked for: another set means other tabs. */
+    private var tabsAskedFor: Set<Pair<String, String>>? = null
+    private var jumpNotice: Job? = null
+    private var volumeCheck: Job? = null
+
+    /** The app name of the jump that waits for the PC's answer. */
+    private var jumpingTo: String? = null
 
     /** The last jump went to a browser tab: decides the wording when the PC says it failed. */
     private var tabJumpPending = false
@@ -247,6 +270,11 @@ class RemoteViewModel(
         if (!state.media.supported || !state.media.available) return false
         if (state.isDisplaySheetOpen || state.isConnectionSheetOpen || state.isSettingsSheetOpen) return false
         return state.media.sessions.any { it.id == sessionId && it.isEligibleForJump }
+    }
+
+    fun setLastButton(button: LastButton) {
+        _uiState.update { it.copy(lastButton = button) }
+        viewModelScope.launch { settingsStore.saveLastButton(button) }
     }
 
     fun setMediaVolumeTarget(target: MediaVolumeTarget) {
@@ -284,6 +312,7 @@ class RemoteViewModel(
                         focusVideoForFullscreen = settings.focusVideoForFullscreen,
                         dragLockEnabled = settings.dragLockEnabled,
                         mediaVolumeTarget = settings.mediaVolumeTarget,
+                        lastButton = settings.lastButton,
                     )
                 }
                 if (!initialSettingsHandled) {
@@ -316,10 +345,14 @@ class RemoteViewModel(
                     restoreMediaSessionId = null
                     mediaPollJob?.cancel()
                     mediaPollJob = null
-                    tabsTimeout?.cancel()
+                    listOf(tabsTimeout, tabsRefresh, jumpNotice, volumeCheck).forEach { it?.cancel() }
+                    tabsAskedFor = null
+                    tabsAskedAtMs = null
                     tabJumpPending = false
+                    jumpingTo = null
                     _uiState.update {
                         it.copy(
+                            zoomed = false,
                             pcTextFieldFocused = false,
                             clipboardAvailable = connected?.clipboardText == true,
                             media = MediaUiState(pinnedSession = it.media.pinnedSession),
@@ -763,6 +796,22 @@ class RemoteViewModel(
         return true
     }
 
+    /** Continue at [seconds] from the start; Windows only knows relative jumps from this phone. */
+    fun seekTo(seconds: Double, expectedSession: String?): Boolean {
+        val media = _uiState.value.media
+        val target = media.targetSession ?: return false
+        val from = currentPosition(target, media.receivedAtMs) ?: return false
+        val offset = (seconds - from).toFloat()
+        if (offset == 0f || !sendMediaCommand(MediaSessionAction.SEEK, offset, expectedSession)) return false
+        _uiState.update { state ->
+            val sessions = state.media.sessions.map {
+                it.copy(position = if (it.id == target.id) seconds else currentPosition(it, state.media.receivedAtMs))
+            }
+            state.copy(media = state.media.copy(sessions = sessions, receivedAtMs = clockMs()))
+        }
+        return true
+    }
+
     fun sendVideoKey(message: KeyMessage, expectedSession: String?): Boolean {
         val state = _uiState.value
         val action = when (message) {
@@ -805,7 +854,7 @@ class RemoteViewModel(
         return true
     }
 
-    /** Same choice as the Jump button shows, so the label and the jump can't disagree. */
+    /** The player that is not pinned but would be jumped to. */
     fun autoJumpTarget(sessions: List<MediaSessionInfo> = _uiState.value.media.sessions): MediaSessionInfo? =
         autoJumpPreview(sessions.filter { it.isEligibleForJump })
 
@@ -815,6 +864,8 @@ class RemoteViewModel(
             return false
         }
         val eligible = state.media.sessions.filter { it.isEligibleForJump }
+        val pinned = eligible.firstOrNull { it.id == state.media.pinnedSession }
+        if (pinned != null) return jumpToMedia(pinned.id, expectedSession)
         val target = autoJumpTarget(eligible)
         if (target == null || !state.media.supported || !state.media.available) {
             _videoFeedback.tryEmit("The selected video is no longer available.")
@@ -825,14 +876,31 @@ class RemoteViewModel(
             return false
         }
         val followCursor = eligible.size >= 2
-        tabJumpPending = false
-        return sendTransportMessage(
+        return sendJump(
             MediaSessionMessage(MediaSessionAction.JUMP, session = target.id, followCursor = followCursor),
-            expectedSession,
+            target.app, expectedSession,
         )
     }
 
-    fun jumpToMedia(id: String, expectedSession: String?): Boolean {
+    private fun sendJump(message: MediaSessionMessage, app: String, expectedSession: String?): Boolean {
+        if (!sendTransportMessage(message, expectedSession)) return false
+        tabJumpPending = message.action == MediaSessionAction.JUMP_TAB
+        jumpingTo = app
+        jumpNotice?.cancel()
+        _uiState.update { it.copy(media = it.media.copy(jumpedTo = null)) }
+        return true
+    }
+
+    /** Picked in the Jump list: control this player from now on, and jump to it. */
+    fun chooseMedia(id: String, fullscreen: Boolean, expectedSession: String?): Boolean {
+        val media = _uiState.value.media
+        val pin = media.multipleSources && media.pinnedSession != id &&
+            media.sessions.any { it.id == id && it.isEligibleForJump }
+        if (pin && !selectMediaSession(id)) return false
+        return jumpToMedia(id, expectedSession, fullscreen)
+    }
+
+    fun jumpToMedia(id: String, expectedSession: String?, fullscreen: Boolean = false): Boolean {
         val state = _uiState.value
         if (expectedSession == null || (state.connectionState as? ConnectionState.Connected)?.sessionId != expectedSession) {
             return false
@@ -846,19 +914,44 @@ class RemoteViewModel(
             _videoFeedback.tryEmit("Can’t locate ${source.app}. Show the playing tab or player window on the PC.")
             return false
         }
-        tabJumpPending = false
-        return sendTransportMessage(
-            MediaSessionMessage(MediaSessionAction.JUMP, session = id, followCursor = false),
-            expectedSession,
+        return sendJump(
+            MediaSessionMessage(MediaSessionAction.JUMP, session = id, followCursor = false, fullscreen = fullscreen),
+            source.app, expectedSession,
         )
     }
 
-    /** Ask for the browser tabs with sound. Only when the Jump list opens: it takes the PC up to 2 s. */
+    /** The players, by what they play: the browser's title follows the tab that started last. */
+    private fun tabsKey() = _uiState.value.media.jumpSources.map { it.id to it.title }.toSet()
+
+    /**
+     * The quick row shows how many places there are, so the tabs are also listed when the set of
+     * players changes. Never with every poll: a list takes the PC up to 2 s.
+     */
+    private fun refreshMediaTabs() {
+        if (!_uiState.value.media.canListTabs) {
+            tabsAskedFor = null
+            tabsRefresh?.cancel()
+            return
+        }
+        if (tabsKey() == tabsAskedFor || tabsRefresh?.isActive == true) return
+        val session = (_uiState.value.connectionState as? ConnectionState.Connected)?.sessionId
+        val wait = tabsAskedAtMs?.let { MEDIA_TABS_REFRESH_MS - (clockMs() - it) } ?: 0L
+        if (wait <= 0) requestMediaTabs(session)
+        else tabsRefresh = viewModelScope.launch {
+            delay(wait)
+            requestMediaTabs(session)
+        }
+    }
+
+    /** Ask for the browser tabs with sound; the last answer stays until the new one arrives. */
     fun requestMediaTabs(expectedSession: String?) {
-        if (!_uiState.value.media.canListTabs) return
+        val media = _uiState.value.media
+        if (!media.canListTabs || media.tabsLoading) return
         val sent = expectedSession != null &&
             sendTransportMessage(MediaSessionMessage(MediaSessionAction.LIST_TABS), expectedSession)
-        _uiState.update { it.copy(media = it.media.copy(tabs = emptyList(), tabsLoading = sent, tabsComplete = sent)) }
+        tabsAskedFor = tabsKey()
+        tabsAskedAtMs = clockMs()
+        _uiState.update { it.copy(media = it.media.copy(tabsLoading = sent, tabsComplete = sent && it.media.tabsComplete)) }
         tabsTimeout?.cancel()
         if (sent) tabsTimeout = viewModelScope.launch {
             delay(MEDIA_TABS_TIMEOUT_MS)
@@ -882,9 +975,8 @@ class RemoteViewModel(
             _videoFeedback.tryEmit(TAB_GONE)
             return false
         }
-        if (!sendTransportMessage(MediaSessionMessage(MediaSessionAction.JUMP_TAB, tab = id, fullscreen = fullscreen),
-                expectedSession)) return false
-        tabJumpPending = true
+        if (!sendJump(MediaSessionMessage(MediaSessionAction.JUMP_TAB, tab = id, fullscreen = fullscreen),
+                tab.app, expectedSession)) return false
         // The playback buttons must follow to this tab, not stay with another pinned player.
         if (media.sessions.any { it.id == media.pinnedSession && it.app != tab.app }) {
             _uiState.update { it.copy(media = it.media.copy(pinnedSession = null)) }
@@ -899,6 +991,7 @@ class RemoteViewModel(
                 else "Couldn’t locate that player. Make its window visible and try again.",
             )
             tabJumpPending = false
+            jumpingTo = null
             return
         }
         if (msg.result?.startsWith("fullscreen_") == true) {
@@ -934,11 +1027,29 @@ class RemoteViewModel(
                 lastResultAtMs = if (msg.result != null) now else state.media.lastResultAtMs,
                 receivedAtMs = now,
                 canListTabs = msg.canListTabs,
+                tabs = if (msg.canListTabs) state.media.tabs else emptyList(),
+                tabsComplete = !msg.canListTabs || state.media.tabsComplete,
+                systemMuted = msg.systemMuted,
             )
             // Nothing plays and nothing changed: keep the old object, so the screen isn't redrawn.
             val same = media.sessions.none { it.isPlaying } &&
                 media.copy(receivedAtMs = state.media.receivedAtMs) == state.media
             if (same) state else state.copy(media = media)
+        }
+        refreshMediaTabs()
+    }
+
+    /** The volume keys answer nothing: show the likely mute state now and the real one soon. */
+    private fun onVolumeKey(action: MediaAction) {
+        val muted = _uiState.value.media.systemMuted ?: return
+        if (action !in VOLUME_KEYS) return
+        if (action == MediaAction.VOLUME_MUTE) {
+            _uiState.update { it.copy(media = it.media.copy(systemMuted = !muted)) }
+        }
+        volumeCheck?.cancel()
+        volumeCheck = viewModelScope.launch {
+            delay(VOLUME_CHECK_DELAY_MS)
+            sendTransportMessage(MediaSessionMessage(MediaSessionAction.QUERY, session = _uiState.value.media.pinnedSession))
         }
     }
 
@@ -1011,14 +1122,17 @@ class RemoteViewModel(
         }
     }
 
-    fun setAppVolume(id: String, value: Int, allowFollowCursor: Boolean = true) {
+    /** [muted] null = a plain level change, which also ends a mute, like the PC's own mixer. */
+    fun setAppVolume(id: String, value: Int, muted: Boolean? = null, allowFollowCursor: Boolean = true) {
         val target = _uiState.value.media.targetSession
         if (target?.id == id && target.appVolume?.let { it in 0..100 } == true &&
             value in 0..100 && _uiState.value.media.available && _uiState.value.media.supported) {
             val followCursor = allowFollowCursor && _uiState.value.media.followCursor
-            if (sendTransportMessage(SetAppVolumeMessage(id, value, followCursor))) {
+            // The PC may skip a level for a newer one, so each message carries the mute state too.
+            val mute = target.appMuted?.let { muted ?: false }
+            if (sendTransportMessage(SetAppVolumeMessage(id, value, followCursor, mute))) {
                 _uiState.update { state ->
-                    val sessions = state.media.sessions.map { if (it.id == id) it.copy(appVolume = value) else it }
+                    val sessions = state.media.sessions.map { if (it.id == id) it.copy(appVolume = value, appMuted = mute) else it }
                     state.copy(media = state.media.copy(sessions = sessions))
                 }
             }
@@ -1124,6 +1238,12 @@ class RemoteViewModel(
             else -> null
         }
         if (hint != null) _videoFeedback.tryEmit(hint)
+        if (msg.jumpDetail != null) {
+            val app = jumpingTo
+            jumpingTo = null
+            val display = reportedDisplays.firstOrNull { it.cursor }?.label
+            if (hint == null && app != null) showJumped(listOfNotNull(app, display).joinToString(", "))
+        }
         if (msg.jumpDetail != null && tabJumpPending) {
             tabJumpPending = false
             // The browser's media session moves to the shown tab a moment later: show that video soon.
@@ -1134,6 +1254,15 @@ class RemoteViewModel(
                     sendTransportMessage(MediaSessionMessage(MediaSessionAction.QUERY, session = media.pinnedSession))
                 }
             }
+        }
+    }
+
+    private fun showJumped(place: String) {
+        _uiState.update { it.copy(media = it.media.copy(jumpedTo = place)) }
+        jumpNotice?.cancel()
+        jumpNotice = viewModelScope.launch {
+            delay(JUMP_NOTICE_MS)
+            _uiState.update { it.copy(media = it.media.copy(jumpedTo = null)) }
         }
     }
 
@@ -1247,6 +1376,8 @@ class RemoteViewModel(
             return false
         }
         if (message is ClickMessage || message is KeyMessage) droppedAt = null
+        if (message == ZOOM_IN || message == ZOOM_OFF) _uiState.update { it.copy(zoomed = message == ZOOM_IN) }
+        if (message is MediaMessage) onVolumeKey(message.action)
         return true
     }
 
@@ -1264,7 +1395,12 @@ class RemoteViewModel(
 
         /** The PC needs at most about 2 s to list its tabs. */
         const val MEDIA_TABS_TIMEOUT_MS = 4000L
+        /** Shortest time between two lists of tabs that nobody asked for. */
+        const val MEDIA_TABS_REFRESH_MS = 10_000L
         const val TAB_SESSION_DELAY_MS = 400L
+        const val VOLUME_CHECK_DELAY_MS = 400L
+        const val JUMP_NOTICE_MS = 1800L
+        private val VOLUME_KEYS = setOf(MediaAction.VOLUME_UP, MediaAction.VOLUME_DOWN, MediaAction.VOLUME_MUTE)
         const val TAB_GONE = "That tab is no longer playing. Open the list again."
 
         /** No automatic re-open this soon after the user closed the keyboard sheet. */
@@ -1285,6 +1421,10 @@ class RemoteViewModel(
         }
     }
 }
+
+/** The Windows magnifier: on (or one step closer), and off. */
+internal val ZOOM_IN = KeyMessage("plus", listOf(KeyModifier.WIN))
+internal val ZOOM_OFF = KeyMessage("escape", listOf(KeyModifier.WIN))
 
 /** Monotonic milliseconds (plain JVM, so unit tests need no Android clock). */
 fun monotonicMs(): Long = System.nanoTime() / 1_000_000L

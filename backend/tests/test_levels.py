@@ -10,8 +10,9 @@ import pytest
 from pcremote import win32_audio as audio
 from pcremote.media import DemoMediaProvider, MediaController, friendly_app_name
 from pcremote.protocol import (
-    MediaSession, MediaSessionMessage, ProtocolError, SetAppVolumeMessage, SetBrightnessMessage,
-    parse_client_message, serialize_client_message,
+    MediaSession, MediaSessionMessage, MediaStateMessage, ProtocolError, SetAppVolumeMessage,
+    SetBrightnessMessage, parse_client_message, parse_server_message, serialize_client_message,
+    serialize_server_message,
 )
 from pcremote.win32_brightness import brightness, forget_ranges
 
@@ -100,6 +101,8 @@ def test_all_active_browser_processes(monkeypatch: pytest.MonkeyPatch) -> None:
             args[0].contents.value = obj + 1
         elif slot == 6:
             args[0].contents.value = muted[obj]
+        elif slot == 5:
+            muted[obj] = args[0].value
         elif slot == 4:
             args[0].contents.value = levels[obj] / 100
         elif len(args) == 2:
@@ -116,9 +119,54 @@ def test_all_active_browser_processes(monkeypatch: pytest.MonkeyPatch) -> None:
     assert audio.app_volume(target) == 80
     assert audio.app_volume(target, 10) == 10
     assert levels == [10, 45, 10, 95]
-    # Muting all active sessions for the app reports None so UI falls back cleanly.
-    muted[0] = muted[2] = 1
-    assert audio.app_volume(target) is None
+    # One muted process: the others are still heard, and their level counts.
+    levels[0], muted[0] = 90, 1
+    assert audio.app_volume(target) == 10
+    assert audio.app_muted(target) is False
+    # Muting the app covers its active processes only, and its level stays readable.
+    assert audio.app_muted(target, True) is True
+    assert muted == [1, 0, 1, 0]
+    assert audio.app_muted(target) is True
+    assert audio.app_volume(target) == 90
+    assert audio.app_muted(target, False) is False
+    assert muted == [0, 0, 0, 0]
+    assert audio.app_muted(MediaSession("vlc.exe", "VLC")) is None
+
+
+def test_system_mute(monkeypatch: pytest.MonkeyPatch) -> None:
+    @contextmanager
+    def interface(parent: Any, slot: int, *args: Any) -> Iterator[Any]:
+        yield {(None, 0): "devices", ("devices", 4): "device", ("device", 3): "endpoint"}[parent, slot]
+
+    def call(obj: Any, slot: int, *args: Any) -> None:
+        assert (obj, slot) == ("endpoint", 15)
+        args[0].contents.value = 1
+
+    monkeypatch.setattr(audio, "_interface", interface)
+    monkeypatch.setattr(audio, "_call", call)
+    assert audio.system_muted() is True
+
+    def no_output(*_args: Any) -> None:
+        raise OSError("no audio device")
+
+    monkeypatch.setattr(audio, "_call", no_output)
+    assert audio.system_muted() is None
+
+
+def test_mute_fields_on_the_wire() -> None:
+    command = SetAppVolumeMessage("chrome.exe", 40, muted=True)
+    raw = serialize_client_message(command)
+    assert json.loads(raw)["muted"] is True
+    assert parse_client_message(raw) == command
+    assert "muted" not in serialize_client_message(SetAppVolumeMessage("chrome.exe", 40))
+    with pytest.raises(ProtocolError):
+        parse_client_message(json.dumps({**json.loads(raw), "muted": 1}))
+
+    session = MediaSession("chrome.exe", "Chrome", app_volume=40, app_muted=True)
+    state = MediaStateMessage(True, (session,), "chrome.exe", system_muted=False)
+    assert parse_server_message(serialize_server_message(state)) == state
+    bare = serialize_server_message(MediaStateMessage(True, (MediaSession("chrome.exe", "Chrome"),)))
+    assert "muted" not in bare
 
 
 async def test_demo_volume_requires_exact_session() -> None:
@@ -128,5 +176,10 @@ async def test_demo_volume_requires_exact_session() -> None:
         await controller.set_app_volume("gone", 99)
         reply = await controller.handle(MediaSessionMessage("query"))
         assert reply and reply.sessions[0].app_volume == 0
+        assert reply.sessions[0].app_muted is False and reply.system_muted is False
+        await controller.set_app_volume("pcremote.demo", 30, muted=True)
+        await controller.set_app_volume("pcremote.demo", 35)  # a level alone keeps the mute
+        reply = await controller.handle(MediaSessionMessage("query"))
+        assert reply and (reply.sessions[0].app_volume, reply.sessions[0].app_muted) == (35, True)
     finally:
         controller.close()

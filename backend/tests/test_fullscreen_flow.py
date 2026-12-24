@@ -8,13 +8,15 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from test_jump_tabs import BRAVE, LIST, Desk, FakeWindow, jump, start, steps
+from test_jump_tabs import BRAVE, LIST, TV, Desk, FakeWindow, jump, start, steps
 from test_media import _session_frames
 from websockets.asyncio.client import connect
 
 from pcremote import fullscreen_flow as flow
 from pcremote.browser_tabs import RawTab
+from pcremote.display_backend import display_center
 from pcremote.focus_rules import FocusInfo
+from pcremote.protocol import MediaSession
 
 AREA = (4000, 200, 4800, 650)
 MIDDLE = (4400, 425)
@@ -235,3 +237,33 @@ async def test_quick_button_finds_a_video_with_another_media_title() -> None:
     assert await result(loud, replace(loud, hwnd=10)) == missing
     assert await result(loud, status="paused") == missing
 
+
+
+@pytest.mark.parametrize(("setup", "fullscreen", "expected"), [
+    ({}, True, "fullscreen_ok"),
+    ({"full": [True]}, True, "fullscreen_ok"),  # already fullscreen: pressing again would end it
+    ({"activates": False}, True, "fullscreen_focus_denied"),
+    ({}, False, None),
+])
+async def test_jump_to_a_player_can_make_its_video_fullscreen(
+    setup: dict[str, Any], fullscreen: bool, expected: str | None,
+) -> None:
+    srv, desk, log = await start(replace(BRAVE, monitor_center=display_center(TV)))
+    srv.media._find_video_window = lambda _s: FakeWindow(desk, 20)
+
+    async def activate_jump(_session: MediaSession) -> str:
+        return "focused" if desk.activate(20) else "focus_denied"
+
+    srv.media.activate_jump = activate_jump
+    for name, value in setup.items():
+        setattr(desk, name, value)
+    request = {"type": "media_session", "action": "jump", "session": BRAVE.id}
+    if fullscreen:
+        request["fullscreen"] = True
+    try:
+        moved, *rest = await _session_frames(srv, request, replies=1 + fullscreen)
+        assert moved["type"] == "displays" and moved["result"] == "ok"
+        assert [r["result"] for r in rest] == ([expected] if fullscreen else [])
+        assert (F in log) is (fullscreen and not setup)
+    finally:
+        await srv.stop()

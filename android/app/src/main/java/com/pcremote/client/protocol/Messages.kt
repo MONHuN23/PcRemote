@@ -266,7 +266,7 @@ data class PingMessage(
  * id from the last [MediaStateMessage] and is required for targeted fullscreen.
  * [offset] is the relative jump in seconds for [MediaSessionAction.SEEK].
  * [tab] is an id from the last [MediaTabsMessage], for [MediaSessionAction.JUMP_TAB];
- * [fullscreen] = true also makes that tab's video fullscreen.
+ * [fullscreen] = true also makes the video fullscreen after a jump.
  * The server answers with a [MediaStateMessage], or a [MediaTabsMessage] for [MediaSessionAction.LIST_TABS].
  */
 @OptIn(ExperimentalSerializationApi::class)
@@ -340,6 +340,9 @@ data class SetAppVolumeMessage(
     @SerialName("app_volume") val appVolume: Int,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("follow_cursor") val followCursor: Boolean = false,
+    /** Mute or unmute the app too; null leaves it alone (and is all an older PC understands). */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val muted: Boolean? = null,
 ) : ClientMessage
 
 @Serializable
@@ -450,6 +453,8 @@ data class MediaSessionInfo(
     /** Windows' own current session (what the keyboard media keys control). */
     val current: Boolean = false,
     @SerialName("app_volume") val appVolume: Int? = null,
+    /** null = the PC doesn't say (older PcRemote, or no sound now). */
+    @SerialName("app_muted") val appMuted: Boolean? = null,
     @SerialName("can_jump") val canJump: Boolean = false,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("under_cursor") val underCursor: Boolean = false,
@@ -478,6 +483,9 @@ data class MediaStateMessage(
     val canTargetFullscreen: Boolean = false,
     @SerialName("video_fullscreen")
     val videoFullscreen: Boolean? = null,
+    /** The PC's main volume is muted; null = unknown. */
+    @SerialName("system_muted")
+    val systemMuted: Boolean? = null,
     /** The PC can answer [MediaSessionAction.LIST_TABS] now (M7.9). */
     @SerialName("can_list_tabs")
     val canListTabs: Boolean = false,

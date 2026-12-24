@@ -46,7 +46,7 @@ internal fun ActionTile(
     chosen: Boolean? = null, primary: Boolean = false, flat: Boolean = false,
     ink: Color = TextPrimary, padding: Dp = 12.dp, style: TextStyle = Action,
     fill: Color = ButtonSurface, outlined: Boolean = false, shape: Shape = RoundedCornerShape(8.dp),
-    trailingIcon: Boolean = false,
+    iconTint: Color? = null, iconSize: Dp = 22.dp,
     click: () -> Unit,
 ) {
     val source = remember { MutableInteractionSource() }
@@ -75,10 +75,10 @@ internal fun ActionTile(
         }.clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = click)
         .padding(horizontal = if (label == null) 0.dp else padding),
         Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
-        if (icon != null && !trailingIcon) Icon(icon, null, Modifier.size(20.dp), foreground)
+        if (icon != null) Icon(icon, null, Modifier.size(iconSize),
+            iconTint?.takeIf { enabled } ?: foreground)
         if (label != null) Text(label, color = foreground, style = style,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        if (icon != null && trailingIcon) Icon(icon, null, Modifier.size(20.dp), foreground)
     }
 }
 

@@ -86,6 +86,10 @@ class MediaProvider(Protocol):
 
     def app_volume(self, session: MediaSession, value: int | None = None) -> int | None: ...
 
+    def app_muted(self, session: MediaSession, muted: bool | None = None) -> bool | None: ...
+
+    def system_muted(self) -> bool | None: ...
+
     def control(self, session_id: str, action: str, offset: float = 0.0) -> bool:
         """Send ``action`` to a session from the last ``sessions()``; True if accepted."""
 
@@ -195,6 +199,7 @@ class DemoMediaProvider:
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._volume = 55
+        self._muted = False
         self._episode = 1
         self._duration = 600.0
         self._pos = 42.0
@@ -205,6 +210,14 @@ class DemoMediaProvider:
         if value is not None:
             self._volume = value
         return self._volume
+
+    def app_muted(self, session: MediaSession, muted: bool | None = None) -> bool | None:
+        if muted is not None:
+            self._muted = muted
+        return self._muted
+
+    def system_muted(self) -> bool | None:
+        return False  # the dry run doesn't touch the PC's sound
 
     def _position(self) -> float:
         if self._playing:
@@ -324,19 +337,26 @@ class MediaController:
                         log.debug("Media monitor unavailable", exc_info=True)
         return [replace(s, can_jump=True) if s.monitor_center is not None else s for s in sessions]
 
-    async def set_app_volume(self, session_id: str, value: int, follow_cursor: bool = False) -> None:
+    async def set_app_volume(
+        self, session_id: str, value: int, follow_cursor: bool = False, muted: bool | None = None,
+    ) -> None:
+        def write(provider: MediaProvider, target: MediaSession) -> None:
+            provider.app_volume(target, value)
+            if muted is not None:
+                provider.app_muted(target, muted)
+
         def apply() -> None:
             provider = self._ensure_provider()
             if provider is not None:
                 key = (session_id, follow_cursor)
                 cached = self._volume_target
                 if cached is not None and cached[0] == key and self._clock() < cached[2]:
-                    provider.app_volume(cached[1], value)
+                    write(provider, cached[1])
                     return
                 sessions = self._sessions(provider) if follow_cursor else provider.sessions()
                 target = pick_target(sessions, None if follow_cursor else session_id)
                 if target and (follow_cursor or target.id == session_id) and target.status in ("playing", "paused"):
-                    provider.app_volume(target, value)
+                    write(provider, target)
                     self._volume_target = (key, target, self._clock() + VOLUME_TARGET_S)
 
         if self._executor is not None:
@@ -466,13 +486,18 @@ class MediaController:
                   result: str | None) -> MediaStateMessage:
         sessions = order_sessions(self._sessions(provider))
         target = pick_target(sessions, requested)
-        fullscreen = None
+        fullscreen = muted = None
         if target is not None and target.status in ("playing", "paused"):
             try:
-                volume = provider.app_volume(target)
-                sessions[sessions.index(target)] = replace(target, app_volume=volume)
+                index = sessions.index(target)
+                sessions[index] = replace(target, app_volume=provider.app_volume(target))
+                sessions[index] = replace(sessions[index], app_muted=provider.app_muted(target))
             except Exception:
                 log.debug("Could not read app volume", exc_info=True)
+        try:
+            muted = provider.system_muted()
+        except Exception:
+            log.debug("Could not read the mute state", exc_info=True)
         if self._find_video_window is not None and target is not None and target.status in ("playing", "paused"):
             try:
                 window = self._find_video_window(target)
@@ -483,7 +508,7 @@ class MediaController:
         state = MediaStateMessage(available=True, sessions=tuple(sessions),
                                   target=target.id if target else None, result=result,
                                   can_target_fullscreen=self._find_video_window is not None,
-                                  video_fullscreen=fullscreen,
+                                  video_fullscreen=fullscreen, system_muted=muted,
                                   can_list_tabs=self._tabs is not None
                                   and any(s.app in self._tabs.apps for s in sessions))
         self._last_state = state
