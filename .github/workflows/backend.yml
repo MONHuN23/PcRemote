@@ -93,6 +93,7 @@ jobs:
             --paths src `
             --hidden-import pystray._win32 `
             --collect-data customtkinter `
+            --add-data "src/pcremote/icon.png;pcremote" `
             packaging/pcremote_exe.py
 
       - name: Smoke test (window app, single instance, console mode; /health must answer)

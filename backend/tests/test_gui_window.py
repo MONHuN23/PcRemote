@@ -471,7 +471,7 @@ if os.environ.get("PCREMOTE_CAPTURE_DIR") and sys.platform == "win32":
         folder = Path(os.environ["PCREMOTE_CAPTURE_DIR"])
         folder.mkdir(parents=True, exist_ok=True)
         ips = ["192.0.2.10"]
-        monkeypatch.setattr(gui_window, "local_ipv4_addresses", lambda: ips)
+        monkeypatch.setattr(gui_window.socket, "gethostname", lambda: "LIVING-ROOM-PC")
         win = window(root, icon=ctk.CTkImage(make_icon(128), size=(40, 40)))
         root.deiconify()
         root.update()

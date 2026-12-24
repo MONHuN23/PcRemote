@@ -1,4 +1,4 @@
-"""Write ``PcRemote.ico`` (PyInstaller ``--icon``) from the same drawing the app uses."""
+"""Write ``PcRemote.ico`` (PyInstaller ``--icon``) from the same icon the app uses."""
 from __future__ import annotations
 
 import sys

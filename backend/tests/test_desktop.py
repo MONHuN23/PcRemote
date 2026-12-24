@@ -621,6 +621,7 @@ def test_app_icon_sizes() -> None:
     from pcremote.app_icon import icon_png_base64, make_icon
 
     assert make_icon(32).size == (32, 32)
+    assert make_icon(64).getpixel((0, 0))[3] == 0  # transparent corner
     assert make_icon(64, connected=True).getpixel((54, 54))[1] > 150  # green badge
     assert icon_png_base64(16)
 
