@@ -51,7 +51,7 @@ For a playing session of a Chromium browser, Jump first looks through the tabs o
 A browser has one media session, so the session list can't tell two playing videos apart. The tab strip can: Chromium adds "Audio playing" (translated) to the accessible name of a tab with sound.
 
 * `browser_tabs.py` is the part without Windows: `parse_tab_name` (English, Hungarian and German markers; with other languages the speaker icon decides), `sounding_tabs`, `refind` and `tab_of_session`. `win32_tab_list.py` reads the windows of Brave, Chrome, Edge, Vivaldi and Opera with UI Automation. The list never looks inside web pages.
-* `list_tabs` runs only when the phone opens the Jump list. Limits: 0.8 s per window, 2 s in all. Measured: 22 tabs in four Brave windows took 0.17 s. Only tabs with sound are sent. Names of silent tabs stay on the PC and out of the log.
+* `list_tabs` runs when the phone opens the Jump list and when the players or their titles change (at least 10 s apart), never with every poll. Limits: 0.8 s per window, 2 s in all. Measured: 22 tabs in four Brave windows took 0.17 s. Only tabs with sound are sent. Names of silent tabs stay on the PC and out of the log.
 * A minimized or fullscreen window hides its tab strip. Its visible tab is still found, by the name of the window's root view (in fullscreen Brave "Title – Hanglejátszás -- Brave"). Its background tabs can't be seen. `complete` is `false` if a browser plays something that no visible tab matches.
 * `jump_tab` finds the tab again by its runtime id, else by an unambiguous title, and refuses to guess. Order: select the tab, move the pointer (lock rules as above), bring the window forward, focus the page, then the [fullscreen steps](#fullscreen-in-any-web-player-m710) if asked for. A phone that is replaced meanwhile stops the rest.
 * The page gets the focus for two reasons: F would otherwise go to the address bar, and the browser moves its media session to that tab, so ±15 s and pause act on it.
@@ -59,6 +59,8 @@ A browser has one media session, so the session list can't tell two playing vide
 ### Targeted fullscreen
 
 Multiple sources automatically enable targeted fullscreen on supported PCs. With one source the phone can opt in to targeting **Toggle fullscreen** and **Exit fullscreen** at the selected media session. `win32_video.py` matches the session title to a visible, non-minimized window belonging to the reported browser. The video tab needs to be selected in that window. The resolver runs on the media worker. Activation uses the same focus fallbacks as Jump and can take about half a second, so it must not run on the event loop. The server verifies that the phone still owns the session and that Windows foregrounded the matched window before it presses anything. A missing match, duplicate match or refused activation returns a status for the phone to show. The window stays on its current display.
+
+`jump` with `fullscreen: true` (M7.11) runs the same steps for the player that was just jumped to (`PcRemoteServer._fullscreen_session`). It presses nothing if the window is already fullscreen. If the jump had to show another tab, the caption can be late, so an unmatched window is looked up once more.
 
 A site can tell Windows another title than the page's (Videa does), so no caption matches. For an explicit fullscreen command only, the visible tab with sound is then used, if there is exactly one.
 
@@ -93,7 +95,7 @@ Media snapshots can report `video_fullscreen` for their target. The backend chec
   request is bounded by `asyncio.wait_for(4 s)`. The server handles `media_session` in a background task,
   so a hung app never delays `move`/`click` frames.
 * A `query` arriving while one is still running is dropped (no reply); more than 8 queued requests are dropped.
-* Seek taps for the same player that arrive while an earlier seek is still waiting are added to it (limit ±3600 s)
+* Seek taps for the same player that arrive while an earlier seek is still waiting are added to it (limit ±86400 s)
   and get no reply of their own. Another command in between ends the merging, so the order is kept. The 0.35 s pause
   between seeks stays: players report the new position late, and the next offset would start from the old one.
 * If a command was carried out but re-reading the state took too long, the reply is `ok`. A timeout reply keeps
@@ -140,6 +142,8 @@ Media snapshots can report `video_fullscreen` for their target. The backend chec
 ## App mixer
 
 `MediaController.set_app_volume` resolves the exact playing or paused session on its existing MTA worker. `MediaProvider.app_volume(session, value=None)` reads or writes a percentage. `win32_audio.py` uses Core Audio via ctypes, with no additional dependencies. It matches packaged process AppUserModelIDs or known executable names, including browser aliases and duplicate SMTC IDs. It reads the highest active matching level and sets every active match on the default multimedia endpoint. Browser tabs and profiles sharing the executable share this control. Separate output devices, inaccessible processes and inactive streams may have no slider. System volume and mute are independent.
+
+`MediaProvider.app_muted(session, muted=None)` reads or sets the mute of the same mixer entries. The level is readable while muted and setting it does not unmute. `system_muted()` reads the default multimedia endpoint. Both return `None` when unknown.
 
 ## 6. Known Limits
 

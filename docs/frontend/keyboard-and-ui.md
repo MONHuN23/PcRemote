@@ -46,26 +46,35 @@ Tap the status in the header to open **Connect to PC**. Use **Reconnect** after 
 * **`RemoteViewModel.kt`:** Single source of truth exposing immutable `UiState` via `StateFlow`. Coordinates `RemoteTransport`, `UdpDiscoveryClient`, `SettingsStore`, and lifecycle pause/resume (suspends reconnect drain when screen locks, reconnects `< 1s` on unlock).
 * **`Theme.kt`:** Low-glare OLED / dark-slate Material 3 palette tuned for dark living-room TV viewing.
 
-### Media Card (`ui/media/MediaSheet.kt`)
-While connected in the foreground, the app polls the PC for media state: every 1.5 s while something plays or the Media card is open, otherwise every 5 s. Opening the card asks at once. An unchanged idle answer causes no redraw. A playing or paused session shows **−15s**, **Play/Pause**, **+15s**, **Fullscreen** and **Jump to Media** in the group at the left below the pad. When Drag Lock is enabled, **Double click** has its own button on the right. The controls hide when another panel opens or the phone disconnects.
+### Media controls v2 (M7.11)
 
-One fullscreen button sits beside playback. It switches between **Enter fullscreen** and **Exit fullscreen** as the PC reports the state of the video window. It shows **Toggle fullscreen** when the state is unknown. The Media card keeps both fullscreen actions in the Video menu and previous and next in the playback row.
+While connected in the foreground, the app polls the PC for media state: every 1.5 s while something plays or the Media panel is open, otherwise every 5 s. Opening the panel asks at once. An unchanged idle answer causes no redraw. On an older PC without media support the polling stops and the panel shows an update hint.
 
-Turn on **Settings → Focus video for fullscreen** to bring the selected video window forward before sending F or Esc. With two or more playing or paused sources, supported PCs already target the selected player. Otherwise the shortcut goes to the focused app when the setting is off. Targeting requires an updated Windows backend and a uniquely matching browser window with the video tab selected. The cursor stays where it is.
+**Main screen** (`ui/touchpad/TouchpadScreen.kt`, `ui/media/QuickRow.kt`)
+* The **quick row** under the pad has −15 s, play / pause, +15 s, fullscreen and **Jump to media** in one group. With more than one place to go, Jump has a second half with their number, which opens the [list](#jump-list-uimediajumplistkt) on the pad. The row wraps on very narrow screens and at large type.
+* A short note on the pad says where the cursor went after a jump, and that the magnifier is on.
+* The **last button** is a double click, or the magnifier with **Settings → Quick buttons → Zoom 2×**. It sends Win+Plus and Win+Esc. The Magnifier opens at the level it had last, normally 200 %. `UiState.zoomed` only remembers what the phone sent.
+* With nothing playing the media parts disappear and the pad takes their place, with the last button in its corner.
+* In a window lower than 480 dp the header is 48 dp, the quick row lies inside the pad and the Media panel opens beside it.
 
-The **Media** button opens the full card with the app, title, playback progress, previous and next, volume and the Video menu. Buttons follow the active player's capabilities. With several sessions, select one in the card or choose **Auto** to follow the PC's pick. Both sets of controls send commands to the selected session. On an older PC without media support, the app stops polling and the card shows an update hint.
+**Media panel** (`ui/media/MediaSheet.kt`)
+* The first line shows the app and its state. With more than one place it is a button that opens the same list.
+* `MediaPosition`: the timeline. Dragging shows the time under the finger and sends one relative `seek` on release, worked out from where the video is now (`RemoteViewModel.seekTo`). Without a known length it is not shown.
+* Previous, −15 s, play / pause, +15 s and next follow the player's capabilities.
+* **Jump to this tab** (or player) moves the cursor there. **Video** opens the video card on the pad (`VideoCard`): fullscreen and Windows Magnifier.
+* `VolumeSection`: **Whole PC** (the volume keys) or only the playing app (a slider). The app's mute button needs `app_muted`, the PC's mute state needs `system_muted`. A tap shows the new state at once, and the PC is asked 0.4 s later.
 
-Under **Auto**, a supported PC with several active players resolves the target on the cursor’s display at command time. Pin a player to keep targeting it until it closes or you choose Auto. **Jump to Media** moves the cursor to the chosen player’s display and leaves that pin alone. Tapping it goes to the automatic target. If Windows cannot locate the window, make the playing tab visible and try again.
+### Jump list (`ui/media/JumpList.kt`)
 
-### Jump list (`ui/media/JumpPicker.kt`, M7.9)
+The same list opens on the pad and in the Media panel. Tapping a row makes it the controlled player and moves the cursor there. The frame button at its end also makes the video fullscreen, for tabs and since M7.11 for players too. `MediaUiState.jumpRows()` puts both kinds in one list.
 
-An arrow beside **Jump to Media** opens the list of places to go. It shows with two or more playing or paused sources, or when the PC reports `can_list_tabs` (`MediaUiState.hasJumpChoice`). Both the touchpad row and the Media panel use the same `JumpToMedia`.
-
-* **Browser tabs with sound** — asked for with `list_tabs` each time the list opens, never while polling. While waiting it shows "Looking for playing tabs…", for at most 4 s. Tapping a row jumps to the tab. The frame button at its end also makes the video fullscreen. A row shows the title (without " - YouTube"), browser and display, a crossed-out speaker for a tab muted in the browser, and **Background tab** or **Cursor display**. "Some tabs could not be checked." means that the PC knows it may have missed one.
-* **Other players** — the media sessions whose title matches none of the listed tabs: Spotify, or a paused browser video.
-* The list sits on top of its button and grows upwards (`AbovePosition`), so rows don't hop below the finger when the answer arrives.
+* Without a pin the PC follows the player on the cursor's display. A pinned player stays until it closes or **Auto** is tapped, which the list shows only while something is pinned. The Jump button goes to the pinned player, else to the automatic target.
+* **Browser tabs with sound** come from `list_tabs`, asked when the list opens (at most 4 s of "Looking for playing tabs…") and in the background when the players or their titles change, at least 10 s apart. Earlier tabs stay visible meanwhile. A media session whose title matches a listed tab is not shown twice. "Muted" means a tab muted in the browser. "Some tabs could not be checked." means that the PC may have missed one.
 * `RemoteViewModel.jumpToTab` drops a pin on another app, because the playback buttons should follow to the tab. After the PC's answer it asks for the media state once more after 0.4 s, when the browser has moved its session to that tab.
-* A PC without M7.9 gets the same list with only the players, without section headings.
+* A PC without M7.9 gets the list with only the players.
+* If Windows cannot locate a player's window, make its tab visible and try again.
+
+Turn on **Settings → Focus video for fullscreen** to bring the selected video window forward before sending F or Esc. With two or more playing or paused sources, supported PCs already target the selected player. Otherwise the shortcut goes to the focused app when the setting is off.
 
 ### Touchpad zoom
 
@@ -84,13 +93,13 @@ For displays that support nicknames (M5.4), tap the row's pencil or long-press i
 
 ### Contextual sliders
 
-Opening Displays defaults to the cursor monitor. Tap a card to select it in place. The map and Jump button select and move the cursor. Each supported monitor has its brightness slider inside its card. Media shows the selected app's volume above PC volume when reported. Both use `PercentSlider`, keyed by target, with local drag state, at most one interim send every 100 ms and an unconditional final send on release.
+Opening Displays defaults to the cursor monitor. Tap a card to select it in place. The map and Jump button select and move the cursor. Each supported monitor has its brightness slider inside its card. Media shows either the PC volume buttons or the playing app's slider. The sliders share `LineSlider` and `PercentDrag`, keyed by target, with local drag state, at most one interim send every 100 ms and an unconditional final send on release.
 
 ## Reach and accessibility
 
 The full-width **Typed here** surface is the native Live editor. Its decoration draws the local preview and scrolls to the newest composing text. The editor keeps receiving IME events while its underlying buffer and caret stay out of sight. Tapping the surface reopens the IME. When hidden, the editor announces “Live typing · preview hidden” and exposes an empty text value.
 
-Media and Displays use content-sized bottom cards capped at 74% of the available height. Close stays above the scrollable body. The cap reserves space for the exposed pad even with six monitors. In short windows the layout map starts collapsed. Displays opens at the top and keeps the scroll position during PC updates.
+Media and Displays use content-sized bottom cards capped at 74% of the available height (Media opens beside the pad in low windows). Close stays above the scrollable body. The cap reserves space for the exposed pad even with six monitors. In short windows the layout map starts collapsed. Displays opens at the top and keeps the scroll position during PC updates.
 
 Three or more monitors, duplicate names or long labels use corresponding numbers on the proportional map and rows. Names, cursor/lock/primary state and technical details occupy separate lines. Each row has dedicated actions that target the monitor ID. The top bar gives connection and lock status priority over the hostname and compacts Media to a labeled icon when space is tight.
 

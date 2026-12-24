@@ -7,6 +7,7 @@ import com.pcremote.client.data.InMemorySettingsStore
 import com.pcremote.client.data.transport.LoopbackMockTransport
 import com.pcremote.client.protocol.BrowserTab
 import com.pcremote.client.protocol.ClientMessage
+import com.pcremote.client.protocol.DisplayInfo
 import com.pcremote.client.protocol.DisplaysMessage
 import com.pcremote.client.protocol.MediaSessionAction
 import com.pcremote.client.protocol.MediaSessionInfo
@@ -106,13 +107,16 @@ class JumpTabsTest {
     }
 
     @Test
-    fun arrowShowsForTwoSourcesOrAPcThatListsTabs() {
+    fun theListShowsForTwoPlacesOrWhenThePcCouldNotCheckEveryTab() {
         val one = MediaUiState(available = true, loading = false, sessions = listOf(brave))
         assertFalse(one.hasJumpChoice)
-        assertTrue(one.copy(canListTabs = true).hasJumpChoice)
+        assertFalse(one.copy(canListTabs = true).hasJumpChoice)
+        assertFalse("its own tab is no second place", one.copy(canListTabs = true, tabs = listOf(aurora)).hasJumpChoice)
+        assertTrue(one.copy(canListTabs = true, tabs = listOf(aurora, football)).hasJumpChoice)
+        assertTrue(one.copy(canListTabs = true, tabsComplete = false).hasJumpChoice)
         assertTrue(one.copy(sessions = listOf(brave, spotify)).hasJumpChoice)
-        assertFalse(one.copy(canListTabs = true, available = false).hasJumpChoice)
-        assertFalse(one.copy(canListTabs = true, sessions = listOf(brave.copy(status = "stopped"))).hasJumpChoice)
+        assertFalse(one.copy(canListTabs = true, tabsComplete = false, available = false).hasJumpChoice)
+        assertFalse(one.copy(canListTabs = true, tabsComplete = false, sessions = listOf(brave.copy(status = "stopped"))).hasJumpChoice)
     }
 
     @Test
@@ -126,21 +130,24 @@ class JumpTabsTest {
     }
 
     @Test
-    fun tabsAreAskedForOnlyWhenTheListOpensOnAPcThatKnowsThem() {
+    fun tabsAreListedWhenThePlayersChangeAndWhenTheListOpensButNotWithEveryPoll() {
         val vm = viewModel()
+        var now = 0L
+        vm.clockMs = { now }
+        fun lists() = sent(MediaSessionAction.LIST_TABS).size
         receive(snapshot.copy(canListTabs = false))
         vm.requestMediaTabs(session)
-        receive(snapshot)
-        advance(10_000)
-        assertTrue(sent(MediaSessionAction.LIST_TABS).isEmpty())
+        assertEquals("not for a PC that doesn't know them", 0, lists())
 
-        vm.requestMediaTabs(session)
+        receive(snapshot)
         assertEquals(listOf(listTabs), sent(MediaSessionAction.LIST_TABS))
         assertTrue(vm.uiState.value.media.tabsLoading)
         receive(snapshot) // a poll's answer must not end the wait
+        vm.requestMediaTabs(session) // nor start a second one
         assertTrue(vm.uiState.value.media.tabsLoading)
         receive(MediaTabsMessage(true, tabs = listOf(aurora, football)))
-        receive(snapshot)
+        repeat(5) { receive(snapshot) }
+        assertEquals(1, lists())
         vm.uiState.value.media.run {
             assertEquals(listOf(aurora, football), tabs)
             assertFalse(tabsLoading)
@@ -149,7 +156,20 @@ class JumpTabsTest {
         advance(5_000) // the time limit ended with the answer
         assertTrue(vm.uiState.value.media.tabsComplete)
 
-        vm.requestMediaTabs(session) // opened again: old ids are no longer valid
+        // Another video plays: list again, but not sooner than every 10 s.
+        now = 4_000
+        val next = snapshot.copy(sessions = listOf(brave.copy(title = "Football highlights"), spotify))
+        receive(next)
+        receive(next)
+        assertEquals(1, lists())
+        advance(RemoteViewModel.MEDIA_TABS_REFRESH_MS - 4_000)
+        assertEquals(2, lists())
+        assertEquals("the old answer stays meanwhile", listOf(aurora, football), vm.uiState.value.media.tabs)
+        receive(MediaTabsMessage(true, tabs = listOf(football)))
+        vm.requestMediaTabs(session) // opening the list doesn't wait
+        assertEquals(3, lists())
+
+        receive(snapshot.copy(canListTabs = false))
         assertTrue(vm.uiState.value.media.tabs.isEmpty())
     }
 
@@ -157,7 +177,6 @@ class JumpTabsTest {
     fun aPcThatDoesNotAnswerEndsTheWait() {
         val vm = viewModel()
         receive(snapshot)
-        vm.requestMediaTabs(session)
         advance(RemoteViewModel.MEDIA_TABS_TIMEOUT_MS - 100)
         assertTrue(vm.uiState.value.media.tabsLoading)
         advance(200)
@@ -169,6 +188,42 @@ class JumpTabsTest {
         vm.uiState.value.media.run { assertFalse(tabsLoading || tabsComplete) }
         receive(MediaTabsMessage(available = false))
         assertFalse(vm.uiState.value.media.tabsComplete)
+    }
+
+    @Test
+    fun aRowJumpsPinsItsPlayerAndSaysWhereTheCursorWent() {
+        val vm = viewModel()
+        val feedback = feedbackOf(vm)
+        val tv = DisplayInfo("tv", "TCL TV", 0, 0, 1920, 1080, 1.0, 60.0, cursor = true)
+        fun landed(detail: String) = receive(DisplaysMessage(true, listOf(tv.copy(id = "m", cursor = false), tv),
+            result = "ok", jumpDetail = detail))
+        receive(snapshot)
+        assertTrue(vm.chooseMedia(spotify.id, fullscreen = true, expectedSession = session))
+        assertEquals(spotify.id, vm.uiState.value.media.pinnedSession)
+        assertEquals(MediaSessionMessage(MediaSessionAction.JUMP, session = spotify.id, fullscreen = true),
+            sent(MediaSessionAction.JUMP).single())
+        landed("focused")
+        assertEquals("Spotify, TCL TV", vm.uiState.value.media.jumpedTo)
+        advance(RemoteViewModel.JUMP_NOTICE_MS + 1)
+        assertNull(vm.uiState.value.media.jumpedTo)
+
+        assertTrue(vm.chooseMedia(spotify.id, fullscreen = false, expectedSession = session))
+        assertEquals("picked twice stays picked", spotify.id, vm.uiState.value.media.pinnedSession)
+        landed("cursor_only")
+        assertNull("a problem is told instead", vm.uiState.value.media.jumpedTo)
+        assertEquals(1, feedback.size)
+        receive(DisplaysMessage(true, listOf(tv), result = "ok")) // a jump to a display, not to media
+        assertNull(vm.uiState.value.media.jumpedTo)
+        assertFalse(vm.chooseMedia("gone", fullscreen = false, expectedSession = session))
+
+        val lost = snapshot.copy(sessions = listOf(brave, spotify.copy(canJump = false)))
+        receive(lost)
+        vm.selectMediaSession(null)
+        assertFalse(vm.chooseMedia(spotify.id, fullscreen = false, expectedSession = session))
+        assertEquals("it can still be controlled", spotify.id, vm.uiState.value.media.pinnedSession)
+        receive(snapshot.copy(sessions = listOf(brave)))
+        vm.chooseMedia(brave.id, fullscreen = false, expectedSession = session)
+        assertNull("the only player needs no pin", vm.uiState.value.media.pinnedSession)
     }
 
     @Test

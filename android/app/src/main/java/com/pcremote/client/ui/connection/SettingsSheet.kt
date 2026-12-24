@@ -43,6 +43,7 @@ fun SettingsSheet(
     onGesturesChange: (GesturePreferences) -> Unit = {},
     onDragLockChange: (Boolean) -> Unit = {},
     onFocusVideoForFullscreenChange: (Boolean) -> Unit = {},
+    onLastButtonChange: (LastButton) -> Unit = {},
 ) {
     ModalPanel(onDismiss) {
         SettingsSheetContent(uiState, onSensitivityChange, onScrollSpeedChange, onNaturalScrollChange,
@@ -50,7 +51,8 @@ fun SettingsSheet(
             onKeyboardPopupModeChange = onKeyboardPopupModeChange,
             onOpenDisplays = { onDismiss(); onOpenDisplays() }, onShortcutsChange = onShortcutsChange,
             onGesturesChange = onGesturesChange, onDragLockChange = onDragLockChange,
-            onFocusVideoForFullscreenChange = onFocusVideoForFullscreenChange, close = onDismiss)
+            onFocusVideoForFullscreenChange = onFocusVideoForFullscreenChange,
+            onLastButtonChange = onLastButtonChange, close = onDismiss)
     }
 }
 
@@ -70,6 +72,7 @@ fun SettingsSheetContent(
     onGesturesChange: (GesturePreferences) -> Unit = {},
     onDragLockChange: (Boolean) -> Unit = {},
     onFocusVideoForFullscreenChange: (Boolean) -> Unit = {},
+    onLastButtonChange: (LastButton) -> Unit = {},
     close: () -> Unit = {},
 ) {
     var detail by rememberSaveable { mutableStateOf(false) }
@@ -203,6 +206,8 @@ fun SettingsSheetContent(
                 Modifier.testTag("btn_switch_pc").clickable(role = Role.Button, onClick = onSwitchPc)) {
                 Icon(Icons.Default.ChevronRight, null, tint = TextSecondary)
             }
+            Heading("Quick buttons", divider = true)
+            QuickButtonSettings(uiState.lastButton, onLastButtonChange)
         }
     }
 }

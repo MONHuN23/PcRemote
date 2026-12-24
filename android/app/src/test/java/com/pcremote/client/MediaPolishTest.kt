@@ -107,7 +107,7 @@ class MediaPolishTest {
     }
 
     @Test
-    fun autoJumpPrioritizesUnderCursorAndNeverMutatesPinnedSession() {
+    fun autoJumpFollowsThePinElseTheCursorAndNeverChangesThePin() {
         val transport = LoopbackMockTransport()
         val (vm, _) = connectedVm(transport)
         val brave = sess("brave.exe", underCursor = true, displayName = "TCL TV")
@@ -120,15 +120,24 @@ class MediaPolishTest {
         val sid = (vm.uiState.value.connectionState as ConnectionState.Connected).sessionId
         transport.clearSentMessages()
 
-        // Primary auto Jump prioritizes underCursor (brave.exe) despite spotify.exe being pinned.
+        // Jump goes where the buttons beside it work: to the pinned player.
+        assertTrue(vm.jumpToAutoMedia(sid))
+        val pinnedMsg = transport.sentMessages.filterIsInstance<MediaSessionMessage>().single()
+        assertEquals(spotify.id, pinnedMsg.session)
+        assertFalse(pinnedMsg.followCursor)
+        assertEquals(spotify.id, vm.uiState.value.media.pinnedSession)
+
+        // Without a pin, the player on the cursor's display comes first.
+        vm.selectMediaSession(null)
+        transport.clearSentMessages()
         assertTrue(vm.jumpToAutoMedia(sid))
         val autoMsg = transport.sentMessages.filterIsInstance<MediaSessionMessage>().single()
         assertEquals(MediaSessionAction.JUMP, autoMsg.action)
         assertEquals(brave.id, autoMsg.session)
         assertTrue(autoMsg.followCursor)
-        assertEquals(spotify.id, vm.uiState.value.media.pinnedSession)
+        vm.selectMediaSession(spotify.id)
 
-        // Explicit chevron selection sends followCursor = false and preserves pinnedSession.
+        // Explicit selection sends followCursor = false and preserves pinnedSession.
         transport.clearSentMessages()
         assertTrue(vm.jumpToMedia(brave.id, sid))
         val explicitMsg = transport.sentMessages.filterIsInstance<MediaSessionMessage>().single()
@@ -137,6 +146,7 @@ class MediaPolishTest {
         assertEquals(spotify.id, vm.uiState.value.media.pinnedSession)
 
         // Primary auto Jump skips unlocatable playing session in favor of a locatable session.
+        vm.selectMediaSession(null)
         val unlocatable = sess("vlc.exe", app = "VLC", status = "playing", canJump = false, displayName = null)
         val locatable = sess("spotify.exe", app = "Spotify", status = "paused", canJump = true, displayName = "Main")
         transport.simulateServerMessage(MediaStateMessage(true, listOf(unlocatable, locatable), target = unlocatable.id))

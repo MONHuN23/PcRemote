@@ -63,7 +63,7 @@ Uses Python `dataclasses` (no `pydantic`). Pure module with zero I/O or Win32 im
 | `config` | `sensitivity: float` (`0.25..4.0`, optional), `keyboard_popup_mode: str` (optional, `disabled`/`manual`/`smart`); at least one present, `null` = absent |
 | `ping` | `ts: int` |
 | `set_brightness` | `id` and integer `brightness` (0–100) advertised by a display |
-| `set_app_volume` | `session` and integer `app_volume` (0–100) advertised by the media target |
+| `set_app_volume` | `session` and integer `app_volume` (0–100) advertised by the media target, `muted: bool` (optional, `null` = absent) |
 | `rename_display` | `id: str` from the last `displays` reply, `name: str \| null` (trimmed, up to 32 characters, empty or `null` clears) |
 
 ### Server -> Client Message Dataclasses

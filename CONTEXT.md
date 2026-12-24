@@ -317,7 +317,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * Controls an app's media session through Windows' System Media Transport Controls (the same list the Windows media flyout shows): the app itself plays/pauses/seeks, so a browser video stays in its tab, needs no fullscreen, no window focus and no keystrokes. A browser is **one** session that follows its most recently playing tab.
    * `action`: `"query" | "jump" | "play_pause" | "play" | "pause" | "next" | "previous" | "seek"`. When the server advertises `can_target_fullscreen: true`, `"toggle_fullscreen"` and `"exit_fullscreen"` are also available. They require an explicit session ID and use that exact player unless `follow_cursor` is true. Windows matches the selected media title and browser to a unique visible window, brings it forward on its current display and acts only while that same window is foreground. `exit_fullscreen` sends Esc. `toggle_fullscreen` sends Esc if the window is already fullscreen. Otherwise, in a Chromium browser, it presses the player’s own fullscreen button through UI Automation, or sends F if there is none, and checks the result (at most 6 s). In other browsers it sends F. The pointer may move onto the player for a moment to bring up its controls, then goes back. A background tab, ambiguous title or denied activation can prevent the action.
    * `session`: optional string (`1..256` chars), an `id` from the last `media_state`; `null`/missing uses automatic routing as described above.
-   * `offset`: `float` seconds, required for `seek` (relative jump, non-zero, `|offset| <= 3600`; `-15` = back 15 s), ignored otherwise.
+   * `offset`: `float` seconds, required for `seek` (relative jump, non-zero, `|offset| <= 86400`, was 3600 before M7.11; `-15` = back 15 s), ignored otherwise.
    * Except for successful jumps, the server answers with `media_state` (§6.5 item 5), after a command ~0.35 s later so the new state is visible. A `query` arriving while another is still running is dropped. Android polls `query` (~1.5 s) while connected in the foreground to keep touchpad playback controls and the Media card current.
    ```json
    {
@@ -334,9 +334,9 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    {"type": "media_session", "action": "list_tabs"}
    {"type": "media_session", "action": "jump_tab", "tab": "3-1", "fullscreen": true}
    ```
-   * `list_tabs` looks through the windows of Brave, Chrome, Edge, Vivaldi and Opera and answers with `media_tabs` (§6.5 item 5a). It takes up to ~2 s, so clients send it only when the user opens the Jump list, never while polling. A second one arriving while the first is running is dropped.
+   * `list_tabs` looks through the windows of Brave, Chrome, Edge, Vivaldi and Opera and answers with `media_tabs` (§6.5 item 5a). It takes up to ~2 s, so clients never send it with every poll. Android asks when the user opens the list and when the players or their titles change, at least 10 s apart. A second one arriving while the first is running is dropped.
    * `jump_tab` needs `tab` (`1..64` characters, an `id` from the last `media_tabs`; missing or bad: `INVALID_PAYLOAD`). Windows looks the tab up again, selects it, moves the cursor to the centre of its display (lock rules as for `jump`), brings the window forward and focuses the page. Success returns `displays` with `jump_detail` `"tab_activated"`, `"focused"` (it was already its window's visible tab) or `"focus_denied"`. A tab that is gone or can't be told apart returns `media_state` with `result: "jump_failed"`.
-   * `fullscreen` (optional boolean, default `false`): after a successful jump, also make the video fullscreen, as `toggle_fullscreen` does. A second reply follows: `media_state` with a `fullscreen_*` result. Nothing is pressed if the window did not come forward or is already fullscreen (`fullscreen_ok`), and F is never sent while a text field has the focus. The pointer may stay on the player.
+   * `fullscreen` (optional boolean, default `false`; on `jump_tab`, and since M7.11 on `jump`, which older servers perform without it): after a successful jump, also make the video fullscreen, as `toggle_fullscreen` does. A second reply follows: `media_state` with a `fullscreen_*` result. Nothing is pressed if the window did not come forward or is already fullscreen (`fullscreen_ok`), and F is never sent while a text field has the focus. The pointer may stay on the player.
    * The browser's media session moves to a playing tab when its page gets the focus, so playback commands act on that video after the jump.
 
 11. **List Displays (`get_displays`)** *(M5.2; optional, backward compatible)*
@@ -384,6 +384,8 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    `{"type":"set_app_volume","session":"chrome.exe","app_volume":35}`
 
    Send the exact target session ID (1–256 characters) from `media_state` only when it advertises `app_volume`. This changes all matching active audio sessions on the default multimedia output. Without `follow_cursor`, a stale ID is ignored. The next normal media poll reports the level. There is no separate acknowledgement.
+
+   Optional boolean `muted` *(M7.11)* also mutes or unmutes that app and leaves its level alone. Missing or `null` changes only the level. Older servers ignore it, so clients send it only when the session carries `app_muted`.
 
    Both levels are integer percentages from 0 to 100 inclusive. Invalid commands return `INVALID_PAYLOAD`. Intermediate writes may be coalesced by control and target. Missing or null levels hide the corresponding control on older or unsupported systems.
 
@@ -455,7 +457,9 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * `result`: `null` for `query`; for playback commands `"ok" | "failed" | "no_session" | "unsupported" | "unavailable"`. Targeted fullscreen replies use `"fullscreen_ok" | "fullscreen_no_session" | "fullscreen_window_not_found" | "fullscreen_focus_denied" | "fullscreen_failed" | "fullscreen_busy" | "fullscreen_unavailable"` and contain no session snapshot. `fullscreen_ok` means the window was seen fullscreen. For Esc, and for browsers other than the Chromium ones, it only means the key was sent.
    * Optional `can_target_fullscreen: true` on snapshots advertises targeted fullscreen. An absent field means unavailable.
    * Optional `video_fullscreen` describes the snapshot's `target`. It is `true` for a matched borderless browser window covering its monitor and `false` for a matched window in normal view. Omitted means Windows could not determine the state or the server does not report it. Reading the state does not request focus.
-   * The target session may include `app_volume` (0–100), the highest matching active mixer level. Zero is a valid level.
+   * The target session may include `app_volume` (0–100), the highest matching active mixer level. Zero is a valid level. Since M7.11 the level is also reported while the app is muted.
+   * Optional `app_muted` on the target session *(M7.11)*: `true` when all its active mixer entries are muted, `false` otherwise, omitted when unknown.
+   * Optional `system_muted` on snapshots *(M7.11)*: the mute state of the default multimedia output, omitted when unknown.
    * Optional session location fields (omitted when absent/`false`): `under_cursor` (`true` when the session's window is on the display currently holding the cursor), `display_id` (matching `displays[].id`), and `display_name` (nickname if configured, otherwise EDID friendly name). `can_activate_tab` is intentionally not advertised on poll.
    * Optional `can_list_tabs: true` on snapshots *(M7.9)*: the PC can list browser tabs with sound (§6.4 item 10) and a supported browser has a media session now.
    * Older servers answer `media_session` with `error` `UNKNOWN_TYPE`; clients should treat that as "media control not supported" (the Android app shows an update hint instead of an error banner).
@@ -599,6 +603,8 @@ PcRemote/
 ---
 
 ## 10. Current Project Status
+
+**M7.11 — Media controls v2 (24 December 2026).** The phone's main screen and Media panel follow the approved "Media controls v2" mockup: one row under the pad with playback, fullscreen and Jump, a list of places and a video card that open on the pad, a draggable timeline, a mute button for one app and mute states that stay visible. Additive wire changes (§6): `fullscreen` also works on `jump`, `set_app_volume.muted`, `app_muted`, `system_muted`, and `seek` accepts up to one day. Older PCs and phones keep working without them. Checked with automated tests, rendered screens and the dry-run server. Not yet tried on a real phone and PC.
 
 **M7.10 — Fullscreen in any web player (24 December 2026).** "Jump and fullscreen" and the quick fullscreen button now press the player's own fullscreen button, with F as the fallback, and check that the window became fullscreen. There are no rules for single sites. Fullscreen Brave videos no longer disappear from the Jump list. `fullscreen_ok` changed its meaning (§6), no new fields. Checked in real Brave on the user's PC with Videa, Indavideo and YouTube, and with two fullscreen videos on two displays. Also checked from the Android app on a phone against the new server. Adult sites and the TV still need the user's check.
 

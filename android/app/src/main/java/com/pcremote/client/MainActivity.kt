@@ -141,13 +141,33 @@ class MainActivity : ComponentActivity() {
                                 onMediaCommand = { action, offset -> viewModel.sendMediaCommand(action, offset, session) },
                                 onToggleKeyboard = viewModel::toggleKeyboardSheet,
                                 onSendMessage = { viewModel.sendTransportMessage(it, session) },
-                                onJumpMedia = { viewModel.jumpToMedia(it, session) },
+                                onChooseMedia = { id, fullscreen -> viewModel.chooseMedia(id, fullscreen, session) },
+                                onAutoMedia = { viewModel.selectMediaSession(null) },
                                 onAutoJumpMedia = { viewModel.jumpToAutoMedia(session) },
                                 onOpenMediaTabs = { viewModel.requestMediaTabs(session) },
                                 onJumpTab = { id, fullscreen -> viewModel.jumpToTab(id, fullscreen, session) },
                                 onVideoKey = { viewModel.sendVideoKey(it, session) },
                                 onToggleMedia = viewModel::toggleMediaSheet,
                                 onToggleDisplays = viewModel::toggleDisplaySheet,
+                                mediaPanel = { cards, place ->
+                                    MediaSheet(
+                                        media = uiState.media,
+                                        hapticsEnabled = uiState.hapticsEnabled,
+                                        cards = cards,
+                                        connected = session != null,
+                                        onCommand = { action, offset -> viewModel.sendMediaCommand(action, offset, session) },
+                                        onSeekTo = { viewModel.seekTo(it, session) },
+                                        onJumpMedia = { viewModel.jumpToMedia(it, session) },
+                                        volumeTarget = uiState.mediaVolumeTarget,
+                                        onVolumeTargetChange = viewModel::setMediaVolumeTarget,
+                                        onVolume = { action -> viewModel.sendTransportMessage(MediaMessage(action), session) },
+                                        onAppVolume = { id, value, muted ->
+                                            viewModel.setAppVolume(id, value, muted, allowFollowCursor = false)
+                                        },
+                                        onClose = { viewModel.setMediaSheetOpen(false) },
+                                        modifier = place,
+                                    )
+                                },
                             )
 
                             if (uiState.isDisplaySheetOpen) {
@@ -162,28 +182,6 @@ class MainActivity : ComponentActivity() {
                                     onSwitch = viewModel::switchDisplays,
                                     onConfirmChange = viewModel::confirmDisplayChange,
                                     onClose = { viewModel.setDisplaySheetOpen(false) },
-                                    modifier = Modifier.align(Alignment.BottomCenter),
-                                )
-                            }
-
-                            if (uiState.isMediaSheetOpen) {
-                                MediaSheet(
-                                    onJumpMedia = { viewModel.jumpToMedia(it, session) },
-                                    onAutoJumpMedia = { viewModel.jumpToAutoMedia(session) },
-                                    onOpenMediaTabs = { viewModel.requestMediaTabs(session) },
-                                    onJumpTab = { id, fullscreen -> viewModel.jumpToTab(id, fullscreen, session) },
-                                    connected = session != null,
-                                    volumeTarget = uiState.mediaVolumeTarget,
-                                    onVolumeTargetChange = viewModel::setMediaVolumeTarget,
-                                    onAppVolume = { id, value -> viewModel.setAppVolume(id, value, allowFollowCursor = false) },
-                                    media = uiState.media,
-                                    hapticsEnabled = uiState.hapticsEnabled,
-                                    onCommand = { action, offset -> viewModel.sendMediaCommand(action, offset, session) },
-                                    onVideoKey = { viewModel.sendVideoKey(it, session) },
-                                    focusVideoForFullscreen = uiState.focusVideoForFullscreen,
-                                    onVolume = { action -> viewModel.sendTransportMessage(MediaMessage(action), session) },
-                                    onSelectSession = viewModel::selectMediaSession,
-                                    onClose = { viewModel.setMediaSheetOpen(false) },
                                     modifier = Modifier.align(Alignment.BottomCenter),
                                 )
                             }
@@ -210,7 +208,7 @@ class MainActivity : ComponentActivity() {
                         }
 
                         if (!panel && !modal) notice?.let {
-                            Notice(it, Modifier.align(Alignment.TopCenter).padding(horizontal = 16.dp).padding(top = 56.dp))
+                            Notice(it, Modifier.align(Alignment.TopCenter).padding(horizontal = 16.dp).padding(top = 72.dp))
                         }
                     }
                 }
@@ -234,6 +232,7 @@ class MainActivity : ComponentActivity() {
                             onShortcutsChange = viewModel::setShortcuts,
                             onGesturesChange = viewModel::setGestures,
                             onFocusVideoForFullscreenChange = viewModel::setFocusVideoForFullscreen,
+                            onLastButtonChange = viewModel::setLastButton,
                             onDragLockChange = viewModel::setDragLock,
                             onSensitivityChange = viewModel::setSensitivity,
                             onScrollSpeedChange = viewModel::setScrollSpeed,
