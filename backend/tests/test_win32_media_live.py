@@ -308,7 +308,7 @@ async def test_video_becomes_fullscreen(exe: str, page: str, tmp_path: Path) -> 
     (tmp_path / "player.html").write_text(player, encoding="utf-8")
     (tmp_path / "page.html").write_text(
         f"<!doctype html><title>{title}</title><a href='#'>Fullscreen tips</a><br>"
-        "<iframe src=player.html allow=fullscreen allowfullscreen width=700 height=450></iframe>"
+        "<iframe src=player.html allow='fullscreen *' width=700 height=450></iframe>"
         if framed else player.replace("<title>Player", f"<title>{title}"), encoding="utf-8")
     profile = tmp_path / "profile"
     browser = subprocess.Popen([exe, f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",

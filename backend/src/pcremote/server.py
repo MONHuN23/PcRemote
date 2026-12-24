@@ -155,7 +155,9 @@ class _PageSteps:
         return self._server.active is self._conn
 
     async def on_page(self, step: str, *args: Any) -> Any:
-        return await self._server.media.on_page(step, self._hwnd, *args)
+        result = await self._server.media.on_page(step, self._hwnd, *args)
+        log.debug("fullscreen step %s: %s", step, result)
+        return result
 
     def hover(self, area: Rect) -> bool:
         inp, lock, (x, y) = self._server.input, self._server._lock_rect, center(area)
@@ -174,7 +176,9 @@ class _PageSteps:
             self._server.input.warp_cursor(*self._pointer[0])
 
     async def typing(self) -> bool:
-        return self._check_text and await self._server._typing()
+        typing = self._check_text and await self._server._typing()
+        log.debug("fullscreen step F: %s", "skipped, a text field has the focus" if typing else "sent")
+        return typing
 
     def send_f(self) -> None:
         self._server.input.send_key("f", [])

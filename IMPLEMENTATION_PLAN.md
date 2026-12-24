@@ -243,6 +243,8 @@ Not tested: Brave, the user's PC, the phone, YouTube's own button, Vimeo (blocke
 
 **Result of step 2** (Brave 159, Hungarian, separate profile, product code): Videa by its button in 0.13 s, YouTube by its own button in 0.12 s, Indavideo with ad and consent box by F in the player's frame in 1.2 s. The local pages behaved as in the table above. Two fullscreen videos on two displays were both listed, and stayed fullscreen after selecting and activating each.
 
+**Checked from the phone** (Pixel, debug app, new server on the user's PC, Brave test profile): "Jump and fullscreen" and leaving fullscreen with the quick button on Videa, Indavideo and an embedded YouTube player. Two fullscreen windows on two displays both stayed in the Jump list and stayed fullscreen when jumping between them, also with a small window in front of one. In a window so small that the player is out of view, fullscreen fails with the message.
+
 **Differences from the plan.** `focus_player(hwnd)` has no `attempt`: the main page is focused with the existing `focus_page`. The page is found with the existing walk to the visible document, not by `AutomationId`. `press_fullscreen` also takes `allowed`, asked right before the press. The quick button sends Esc if the window is already fullscreen, because the phone may not know the state.
 
 #### Tests
