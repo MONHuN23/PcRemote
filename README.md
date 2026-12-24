@@ -1,45 +1,119 @@
 # PcRemote
 
-A lightweight, personal **Android-to-Windows wireless touchpad, keyboard, and media remote** built for controlling a Windows PC connected to a living-room TV from the couch over home Wi-Fi.
+**Turn your Android phone into a touchpad, keyboard and video remote for your Windows PC.**
 
-No cloud accounts, no subscriptions, no custom kernel drivers, and no bloat—just a fast, dark-themed native Android app talking directly to a minimal Python Windows server over your local network.
+PcRemote is made for a PC that is connected to a TV. You sit on the couch, and your phone moves the cursor, types, pauses the video and makes it fullscreen. The phone talks directly to the PC over your home Wi-Fi. There is no account, no cloud, no subscription and no driver to install.
+
+**[Download the latest version](https://github.com/MONHuN23/PcRemote/releases/latest)** (`PcRemote.exe` for the PC, `PcRemote.apk` for the phone)
+
+<p align="center">
+  <img src="docs/frontend/img/main-screen.png" width="260" alt="Main screen with the touchpad, the list of playing videos, playback buttons and quick controls">
+  &nbsp;&nbsp;
+  <img src="docs/frontend/img/media-panel.png" width="260" alt="Media panel with the title, timeline, playback buttons, jump button and volume">
+</p>
+
+## What it can do
+
+| | |
+| :--- | :--- |
+| 🖱️ **[Touchpad](#touchpad)** | Move, click, drag, scroll and zoom with gestures |
+| ⌨️ **[Keyboard](#keyboard-and-clipboard)** | Type with your own phone keyboard, including swipe and voice |
+| 🎬 **[Video control](#video-and-media)** | Play, pause, seek and fullscreen for browsers and media apps |
+| 🎯 **[Jump to media](#jump-to-media)** | See what is playing on the PC and go there with one tap |
+| 🔊 **[Volume](#volume-and-zoom)** | Change the volume of the whole PC or only the playing app |
+| 🖥️ **[Displays](#displays)** | Move the cursor between monitors, set brightness, turn screens on and off |
+| 🔒 **[Private](#connection-and-security)** | Works only on your local network, protected by a PIN |
+
+## Features
+
+### Touchpad
+
+* **Natural pointer speed.** Slow movements are precise enough for small buttons. A quick flick crosses a 4K TV.
+* **Gestures:**
+
+| Gesture | What it does |
+| :--- | :--- |
+| Tap | Left click |
+| Hold, then move | Drag |
+| Double tap, then move | Drag Lock: keep dragging even when you lift your finger, then tap to drop |
+| Slide two fingers | Scroll up, down or sideways |
+| Pinch or spread | Zoom the web page |
+| Two-finger tap | Right click, or choose middle click or play/pause |
+| Three-finger tap | Off at first. Choose keyboard, play/pause, mute or fullscreen |
+| Three-finger swipe | Off at first. Choose browser back/forward or seek −15 / +15 s |
+
+* **Your settings.** Change pointer sensitivity, scroll speed, scroll direction, vibration and the two- and three-finger gestures.
+* **Quick buttons.** Back, Forward, scroll, volume, mute and keyboard are always under the touchpad. One more button does a double click or zooms the screen, whichever you choose.
+* **No stuck buttons.** If the phone loses the connection, the PC releases every held mouse button and key.
+
+### Keyboard and clipboard
+
+* **Your own keyboard.** Use Gboard, Samsung Keyboard or any other, with suggestions, swipe typing and voice input.
+* **Two ways to type.** *Smart* lets you write the text first and send it in one go. *Live* sends each letter as you type.
+* **Opens by itself.** Click a text field on the PC and the phone keyboard appears. You can switch this to a small hint dot, or turn it off.
+* **Shortcuts.** Copy, paste, cut, undo, arrows, `Esc`, `Tab`, browser keys and more. Pin up to five favourites next to the keyboard.
+* **Clipboard transfer.** Send copied text from the phone to the PC or back, only when you tap the button. It is off until you allow it on the PC, and it needs a PIN.
+
+### Video and media
+
+* **Playback buttons appear when something plays.** Play, pause, −15 s, +15 s and fullscreen sit right under the touchpad. Play, pause and seek work even when the video is not in front.
+* **Media panel.** See the app, title and channel, drag the timeline to any point, and skip to the previous or next item.
+* **Works with most players.** Browsers, Spotify, VLC and other apps that show up in the Windows media controls. What you can do depends on the app: some players do not allow seeking, for example.
+* **Fullscreen on many video sites.** PcRemote presses the player's own fullscreen button and tries the `F` key if that fails. It is not limited to YouTube.
+* **Fullscreen from anywhere.** Turn on **Focus video for fullscreen** in the phone's settings, and the PC first brings the video window to the front.
+
+### Jump to media
+
+* **One list of everything that plays.** It shows media apps and browser tabs with sound on all your monitors, including background tabs.
+* **One tap to go there.** The PC brings up the tab or app and moves the cursor to it. The frame button next to it also makes the video fullscreen.
+
+The tab list works with Chromium browsers such as Brave, Chrome and Edge.
+
+### Volume and zoom
+
+* **Whole PC or one app.** Change or mute the volume of the whole PC, or only of the app that is playing.
+* **Screen magnifier.** Zoom in around the cursor with the Windows Magnifier when text on the TV is too small.
+
+### Displays
+
+* **Map of your monitors.** See where the cursor is, plus each monitor's resolution, refresh rate and scaling.
+* **Jump and lock.** Move the cursor to another monitor with one tap, or keep the phone's cursor on one monitor. Your normal mouse stays free.
+* **Brightness.** Adjust each monitor from the phone, if the monitor supports it (DDC/CI).
+* **Switch displays.** Extend to all screens, use only one, change the main display or turn one off. If you do not confirm, the PC goes back to the previous setup after 15 seconds.
+* **Nicknames.** Give monitors names you recognise, such as "Living room TV".
+
+### Connection and security
+
+* **Finds your PC automatically.** You can also enter the address by hand.
+* **4-digit PIN.** You enter it once per PC. Repeated wrong attempts have to wait, and you can create a new PIN at any time.
+* **Local network only.** The PC refuses connections from outside the local network and from web pages.
+* **Runs quietly.** The Windows app shows the status and PIN, hides in the system tray and can start with Windows.
+
+> [!WARNING]
+> The connection is **not encrypted**. Use PcRemote only on a home network you trust.
+
+## Getting started
+
+You need a **Windows 10 or 11** PC and a phone with **Android 8.0 or newer**, both on the same home network.
+
+1. **PC:** download `PcRemote.exe` from the [latest release](https://github.com/MONHuN23/PcRemote/releases/latest) and start it. The file is not signed, so Windows may warn you. Choose **More info → Run anyway**.
+2. **Firewall:** when Windows asks, allow access on **private networks**.
+3. **Phone:** download and install `PcRemote.apk`. Android may ask you to allow installing apps from your browser.
+4. **Connect:** open PcRemote on the phone, tap your PC and enter the PIN shown in the PC window.
+
+**The phone cannot find the PC?** Check that both are on the same Wi-Fi and that the router's *AP isolation* or *client isolation* is off. The PC must accept TCP port `9876` and UDP port `9877`. You can also type in the address shown in the PC window.
+
+## Known limits
+
+* **Administrator windows.** Windows does not let PcRemote control apps that run as administrator, such as Task Manager, or permission prompts. Start `PcRemote.exe` as administrator only if you need this.
+* **Fullscreen.** Some free video sites open an ad on the first press, so you may need to tap again. A few players do not support it at all.
+* **Jump to media.** Firefox tabs are not listed, and paused videos in background tabs may be missing.
+* **Brightness.** Many TVs do not support it. The slider is then hidden.
+* **3D games.** Some games ignore the cursor position. Set `"mouse_mode": "relative_raw"` in `config.json` for them.
 
 ---
 
-## Key Features
-
-### Pointer & Touchpad
-* **Adaptive 3-Zone Pointer Ballistics:** Velocity-based acceleration calculated in physical `mm/s` with sub-pixel remainder accumulation. Effortlessly sweep across a 4K TV with a quick flick, or make micro-precision adjustments on tiny browser buttons without Windows OS double-acceleration.
-* **Sensitivity, Scrolling & Haptics:** Fine-tune **Pointer Sensitivity** and **Scroll Speed**, toggle **Natural Scrolling**, and enable optional **Haptic Feedback** for taps, drags, and controls.
-* **Drag Lock & Quick Double-Click:** Supports tap-to-click, hold-to-drag, and double-tap **Drag Lock** across multiple strokes, plus a floating **Double click** button on the touchpad for steady clicks on a TV.
-* **Customizable Gesture Presets:** Configure two-finger tap (Right click, Middle click, Play/Pause), three-finger tap (Keyboard, Play/Pause, Mute, Fullscreen), and three-finger horizontal swipe (Browser Back/Forward or Seek −15/+15s), with one-tap reset.
-* **Pinch-to-Zoom & High-Res Scrolling:** Smooth two-finger vertical/horizontal scrolling and pinch/spread page zoom (`Ctrl+Plus` / `Ctrl+Minus`).
-* **Bottom Quick-Action Bar:** Dedicated one-tap buttons right below the touchpad for `Back`, `Forward`, `Scroll Up/Down`, system volume (`Vol -`, `Mute`, `Vol +`), and `Keyboard`.
-* **Safe Session Cleanup:** Disconnecting, switching apps, or losing Wi-Fi automatically releases any held mouse buttons so you never get stuck in a drag state.
-
-### Keyboard & Clipboard
-* **Dual-Mode Native Android Keyboard:**
-  * **Smart Mode:** Type, swipe, or voice-dictate full queries using your native keyboard (Gboard, Samsung Keyboard, etc.) and send them atomically.
-  * **Live Mode:** Stream characters and backspaces immediately with a local preview surface.
-* **Smart Auto-Keyboard:** Automatically opens the phone keyboard when you tap a text field or press `Ctrl+T` / `Ctrl+L` on Windows, and shows only a subtle dot hint for non-text focus changes. Configurable as *Smart*, *Manual*, or *Off*.
-* **Pinned PC Edits & Custom Shortcuts:** One-tap `Copy`, `Paste`, `Cut`, `Undo`, and customizable navigation/shortcut pills (`Esc`, `Tab`, `Arrows`, `Ctrl+T/W/L`, etc.).
-* **Explicit Plain-Text Clipboard Transfer:** Opt-in, one-shot **Phone → PC** and **PC → Phone** text transfer (requires PC opt-in and PIN authentication). No background syncing or clipboard snooping.
-
-### Media, Video & Multi-Monitor
-* **Auto-Appearing Touchpad Media Controls:** Automatically detects active playback and shows a compact `−15s`, `Play/Pause`, `+15s`, and fullscreen bar in the bottom-left of the touchpad—even when your cursor is on another screen.
-* **App volume and brightness** — Media shows a separate slider for the playing app when Windows can match its audio. This affects all active streams for that app on the default output. In Displays, tap a card to adjust hardware brightness without moving the cursor. Unsupported displays hide the slider. Some monitors require DDC/CI to be enabled in their own menu.
-* **Now Playing & System Volume:** Control browser videos and media apps via Windows SMTC without needing window focus. View the source app, title, channel, and live progress bar, skip tracks, seek `±15s`, and adjust system volume (`Vol -`, `Mute`, `Vol +`).
-* **Video & Magnifier Menu:** Toggle or exit fullscreen (with an optional setting to bring the playing video window forward) and zoom around the cursor using Windows Magnifier (`Zoom in`, `Zoom out`, `Zoom off`).
-* **Jump to a playing browser tab:** Pick any browser tab that makes sound from a list, even a background tab on another monitor. The PC shows it, moves the cursor there and, if you like, makes the video fullscreen.
-* **Multi-Monitor Jump, Lock & Nicknames:** View your live display layout map with cursor location, resolution, refresh rate (Hz), and DPI scaling (%). Jump the cursor directly to your TV, lock phone cursor movement to a single display (while keeping your physical desk mouse free), and assign custom nicknames (e.g., *"TCL TV"*).
-
-### Networking & Security
-* **Zero-Config LAN Discovery:** Automatic UDP subnet broadcast discovery (port `9877`) with `Rescan`, PIN-lock indicators, manual IP/port fallback, and quick `Reconnect` / `Switch PC` controls—no mDNS/Bonjour headaches.
-* **Low-Latency WebSocket Transport:** Single TCP port (`9876`) with `TCP_NODELAY` enabled for smooth 60–120 Hz tracking.
-* **Simple Home Auth:** Optional 4-digit PIN (entered once and cached per host) plus HTTP `Origin` header rejection to block Cross-Site WebSocket Hijacking from browser tabs.
-* **Desktop App & System Tray:** Runs as a standard (non-elevated) user process with an optional GUI window and system tray icon.
-
----
+# For developers
 
 ## Architecture
 
@@ -74,73 +148,52 @@ flowchart LR
     WSClient <--> WS
 ```
 
----
+## Run from source
 
-## Getting Started
-
-### Prerequisites
-* **Windows PC:** Windows 10/11, Python 3.11+ (or the packaged `PcRemote.exe`).
-* **Android Device:** Android device on the same local Wi-Fi network (AP/client isolation must be disabled on your router).
-* **Firewall:** Allow inbound traffic on **TCP `9876`** (WebSocket) and **UDP `9877`** (Discovery) on your private network profile.
-
-### 1. Run the Windows Backend
-
-Clone the repository and install the backend package:
+**Windows server** (Python 3.11 or newer):
 
 ```bash
 cd backend
-pip install -e .
-```
-
-Optional extras:
-* `[gui]` — Desktop window (`customtkinter`) and system tray (`pystray`, `Pillow`)
-* `[media]` — Windows SMTC media session control (`PyWinRT`)
-
-Start the server:
-
-```bash
-# Console mode
-python -m pcremote
-
-# With desktop GUI & system tray
+pip install -e ".[gui,media]"
 python -m pcremote --gui
-
-# Without PIN authentication
-python -m pcremote --no-pin
-
-# Dry-run mode (logs input without moving the real cursor — great for testing)
-python -m pcremote --dry-run
 ```
 
-On first launch, a 4-digit PIN is generated and saved to `config.json` (unless `--no-pin` is used).
+`websockets` is the only required package. The `gui` extra adds the window and tray icon, and `media` adds video control.
 
-### 2. Build & Install the Android Client
+| Option | What it does |
+| :--- | :--- |
+| `--gui` / `--no-gui` | Start with the window, or in the console (the default from source) |
+| `--no-pin` | Do not ask for a PIN |
+| `--dry-run` | Only log input and never move the real cursor |
+| `--no-media-control` | Turn off video and media control |
+| `--no-focus-detect` | Do not open the phone keyboard automatically |
+| `--config <path>` | Use another settings file |
 
-Open the `android/` directory in Android Studio, or build the debug APK via Gradle:
+`PcRemote.exe` accepts the same options and keeps its settings in `%APPDATA%\PcRemote\config.json`.
+
+**Android app:** open `android/` in Android Studio, or build it with Gradle:
 
 ```bash
 cd android
 ./gradlew assembleDebug
 ```
 
-Install `android/app/build/outputs/apk/debug/app-debug.apk` on your phone, open **PcRemote**, select your PC from the discovered list, and enter the 4-digit PIN.
+The app is created at `android/app/build/outputs/apk/debug/app-debug.apk`.
 
----
-
-## Running Tests
+## Running tests
 
 ### Backend (Python)
 ```bash
 python -m pytest -q backend/tests
 ```
 
-### Android (Unit & Robolectric)
+### Android (unit and Robolectric)
 ```bash
 cd android
 ./gradlew testDebugUnitTest
 ```
 
-### Live Loopback Integration Test
+### Live loopback integration test
 Start an isolated dry-run backend on loopback with a temporary config, then run the opt-in Android integration test:
 
 ```bash
@@ -157,27 +210,14 @@ cd android
   --rerun-tasks
 ```
 
----
-
-## Repository Structure
+## Repository and documentation
 
 ```text
-PcRemote/
-├── CONTEXT.md               # Technical architecture & v1 wire protocol contract
-├── IMPLEMENTATION_PLAN.md   # Roadmap, milestones & release checklists
-├── backend/                 # Windows Python 3.11+ server (websockets + Win32 ctypes)
-│   ├── src/pcremote/
-│   └── tests/
-└── android/                 # Android Kotlin + Jetpack Compose client
-    └── app/src/
-        ├── main/java/com/pcremote/client/
-        └── test/java/com/pcremote/client/
+backend/                 Windows server (Python, websockets, Win32 through ctypes)
+android/                 Android app (Kotlin, Jetpack Compose)
+docs/                    Documentation of every module
+CONTEXT.md               Architecture and the wire protocol
+IMPLEMENTATION_PLAN.md   Roadmap and release checks
 ```
 
----
-
-## Known Limitations
-
-* **Elevated Windows (UIPI):** Because the backend runs as a standard non-elevated user process for safety, Windows blocks simulated input when an Administrator window (e.g., Task Manager, UAC prompts) is focused. Launch the backend as Administrator only if you need to control elevated windows.
-* **Unencrypted LAN Traffic:** Designed strictly for trusted home Wi-Fi networks (`ws://`). The 4-digit PIN gates access but does not encrypt WebSocket frames.
-* **3D Games Using Raw Input (`WM_INPUT`):** Default `absolute_delta` mode is optimized for desktop/TV browsing without OS acceleration interference. Switch `"mouse_mode"` to `"relative_raw"` in `config.json` for games that ignore cursor coordinates.
+Start with [docs/index.md](docs/index.md). It lists what is documented where.
