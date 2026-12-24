@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import sys
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -451,6 +452,34 @@ def test_win_plus_opens_the_magnifier_at_200_percent(
     c.send_key(key, mods)
     assert written == levels
     assert len(u.key_batches) == 1
+
+
+def test_magnifier_level_is_set_for_every_monitor(monkeypatch: pytest.MonkeyPatch) -> None:
+    root = w.MAGNIFIER_KEY
+    reg: dict[str, dict[str, int]] = {root: {}, root + r"\PerMonitorZoom": {"{a}": 100, "{a}_Previous": 300, "{b}": 100}}
+
+    class Key:
+        def __init__(self, _root: int, path: str, *_args: Any) -> None:
+            if path not in reg:
+                raise FileNotFoundError(path)
+            self.values = reg[path]
+
+        def __enter__(self) -> Key:
+            return self
+
+        def __exit__(self, *_exc: Any) -> None:
+            pass
+
+    monkeypatch.setitem(sys.modules, "winreg", SimpleNamespace(
+        HKEY_CURRENT_USER=1, KEY_SET_VALUE=2, KEY_QUERY_VALUE=1, REG_DWORD=4, CreateKeyEx=Key, OpenKey=Key,
+        QueryInfoKey=lambda key: (0, len(key.values), 0),
+        EnumValue=lambda key, i: (list(key.values)[i], 0, 4),
+        SetValueEx=lambda key, name, _res, _kind, value: key.values.update({name: value})))
+    w.set_magnifier_level(200)
+    assert reg == {root: {"Magnification": 200},
+                   root + r"\PerMonitorZoom": {"{a}": 200, "{a}_Previous": 300, "{b}": 200}}
+    del reg[root + r"\PerMonitorZoom"]  # older Windows
+    w.set_magnifier_level(200)
 
 
 def test_win_plus_is_sent_even_if_the_magnifier_level_cannot_be_set(monkeypatch: pytest.MonkeyPatch) -> None:

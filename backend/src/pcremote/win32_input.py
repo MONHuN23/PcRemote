@@ -193,6 +193,16 @@ def set_magnifier_level(percent: int) -> None:
     winreg = _winreg()
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, MAGNIFIER_KEY, 0, winreg.KEY_SET_VALUE) as key:
         winreg.SetValueEx(key, "Magnification", 0, winreg.REG_DWORD, percent)
+    # Newer Windows 11 builds remember a level for each monitor and open at that one.
+    access = winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, MAGNIFIER_KEY + r"\PerMonitorZoom", 0, access) as key:
+            names = [winreg.EnumValue(key, i)[0] for i in range(winreg.QueryInfoKey(key)[1])]
+            for name in names:
+                if not name.endswith("_Previous"):
+                    winreg.SetValueEx(key, name, 0, winreg.REG_DWORD, percent)
+    except FileNotFoundError:
+        pass  # older Windows: one level for all
 
 
 # ---- controller ------------------------------------------------------------
