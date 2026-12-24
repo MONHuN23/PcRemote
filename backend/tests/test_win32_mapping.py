@@ -33,6 +33,10 @@ class FakeUser32:
         self.fail_send = False
         self.send_limit: int | None = None  # accept only a prefix of the next batch
         self.key_batches: list[list[tuple[int, int, int, int]]] = []
+        self.windows: set[str] = set()
+
+    def FindWindowW(self, class_name: str, _title: None) -> int | None:
+        return 1 if class_name in self.windows else None
 
     def SendInput(self, n: int, arr: Any, cb: int) -> int:
         self.cb_sizes.append(cb)
@@ -429,6 +433,34 @@ def test_ctrl_t_atomic_sequence() -> None:
     c, u = make()
     c.send_key("t", ["ctrl"])
     assert u.key_batches == [[vk(0x11), vk(0x54), vk(0x54, up=True), vk(0x11, up=True)]]
+
+
+@pytest.mark.parametrize("key,mods,is_open,levels", [
+    ("plus", ["win"], False, [200]),  # starts the Magnifier: it must open zoomed in
+    ("plus", ["win"], True, []),  # already open: one step closer, from its own level
+    ("plus", ["ctrl"], False, []),  # browser zoom
+    ("escape", ["win"], False, []),
+])
+def test_win_plus_opens_the_magnifier_at_200_percent(
+        monkeypatch: pytest.MonkeyPatch, key: str, mods: list[str], is_open: bool, levels: list[int]) -> None:
+    written: list[int] = []
+    monkeypatch.setattr(w, "set_magnifier_level", written.append)
+    c, u = make()
+    if is_open:
+        u.windows.add("MagUIClass")
+    c.send_key(key, mods)
+    assert written == levels
+    assert len(u.key_batches) == 1
+
+
+def test_win_plus_is_sent_even_if_the_magnifier_level_cannot_be_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(_percent: int) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr(w, "set_magnifier_level", refuse)
+    c, u = make()
+    c.send_key("plus", ["win"])
+    assert u.key_batches == [[vk(0x5B, ext=True), vk(0xBB), vk(0xBB, up=True), vk(0x5B, up=True, ext=True)]]
 
 
 def test_ctrl_shift_t_reverse_modifier_release() -> None:

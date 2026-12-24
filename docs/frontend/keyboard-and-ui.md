@@ -53,7 +53,7 @@ While connected in the foreground, the app polls the PC for media state: every 1
 **Main screen** (`ui/touchpad/TouchpadScreen.kt`, `ui/media/QuickRow.kt`)
 * The **quick row** under the pad has −15 s, play / pause, +15 s, fullscreen and **Jump to media** in one group. With more than one place to go, Jump has a second half with their number, which opens the [list](#jump-list-uimediajumplistkt) on the pad. The row wraps on very narrow screens and at large type.
 * A short note on the pad says where the cursor went after a jump, and that the magnifier is on.
-* The **last button** is a double click, or the magnifier with **Settings → Quick buttons → Zoom 2×**. It sends Win+Plus and Win+Esc. The Magnifier opens at the level it had last, normally 200 %. `UiState.zoomed` only remembers what the phone sent.
+* The **last button** is a double click, or the magnifier with **Settings → Quick buttons → Zoom 2×**. It sends Win+Plus and Win+Esc. The PC opens the Magnifier at 200 %. `UiState.zoomed` only remembers what the phone sent.
 * With nothing playing the media parts disappear and the pad takes their place, with the last button in its corner.
 * In a window lower than 480 dp the header is 48 dp, the quick row lies inside the pad and the Media panel opens beside it.
 

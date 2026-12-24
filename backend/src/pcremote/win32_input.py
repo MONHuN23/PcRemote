@@ -14,6 +14,7 @@ import time
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from .autostart import _winreg
 from .display_backend import Rect, clamp_point
 from .input_backend import (
     check_action, check_button, check_count, check_key, check_media_action, check_rect,
@@ -67,6 +68,10 @@ _MAX_WHEEL_DATA = 0x7FFFFFFF  # mouseData is a signed 32-bit quantity
 
 MOUSE_MODES = ("absolute_delta", "relative_raw")
 REFUSED_LOG_EVERY_S = 5.0
+
+MAGNIFIER_KEY = r"Software\Microsoft\ScreenMagnifier"
+MAGNIFIER_WINDOW = "MagUIClass"
+MAGNIFIER_PERCENT = 200  # the phone's button says 2x
 
 
 class POINT(ctypes.Structure):
@@ -138,6 +143,8 @@ def load_win32_libs() -> tuple[Any, Any]:
     user32.GetSystemMetrics.restype = ctypes.c_int
     user32.MonitorFromPoint.argtypes = (POINT, DWORD)
     user32.MonitorFromPoint.restype = ctypes.c_void_p
+    user32.FindWindowW.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p)
+    user32.FindWindowW.restype = ctypes.c_void_p
     user32.MapVirtualKeyW.argtypes = (ctypes.c_uint, ctypes.c_uint)
     user32.MapVirtualKeyW.restype = ctypes.c_uint
     if hasattr(user32, "SetProcessDpiAwarenessContext"):  # Win10 1703+
@@ -179,6 +186,13 @@ def init_dpi_awareness(user32: Any) -> bool:
 def _last_error() -> int:
     get = getattr(ctypes, "get_last_error", None)
     return get() if get else 0
+
+
+def set_magnifier_level(percent: int) -> None:
+    """The level the Windows Magnifier opens at. It reads this only when it starts."""
+    winreg = _winreg()
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, MAGNIFIER_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, "Magnification", 0, winreg.REG_DWORD, percent)
 
 
 # ---- controller ------------------------------------------------------------
@@ -380,7 +394,18 @@ class Win32InputController:
         """
         mods = check_key(key, modifiers)
         self._release_keys()
+        if key == "plus" and mods == ("win",):
+            self._prepare_magnifier()
         self._send_keys(shortcut_sequence(key, mods))
+
+    def _prepare_magnifier(self) -> None:
+        """Win+Plus only opens a closed Magnifier, at its last level: 100 % would show no zoom."""
+        if self.user32.FindWindowW(MAGNIFIER_WINDOW, None):
+            return  # already open: Win+Plus zooms one step closer
+        try:
+            set_magnifier_level(MAGNIFIER_PERCENT)
+        except OSError:
+            log.warning("Could not set the Magnifier level", exc_info=True)
 
     def _send_keys(self, seq: Sequence[tuple[int, bool]]) -> None:
         """Send ``(vk, up)`` events; release whatever a partial send left pressed."""

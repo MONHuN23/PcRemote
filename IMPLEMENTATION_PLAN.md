@@ -136,7 +136,7 @@ The approved HTML mockups, full preview and Main controls close-up specify the p
 - [x] **Windows** — `fullscreen` on `jump`, `set_app_volume.muted`, `app_muted`, `system_muted`, `seek` up to one day (`CONTEXT.md` §6).
 - [x] **Android** — Main screen and Media panel after the approved "Media controls v2" mockup: quick row under the pad with playback, fullscreen and Jump, list of places and video card on the pad, timeline with drag to seek, app and PC volume with mute, choice of the last quick button (double click or magnifier zoom). See [keyboard-and-ui.md](docs/frontend/keyboard-and-ui.md#media-controls-v2-m711).
 - [x] **Automated gate** — Backend 899 passed with 15 conditional skips. Android 224 passed, with the no-PIN dry-run loopback on. Screens rendered at 412, 360 and 320 dp and in landscape and compared with the mockup.
-- [ ] **Physical acceptance (user)** — On the phone: the list and a jump with fullscreen from each kind of row, dragging the timeline of a long video, both mute buttons, the zoom button (Windows Magnifier opens at its last level), landscape.
+- [ ] **Physical acceptance (user)** — On the phone: the list and a jump with fullscreen from each kind of row, dragging the timeline of a long video, both mute buttons, the zoom button (the PC opens the Windows Magnifier at 200 %), landscape. Checked on the Pixel 9a and the PC on 24 December 2026, with test pages and YouTube on three displays. Still open: Videa and Indavideo.
 
 ### M7.10 — Fullscreen in any web player
 
