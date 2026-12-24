@@ -38,13 +38,52 @@ With multiple sources, Android includes `follow_cursor: true` in automatic comma
 
 ### Jump to Media
 
-The crosshair button in the quick bar and Media jumps directly for one source. With several, choose a player by app and title. Windows checks the selected session again, then centers the pointer on its display. Jump keeps a lock on that display and releases a lock elsewhere. It leaves playback, focus and explicit session selection unchanged.
+The crosshair button in the quick bar and Media jumps to the automatic target. The arrow beside it opens a list of players and browser tabs. For a player, Windows checks the selected session again, then centers the pointer on its display. Jump keeps a lock on that display and releases a lock elsewhere. It then restores the player's window if it is minimized, brings it to the front and, for a browser, can switch to the tab that plays. Playback and explicit session selection stay unchanged.
 
-The crosshair remains visible during playback and pause. If Windows cannot locate the chosen source, tapping it explains how to make the player visible. Browser matching requires a unique visible window showing the media title. Standalone players need one visible window matching the app. A hidden tab, minimized window or ambiguous match may still support playback through Windows without providing a jump destination.
+The crosshair remains visible during playback and pause. If Windows cannot locate the chosen source, tapping it explains how to make the player visible. Browser matching first looks for a unique window showing the media title, then for a unique tab with it (UI Automation, only on an explicit Jump). Standalone players need one window matching the app, or one whose caption contains the title. If several windows or tabs match, or the tab search was cut short by its time limit, Jump does not guess. Edge adds "and 3 more pages" (translated) to its caption; that form is accepted when no window matches exactly.
+
+A window that does not respond is never activated (`IsHungAppWindow`), and windows are restored with `ShowWindowAsync`, because waiting for a hung program would block the only media thread. The phone then shows the `focus_denied` hint.
+
+For a playing session of a Chromium browser, Jump first looks through the tabs of its windows (below) and shows the tab that has the session's title. If several tabs have it, or none, the one that makes sound decides. If that is not clear either, the older matching above is used.
+
+### Jump to a browser tab with sound (M7.9)
+
+A browser has one media session, so the session list can't tell two playing videos apart. The tab strip can: Chromium adds "Audio playing" (translated) to the accessible name of a tab with sound.
+
+* `browser_tabs.py` is the part without Windows: `parse_tab_name` (English, Hungarian and German markers; with other languages the speaker icon decides), `sounding_tabs`, `refind` and `tab_of_session`. `win32_tab_list.py` reads the windows of Brave, Chrome, Edge, Vivaldi and Opera with UI Automation. The list never looks inside web pages.
+* `list_tabs` runs when the phone opens the Jump list and when the players or their titles change (at least 10 s apart), never with every poll. Limits: 0.8 s per window, 2 s in all. Measured: 22 tabs in four Brave windows took 0.17 s. Only tabs with sound are sent. Names of silent tabs stay on the PC and out of the log.
+* A minimized or fullscreen window hides its tab strip. Its visible tab is still found, by the name of the window's root view (in fullscreen Brave "Title – Hanglejátszás -- Brave"). Its background tabs can't be seen. `complete` is `false` if a browser plays something that no visible tab matches.
+* `jump_tab` finds the tab again by its runtime id, else by an unambiguous title, and refuses to guess. Order: select the tab, move the pointer (lock rules as above), bring the window forward, focus the page, then the [fullscreen steps](#fullscreen-in-any-web-player-m710) if asked for. A phone that is replaced meanwhile stops the rest.
+* The page gets the focus for two reasons: F would otherwise go to the address bar, and the browser moves its media session to that tab, so ±15 s and pause act on it.
 
 ### Targeted fullscreen
 
-Multiple sources automatically enable targeted fullscreen on supported PCs. With one source the phone can opt in to targeting **Toggle fullscreen** and **Exit fullscreen** at the selected media session. `win32_video.py` matches the session title to a visible, non-minimized window belonging to the reported browser. The video tab needs to be selected in that window. The resolver runs on the media worker. The server verifies that the phone still owns the session and that Windows foregrounded the matched window before sending F or Esc. A missing match, duplicate match or refused activation returns a status for the phone to show. The window stays on its current display and the pointer stays in place.
+Multiple sources automatically enable targeted fullscreen on supported PCs. With one source the phone can opt in to targeting **Toggle fullscreen** and **Exit fullscreen** at the selected media session. `win32_video.py` matches the session title to a visible, non-minimized window belonging to the reported browser. The video tab needs to be selected in that window. The resolver runs on the media worker. Activation uses the same focus fallbacks as Jump and can take about half a second, so it must not run on the event loop. The server verifies that the phone still owns the session and that Windows foregrounded the matched window before it presses anything. A missing match, duplicate match or refused activation returns a status for the phone to show. The window stays on its current display.
+
+`jump` with `fullscreen: true` (M7.11) runs the same steps for the player that was just jumped to (`PcRemoteServer._fullscreen_session`). It presses nothing if the window is already fullscreen. If the jump had to show another tab, the caption can be late, so an unmatched window is looked up once more.
+
+A site can tell Windows another title than the page's (Videa does), so no caption matches. For an explicit fullscreen command only, the visible tab with sound is then used, if there is exactly one.
+
+### Fullscreen in any web player (M7.10)
+
+PcRemote looks inside a web page only after a fullscreen tap, never while polling. Nothing read there is logged or sent to the phone. There are no rules for single sites.
+
+| Module | Job |
+| :--- | :--- |
+| `fullscreen_button.py` | Pure rules: which elements are a fullscreen button, where the player is, which embedded page it is in |
+| `win32_page.py` | The search below the visible page (one cached UI Automation call), the press, the focus of a frame |
+| `fullscreen_flow.py` | The order of the steps, the waits and the stop rules |
+
+1. Already fullscreen: press nothing. (The quick button sends Esc instead.)
+2. Press the player's button, at most two different ones for one tap.
+3. No button: move the pointer onto the player, wait 0.25 s for its controls and look again. Not with a mouse button held or if the cursor lock excludes the player. After the quick button the pointer goes back, unless it was moved meanwhile.
+4. Send F to the player's embedded page, then to the main page. Never into a text field.
+
+Every step needs the window in front with the same caption and the same phone, and is checked with `is_fullscreen`. A press that opens an ad ends the flow, and a second tap usually works. The limit is 6 s. The permission is asked again on the worker right before each press, so a late worker presses nothing. Firefox keeps the plain F.
+
+`is_fullscreen` also accepts a window 1 px shorter than its display: Brave does that while another window on that display is active.
+
+Known limits: a button that UI Automation can't see (`aria-hidden`, `visibility: hidden`, a canvas) on a site without an F shortcut fails. A site may also forbid fullscreen for an embedded player.
 
 Media snapshots can report `video_fullscreen` for their target. The backend checks the matched window's frame and its bounds against that window's own display. A read performs no activation. If the window cannot be matched or measured, the snapshot omits fullscreen state. [Chromium fullscreen window behavior](https://chromium.googlesource.com/chromium/src/+/lkgr/ui/views/win/fullscreen_handler.cc)
 
@@ -56,6 +95,15 @@ Media snapshots can report `video_fullscreen` for their target. The backend chec
   request is bounded by `asyncio.wait_for(4 s)`. The server handles `media_session` in a background task,
   so a hung app never delays `move`/`click` frames.
 * A `query` arriving while one is still running is dropped (no reply); more than 8 queued requests are dropped.
+* Seek taps for the same player that arrive while an earlier seek is still waiting are added to it (limit ±86400 s)
+  and get no reply of their own. Another command in between ends the merging, so the order is kept. The 0.35 s pause
+  between seeks stays: players report the new position late, and the next offset would start from the old one.
+* If a command was carried out but re-reading the state took too long, the reply is `ok`. A timeout reply keeps
+  the last known session list.
+* An app that does not give its title within 1.5 s stays listed and controllable without a title, and is asked again
+  after 30 s.
+* Volume slider steps within 1 s for the same player reuse the last look-up. Process names are cached for 5 s, and
+  one request shares one window list per player.
 * Provider start failure (WinRT missing, service unavailable): `available: false`, retried at most every
   30 s. Any error during a request: reply `result: "failed"`, the provider is recreated on the next request.
 * After a command the controller waits 0.35 s and re-reads the sessions, so the reply shows the new state.
@@ -64,7 +112,8 @@ Media snapshots can report `video_fullscreen` for their target. The backend chec
 
 * `config.json` key `media_control_enabled` (default `true`); CLI `--no-media-control`.
 * `--dry-run` serves `DemoMediaProvider`: one fake 10-minute "Demo video" whose position, play state and
-  episode change with the commands, so the phone UI can be tried without Windows.
+  episode change with the commands, so the phone UI can be tried without Windows. `DemoBrowserTabs` adds two
+  browser windows with three videos.
 * Non-Windows without `--dry-run`: no provider, replies say `available: false`.
 * Optional extra `[media]` (Windows only): `winrt-runtime` 4.x, `winrt-Windows.Foundation`,
   `winrt-Windows.Foundation.Collections`, `winrt-Windows.Media`, `winrt-Windows.Media.Control`,
@@ -76,10 +125,14 @@ Media snapshots can report `video_fullscreen` for their target. The backend chec
 
 | Name | Where | Purpose |
 | :--- | :--- | :--- |
-| `MediaSessionMessage(action, session=None, offset=0.0)` | `protocol.py` | Parsed client request |
+| `MediaSessionMessage(action, session=None, offset=0.0, tab=None, fullscreen=False)` | `protocol.py` | Parsed client request |
 | `MediaSession(...)`, `MediaStateMessage(available, sessions, target, result)` | `protocol.py` | Reply data |
 | `MediaProvider` (Protocol: `sessions()`, `control(id, action, offset)`, `close()`) | `media.py` | Blocking OS seam |
-| `MediaController(provider_factory, *, timeout, settle_delay, retry_after)` | `media.py` | `await handle(msg)`, `warm_up()`, `close()` |
+| `BrowserTab(...)`, `MediaTabsMessage(available, tabs, complete)` | `protocol.py` | Reply to `list_tabs` |
+| `BrowserTabs` (Protocol: `apps`, `scan()`, `select(tab)`, `monitor(hwnd)`, `activate(hwnd)`, `focus_page(hwnd)`, `video_window(tab)`, `press_fullscreen(hwnd, skip, allowed)`, `player_area(hwnd)`, `focus_player(hwnd)`) | `browser_tabs.py` | Blocking OS seam for tabs |
+| `Win32BrowserTabs` / `DemoBrowserTabs` | `win32_tab_list.py` / `browser_tabs.py` | Windows / `--dry-run` tabs |
+| `MediaController(provider_factory, *, tabs, timeout, settle_delay, retry_after)` | `media.py` | `await handle(msg)`, `list_tabs()`, `select_tab(id)`, `activate_tab(jump)`, `on_page(step, *args)`, `warm_up()`, `close()` |
+| `enter_fullscreen(window, steps)` | `fullscreen_flow.py` | The fullscreen steps; `PageSteps` is what they need from the server |
 | `pick_target`, `order_sessions`, `extrapolate_position`, `seek_target`, `friendly_app_name` | `media.py` | Pure helpers |
 | `DemoMediaProvider` | `media.py` | `--dry-run` session |
 | `WinRtMediaProvider` | `win32_media.py` | Windows implementation |
@@ -90,11 +143,15 @@ Media snapshots can report `video_fullscreen` for their target. The backend chec
 
 `MediaController.set_app_volume` resolves the exact playing or paused session on its existing MTA worker. `MediaProvider.app_volume(session, value=None)` reads or writes a percentage. `win32_audio.py` uses Core Audio via ctypes, with no additional dependencies. It matches packaged process AppUserModelIDs or known executable names, including browser aliases and duplicate SMTC IDs. It reads the highest active matching level and sets every active match on the default multimedia endpoint. Browser tabs and profiles sharing the executable share this control. Separate output devices, inaccessible processes and inactive streams may have no slider. System volume and mute are independent.
 
+`MediaProvider.app_muted(session, muted=None)` reads or sets the mute of the same mixer entries. The level is readable while muted and setting it does not unmute. `system_muted()` reads the default multimedia endpoint. Both return `None` when unknown.
+
 ## 6. Known Limits
 
 * Only what Windows' media sessions offer: a site that registers no Media Session handlers may allow
   play/pause but not seek or next. Chrome's single session means the "most recently played" tab is the one
-  controlled; to control another tab, start (or click play in) that tab on the PC.
+  controlled; jump to another tab from the phone's Jump list to control that one.
+* The Jump list finds only tabs with sound. Paused videos and videos muted in their own player are not listed,
+  except the one that owns the browser's session. Firefox is not supported.
 * Positions are as precise as the app reports them (typically within a second).
 * Verified on Linux with fakes and in Windows CI (session list; best-effort real Edge/Chrome tab test).
   Real-world behaviour per site/browser still needs checking on the user's PC.

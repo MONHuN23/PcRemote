@@ -424,7 +424,7 @@ class GestureProcessorTest {
     @Test
     fun secondFingerCancelsReservationAndLongPressStillReleasesOnLift() {
         val pad = GestureProcessor(254f, 254f, true)
-        assertEquals(listOf(ClickMessage(MouseButton.RIGHT, 1)), messages(pad.processFrame(tap(0) + listOf(
+        assertEquals(listOf(click, ClickMessage(MouseButton.RIGHT, 1)), messages(pad.processFrame(tap(0) + listOf(
             sample(100, ptr(1, 0f, 0f)),
             sample(110, ptr(1, 0f, 0f), ptr(2, 50f, 0f)),
             sample(120, ptr(2, 50f, 0f)),

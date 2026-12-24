@@ -13,6 +13,7 @@ single worker thread. Every WinRT async call is waited for with a timeout.
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -23,6 +24,7 @@ from .protocol import MediaSession
 log = logging.getLogger("pcremote.media")
 
 OP_TIMEOUT_S = 1.5
+SLOW_APP_RETRY_S = 30.0  # an app that didn't give its title in time isn't asked again for this long
 TICKS_PER_SECOND = 10_000_000  # WinRT TimeSpan unit is 100 ns
 
 # GlobalSystemMediaTransportControlsSessionPlaybackStatus
@@ -65,6 +67,7 @@ class WinRtMediaProvider:
         if self._manager is None:
             raise OSError("Windows media session manager is not available")
         self._by_id: dict[str, Any] = {}
+        self._slow_until: dict[str, float] = {}
 
     def _wait(self, op: Any) -> Any:
         """Block until a WinRT async operation finishes (cancel it after the timeout)."""
@@ -103,13 +106,18 @@ class WinRtMediaProvider:
     def _describe(self, session: Any, now: datetime) -> MediaSession:
         app_id = session.source_app_user_model_id or "unknown"
         title = artist = ""
-        try:
-            props = self._wait(session.try_get_media_properties_async())
-            if props is not None:
-                title = props.title or ""
-                artist = props.artist or props.album_artist or ""
-        except Exception:
-            log.debug("no media properties for %s", app_id, exc_info=True)
+        if time.monotonic() >= self._slow_until.get(app_id, 0.0):
+            try:
+                props = self._wait(session.try_get_media_properties_async())
+                if props is not None:
+                    title = props.title or ""
+                    artist = props.artist or props.album_artist or ""
+            except TimeoutError:  # still listed and controllable, only without a title
+                self._slow_until[app_id] = time.monotonic() + SLOW_APP_RETRY_S
+                log.debug("%s did not answer; not asking for its title for %.0f s",
+                          app_id, SLOW_APP_RETRY_S)
+            except Exception:
+                log.debug("no media properties for %s", app_id, exc_info=True)
         info = session.get_playback_info()
         status = _STATUS.get(int(info.playback_status), "unknown")
         controls = info.controls
@@ -183,6 +191,16 @@ class WinRtMediaProvider:
         from .win32_audio import app_volume
 
         return app_volume(session, value)
+
+    def app_muted(self, session: MediaSession, muted: bool | None = None) -> bool | None:
+        from .win32_audio import app_muted
+
+        return app_muted(session, muted)
+
+    def system_muted(self) -> bool | None:
+        from .win32_audio import system_muted
+
+        return system_muted()
 
     def close(self) -> None:
         self._by_id = {}

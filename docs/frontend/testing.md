@@ -11,6 +11,9 @@
 | :--- | :--- | :--- |
 | `ProtocolTest.kt` | `M3.1` | Exact JSON serialization/deserialization round-trips matching every `CONTEXT.md` §6 example |
 | `GestureProcessorTest.kt` | `M3.3` | `px -> mm` conversion across 320 dpi and 520 dpi; 1-finger tap vs move slop; 2-finger tap vs scroll disambiguation; long-press drag & guaranteed `up` on cancel; `historical` sample coalescing |
+| `JumpTabsTest.kt`, `JumpListTest.kt` | `M7.9` | `list_tabs` / `jump_tab` / `media_tabs` JSON; asking when the list opens or the players change; 4 s limit; pin and follow-up query after a jump; error texts; an older PC. The list itself in every state, both taps, and pictures of it (`build/reports/tests/screenshots/jump-*.png`) |
+| `MediaControlTest.kt`, `MediaSheetTest.kt`, `MediaPolishTest.kt` | `M7.11` | drag to seek from where the video is now; mute states shown at once and checked on the PC; zoom on / off; the video card; the app volume hidden or shown; targets |
+| `MediaScreenshotTest.kt` (host: `MediaScreen.kt`) | `M7.11` | main screen and Media panel in every state at 412, 360 and 320 dp and in landscape (`build/reports/tests/screenshots/main*.png`, `media*.png`) |
 | `RemoteViewModelTest.kt` | `M3.2`, `M3.6` | Discovery deduplication; saved-server auto-connect on launch; wrong-PIN (`4001`) prompt; session replaced (`4002`) stop-retry; manual IP fallback; sensitivity `config` dispatch |
 | Compose UI Tests | `M3.4`, `M3.5` | Quick controls tap & hold auto-repeat via `LoopbackMockTransport`; Compose-mode batch send + Enter-after-send switch state; Backspace/arrow hold auto-repeat (stops on release or real drag, survives small drift); Live Keystroke sentinel diffing; shortcut pill `key`+`modifiers` payloads |
 
@@ -28,6 +31,6 @@ After both backend (`pytest backend/tests`) and Android tests pass, execute the 
 
 ## M7.7 layout and input checks
 
-Run `./gradlew.bat testDebugUnitTest assembleDebug` from `android/`. The Robolectric fixtures use SDK 35. `ShellTest` measures the pad, playback row and dock in several safe pane sizes with a loopback session. `ShortcutSettingsTest` checks the draft limit, ordering and saving an empty list. `DisplaySheetTest` and `MediaScreenshotTest` render the five M7.8 Android views with synthetic data under `app/build/reports/tests/screenshots/`. The map keeps each tile's true proportions. The card provides Jump, Rename and Lock with full touch targets.
+Run `./gradlew.bat testDebugUnitTest assembleDebug` from `android/`. The Robolectric fixtures use SDK 35. `ShellTest` measures the header, pad, quick row and dock in several safe pane sizes with a loopback session. `ShortcutSettingsTest` checks the draft limit, ordering and saving an empty list. `DisplaySheetTest` and `MediaScreenshotTest` render the five M7.8 Android views with synthetic data under `app/build/reports/tests/screenshots/`. The map keeps each tile's true proportions. The card provides Jump, Rename and Lock with full touch targets.
 
 The [device matrix](../ux-android.md#bundle-a-evidence-and-exit) includes checks that still need a physical phone and Windows PC. Record navigation mode, cutout, TalkBack, IME, focus restoration, held input during sleep and network loss, and pointer latency while polling. An emulator screenshot cannot establish those results.

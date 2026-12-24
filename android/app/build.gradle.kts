@@ -45,7 +45,7 @@ android {
             all { test ->
                 System.getProperties()
                     .stringPropertyNames()
-                    .filter { it.startsWith("pcremote.") }
+                    .filter { it.startsWith("pcremote.") || it.startsWith("robolectric.") }
                     .forEach { key ->
                         test.systemProperty(key, System.getProperty(key))
                     }

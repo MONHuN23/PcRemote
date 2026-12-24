@@ -30,7 +30,13 @@ import com.pcremote.client.ui.theme.*
 internal fun widths(style: TextStyle = Action): (String) -> Dp {
     val measure = rememberTextMeasurer()
     val density = LocalDensity.current
-    return { with(density) { measure.measure(it, style, maxLines = 1).size.width.toDp() } }
+    return remember(measure, density, style) {
+        val known = HashMap<String, Dp>()
+        val width: (String) -> Dp = { text ->
+            known.getOrPut(text) { with(density) { measure.measure(text, style, maxLines = 1).size.width.toDp() } }
+        }
+        width
+    }
 }
 
 @Composable
@@ -40,7 +46,7 @@ internal fun ActionTile(
     chosen: Boolean? = null, primary: Boolean = false, flat: Boolean = false,
     ink: Color = TextPrimary, padding: Dp = 12.dp, style: TextStyle = Action,
     fill: Color = ButtonSurface, outlined: Boolean = false, shape: Shape = RoundedCornerShape(8.dp),
-    trailingIcon: Boolean = false,
+    iconTint: Color? = null, iconSize: Dp = 22.dp,
     click: () -> Unit,
 ) {
     val source = remember { MutableInteractionSource() }
@@ -69,10 +75,10 @@ internal fun ActionTile(
         }.clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = click)
         .padding(horizontal = if (label == null) 0.dp else padding),
         Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
-        if (icon != null && !trailingIcon) Icon(icon, null, Modifier.size(20.dp), foreground)
+        if (icon != null) Icon(icon, null, Modifier.size(iconSize),
+            iconTint?.takeIf { enabled } ?: foreground)
         if (label != null) Text(label, color = foreground, style = style,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        if (icon != null && trailingIcon) Icon(icon, null, Modifier.size(20.dp), foreground)
     }
 }
 
@@ -100,6 +106,7 @@ internal val ConnectionState.status get() = when (this) {
     is ConnectionState.Authenticating -> "Authenticating"
     is ConnectionState.Reconnecting -> "Reconnecting"
     is ConnectionState.PinRequired -> "PIN required"
+    is ConnectionState.NoPinConfirmation -> "PIN is off"
     ConnectionState.ReplacedElsewhere -> "Connected elsewhere"
     ConnectionState.Disconnected -> "Disconnected"
 }
@@ -108,6 +115,7 @@ internal val UiState.hostname get() = when (val c = connectionState) {
     is ConnectionState.Connected -> c.hostname
     is ConnectionState.Authenticating -> c.hostname
     is ConnectionState.PinRequired -> c.hostname
+    is ConnectionState.NoPinConfirmation -> c.hostname
     else -> null
 } ?: currentHost
 

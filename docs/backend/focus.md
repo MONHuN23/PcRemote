@@ -6,7 +6,7 @@ Goal: when the user clicks (via the phone touchpad) into a search box or any oth
 
 ## 1. Flow
 
-1. `PcRemoteServer._dispatch` triggers the watcher after `click` and `mouse_button` `up` (`trigger(click=True, point=input.cursor_position())`), and after `key` (`shortcut=True` for `Ctrl+T`, `Ctrl+L`, `Alt+D`, `F6`, else a plain key). `move`, `scroll`, `text` never trigger. With the effective mode `"disabled"` nothing is triggered (zero UI Automation calls); `"manual"` passes `smart=False`.
+1. `PcRemoteServer._dispatch` triggers the watcher after `click` and `mouse_button` `up` (`trigger(click=True, point=input.cursor_position())` for the left button; the right and middle buttons, and the end of a drag of more than 8 pixels, pass `click=False` and can only cause a `"hint"`), and after `key` (`shortcut=True` for `Ctrl+T`, `Ctrl+L`, `Alt+D`, `F6`, else a plain key). `move`, `scroll`, `text` never trigger. With the effective mode `"disabled"` nothing is triggered (zero UI Automation calls); `"manual"` passes `smart=False`.
 2. The watcher thread samples focus at `0.15 s`, `0.45 s`, `1.2 s` after the latest trigger (`DEFAULT_CHECK_DELAYS`; a new trigger restarts the schedule; a plain key arriving while a click/shortcut schedule is pending keeps the click's meaning).
 3. Each sample: `FocusProbe.query(detailed) -> FocusInfo | None` (`detailed` only for clicks in `smart` mode), then `is_text_input(info)` and, for text fields, `popup_intent(info, trigger)` -> `"open" | "hint"`.
 4. Reporting rules: `True` is reported (with its intent) on change, once after every click/shortcut even if unchanged, and when an `"open"` follows a reported `"hint"`; `False` is reported on change only when two samples of the schedule agree (or on its last sample), so a one-sample focus hop doesn't close the phone keyboard.
@@ -14,7 +14,7 @@ Goal: when the user clicks (via the phone touchpad) into a search box or any oth
 
 ## 1a. Modes and intent (M5.1, `focus_rules.py`)
 
-* **Effective mode** = the stricter of the PC's `keyboard_popup_mode` and the phone's `config.keyboard_popup_mode` (`disabled` < `manual` < `smart`; phone unset = PC's). `PcRemoteServer.keyboard_popup_mode` exposes it. With the PC at `"disabled"` no watcher is created at all.
+* **Effective mode** = the stricter of the PC's `keyboard_popup_mode` and the phone's `config.keyboard_popup_mode` (`disabled` < `manual` < `smart`; phone unset = PC's). `PcRemoteServer.keyboard_popup_mode` exposes it. With the PC at `"disabled"` the watcher thread idles: the probe is created by the first trigger, so there is no UI Automation call, and the window can switch the mode without a restart.
 * **`popup_intent`** returns `"open"` only when (`smart` mode and):
   1. a click landed inside the focused element's `BoundingRectangle`, allowing `CLICK_SLOP_PX` = 12 physical pixels around it (web search boxes have padding and icons), or
   2. the trigger was one of the shortcuts above (the address bar gets focus), or
@@ -22,6 +22,10 @@ Goal: when the user clicks (via the phone touchpad) into a search box or any oth
   4. UI Automation gave no element at all (caret-only legacy app): the click is trusted.
   Everything else (page script focus, `autofocus`, `Tab`/`Enter`, unreadable rectangle in a browser, `manual` mode) is `"hint"`.
 * Click point and rectangle are both physical screen pixels: the process is Per-Monitor-V2 DPI aware, so `GetCursorPos` and UIA agree on mixed-DPI multi-monitor setups.
+
+If creating the probe fails (Windows may still be starting), the next trigger after 5, 15 and then every 60 s tries again; a probe without UI Automation (`degraded`) is replaced once after 5 s.
+
+`FocusWatcher.query_now(timeout)` answers "what has the focus now?" on the same thread. Targeted fullscreen uses it: with a text field focused it answers `fullscreen_failed` and does not send the `F` key. With no answer in 0.3 s, or mode `"disabled"`, the key is sent. The question is only asked before F, not before a press of the player's own button.
 
 All probe calls run on the watcher's daemon thread (COM initialized there as MTA), never on the event loop: cross-process UI Automation calls can take milliseconds or block on a hung app.
 

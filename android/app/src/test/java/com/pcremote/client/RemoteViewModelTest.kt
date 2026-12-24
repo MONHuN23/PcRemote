@@ -386,6 +386,9 @@ class RemoteViewModelTest {
 
         vm.connectToHost("  192.168.1.77  ", 9876, " 1234 ")
         runPending()
+        assertEquals(ConnectionState.NoPinConfirmation("MANUAL-PC"), vm.uiState.value.connectionState)
+        vm.acceptNoPin()
+        runPending()
 
         assertEquals("192.168.1.77", settings.current.lastHost)
         assertEquals(9876, settings.current.lastPort)
@@ -398,7 +401,7 @@ class RemoteViewModelTest {
     @Test
     fun lifecycleBackgroundAndForeground_disconnectsAndReconnectsOnlyWhenPausedByLifecycle() {
         val transport = LoopbackMockTransport(mockHostname = "TV-PC")
-        val settings = InMemorySettingsStore(AppSettings(lastHost = "192.168.1.100", savedPin = "4829"))
+        val settings = InMemorySettingsStore(AppSettings(lastHost = "192.168.1.100"))
         val vm = createViewModel(transport, settings)
         runPending()
         assertEquals(ConnectionState.Connected("TV-PC", "mock-session-1"), vm.uiState.value.connectionState)

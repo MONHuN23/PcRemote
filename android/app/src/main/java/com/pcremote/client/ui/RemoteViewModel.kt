@@ -7,17 +7,27 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.pcremote.client.data.AppSettings
 import com.pcremote.client.data.DiscoveredHost
+import com.pcremote.client.data.LastButton
+import com.pcremote.client.data.MediaVolumeTarget
 import com.pcremote.client.data.SettingsStore
 import com.pcremote.client.data.UdpDiscoveryClient
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.RemoteTransport
+import com.pcremote.client.data.transport.wsUrlOrNull
+import com.pcremote.client.protocol.BrowserTab
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.ClickMessage
 import com.pcremote.client.protocol.KeyMessage
+import com.pcremote.client.protocol.KeyModifier
+import com.pcremote.client.protocol.MediaAction
+import com.pcremote.client.protocol.MediaMessage
 import com.pcremote.client.protocol.ClipboardResultMessage
 import com.pcremote.client.protocol.ConfigMessage
 import com.pcremote.client.protocol.DisplayInfo
+import com.pcremote.client.protocol.ConfirmDisplayChangeMessage
+import com.pcremote.client.protocol.DisplayChangePendingMessage
 import com.pcremote.client.protocol.DisplaysMessage
+import com.pcremote.client.protocol.SetDisplayConfigMessage
 import com.pcremote.client.protocol.ErrorMessage
 import com.pcremote.client.protocol.FocusDisplayMessage
 import com.pcremote.client.protocol.FocusIntent
@@ -28,10 +38,13 @@ import com.pcremote.client.protocol.MediaSessionAction
 import com.pcremote.client.protocol.MediaSessionInfo
 import com.pcremote.client.protocol.MediaSessionMessage
 import com.pcremote.client.protocol.MediaStateMessage
+import com.pcremote.client.protocol.MediaTabsMessage
 import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.protocol.RenameDisplayMessage
 import com.pcremote.client.protocol.SetAppVolumeMessage
 import com.pcremote.client.protocol.SetBrightnessMessage
+import com.pcremote.client.ui.media.autoJumpPreview
+import com.pcremote.client.ui.media.jumpRows
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -62,7 +75,24 @@ data class MediaUiState(
     val lastResultAtMs: Long = 0L,
     /** Monotonic time (ms) the sessions were received: positions advance from here. */
     val receivedAtMs: Long = 0L,
+    /** The PC can list browser tabs with sound now. */
+    val canListTabs: Boolean = false,
+    /** The PC's last answer. Asked for when the players change and when the Jump list opens. */
+    val tabs: List<BrowserTab> = emptyList(),
+    val tabsLoading: Boolean = false,
+    /** False when the PC couldn't check every tab, or didn't answer. */
+    val tabsComplete: Boolean = true,
+    /** The PC's main volume is muted; null = the PC doesn't say. */
+    val systemMuted: Boolean? = null,
+    /** Where a jump just went, such as "Brave, TV"; shown for a moment. */
+    val jumpedTo: String? = null,
 ) {
+    /** Sessions worth a jump; empty while the PC offers no media control. */
+    val jumpSources: List<MediaSessionInfo> get() =
+        if (supported && available) sessions.filter { it.isEligibleForJump } else emptyList()
+    /** Jump opens a list: there is more than one place to go, or the PC couldn't check every tab. */
+    val hasJumpChoice: Boolean get() = jumpSources.isNotEmpty() &&
+        (jumpRows().size >= 2 || (canListTabs && !tabsComplete))
     val multipleSources: Boolean get() = sessions.count { it.isPlaying || it.status == "paused" } > 1
     val followCursor: Boolean get() = multipleSources && pinnedSession == null
     val targetSession: MediaSessionInfo? get() = sessions.firstOrNull { it.id == target }
@@ -81,6 +111,10 @@ data class DisplayUiState(
     val locked: String? = null,
     /** Result of the last display command. */
     val lastResult: String? = null,
+    /** Seconds left to keep or undo a just-applied display change; null = nothing pending. */
+    val pendingRevertSeconds: Int? = null,
+    /** Counts results, so the same error twice is shown twice. */
+    val resultCount: Int = 0,
 ) {
     /** More than one display: worth a button in the top bar. */
     val hasChoice: Boolean get() = supported && available && displays.size > 1
@@ -94,6 +128,8 @@ data class UiState(
     val discoveredHosts: List<DiscoveredHost> = emptyList(),
     val isScanning: Boolean = false,
     val scanFailed: Boolean = false,
+    /** The lost PC's name answered at another address: offered to the user, never used by itself. */
+    val movedHost: DiscoveredHost? = null,
     val sensitivity: Float = 1.0f,
     val scrollSpeed: Float = 1.0f,
     val naturalScroll: Boolean = true,
@@ -105,11 +141,15 @@ data class UiState(
     val transferFeedback: String? = null,
     val hapticsEnabled: Boolean = true,
     val focusVideoForFullscreen: Boolean = false,
+    val lastButton: LastButton = LastButton.DOUBLE_CLICK,
+    /** This phone switched the Windows magnifier on. */
+    val zoomed: Boolean = false,
     val isConnectionSheetOpen: Boolean = false,
     val isSettingsSheetOpen: Boolean = false,
     val isKeyboardSheetOpen: Boolean = false,
     val isMediaSheetOpen: Boolean = false,
     val media: MediaUiState = MediaUiState(),
+    val mediaVolumeTarget: MediaVolumeTarget = MediaVolumeTarget.SYSTEM,
     val isDisplaySheetOpen: Boolean = false,
     val displays: DisplayUiState = DisplayUiState(),
     /** Bumped each time the PC reports a focused text field: re-shows the soft keyboard. */
@@ -196,7 +236,22 @@ class RemoteViewModel(
     private var wasPausedByLifecycle = false
     private var previousConnectionState: ConnectionState = ConnectionState.Disconnected
     private var discoverJob: Job? = null
+    private var findMovedJob: Job? = null
     private var mediaPollJob: Job? = null
+    private var tabsTimeout: Job? = null
+    private var tabsRefresh: Job? = null
+    private var tabsAskedAtMs: Long? = null
+
+    /** The players the last list of tabs was asked for: another set means other tabs. */
+    private var tabsAskedFor: Set<Pair<String, String>>? = null
+    private var jumpNotice: Job? = null
+    private var volumeCheck: Job? = null
+
+    /** The app name of the jump that waits for the PC's answer. */
+    private var jumpingTo: String? = null
+
+    /** The last jump went to a browser tab: decides the wording when the PC says it failed. */
+    private var tabJumpPending = false
     private var reportedDisplays: List<DisplayInfo> = emptyList()
     private var renameUnsupported = false
 
@@ -205,6 +260,33 @@ class RemoteViewModel(
 
     /** When the user last closed the keyboard sheet (monotonic ms): no auto re-open right after. */
     private var keyboardClosedAtMs: Long? = null
+
+    /** Media session ID to restore after Smart Keyboard auto-closed MediaSheet. */
+    private var restoreMediaSessionId: String? = null
+
+    private fun canRestoreMedia(state: UiState, sessionId: String?): Boolean {
+        if (sessionId == null) return false
+        if (state.connectionState !is ConnectionState.Connected) return false
+        if (!state.media.supported || !state.media.available) return false
+        if (state.isDisplaySheetOpen || state.isConnectionSheetOpen || state.isSettingsSheetOpen) return false
+        return state.media.sessions.any { it.id == sessionId && it.isEligibleForJump }
+    }
+
+    fun setLastButton(button: LastButton) {
+        _uiState.update { it.copy(lastButton = button) }
+        viewModelScope.launch { settingsStore.saveLastButton(button) }
+    }
+
+    fun setMediaVolumeTarget(target: MediaVolumeTarget) {
+        _uiState.update { it.copy(mediaVolumeTarget = target) }
+        viewModelScope.launch { settingsStore.saveMediaVolumeTarget(target) }
+    }
+
+    private var revertCountdown: Job? = null
+    private var answeringConfirm = false
+
+    /** Until when a sent display change blocks another one; an answer clears it earlier. */
+    private var switchInFlightUntilMs = 0L
 
     init {
         observeSettings()
@@ -229,6 +311,8 @@ class RemoteViewModel(
                         gestures = settings.gestures,
                         focusVideoForFullscreen = settings.focusVideoForFullscreen,
                         dragLockEnabled = settings.dragLockEnabled,
+                        mediaVolumeTarget = settings.mediaVolumeTarget,
+                        lastButton = settings.lastButton,
                     )
                 }
                 if (!initialSettingsHandled) {
@@ -258,16 +342,28 @@ class RemoteViewModel(
                     droppedAt = null
                     keyboardAutoOpened = false
                     keyboardClosedAtMs = null
+                    restoreMediaSessionId = null
                     mediaPollJob?.cancel()
                     mediaPollJob = null
+                    listOf(tabsTimeout, tabsRefresh, jumpNotice, volumeCheck).forEach { it?.cancel() }
+                    tabsAskedFor = null
+                    tabsAskedAtMs = null
+                    tabJumpPending = false
+                    jumpingTo = null
                     _uiState.update {
                         it.copy(
+                            zoomed = false,
                             pcTextFieldFocused = false,
                             clipboardAvailable = connected?.clipboardText == true,
                             media = MediaUiState(pinnedSession = it.media.pinnedSession),
-                            displays = it.displays.copy(locked = null, displays = reportedDisplays),
+                            displays = it.displays.copy(locked = null, displays = reportedDisplays,
+                                pendingRevertSeconds = null),
                         )
                     }
+                    // The PC reverts by itself when the session ends.
+                    revertCountdown?.cancel()
+                    switchInFlightUntilMs = 0L
+                    answeringConfirm = false
                 }
                 if (newState is ConnectionState.PinRequired) candidatePin = null
                 previousConnectionState = newState
@@ -281,10 +377,19 @@ class RemoteViewModel(
                             errorMessage = newState.errorMessage,
                         )
 
+                        // The saved PIN stays until the user agrees to go on without it.
+                        is ConnectionState.NoPinConfirmation -> state.copy(
+                            connectionState = newState,
+                            isConnectionSheetOpen = true,
+                            isSettingsSheetOpen = false,
+                            errorMessage = null,
+                        )
+
                         is ConnectionState.Connected -> state.copy(
                             connectionState = newState,
                             isConnectionSheetOpen = false,
                             errorMessage = null,
+                            movedHost = null,
                         )
 
                         is ConnectionState.ReplacedElsewhere -> state.copy(
@@ -315,7 +420,7 @@ class RemoteViewModel(
                     val target = _uiState.value
                     val verified = candidatePin
                     target.currentHost?.let { host ->
-                        launch { settingsStore.saveLastHost(host, target.currentPort, verified) }
+                        launch { settingsStore.saveLastHost(host, target.currentPort, verified, newState.hostname) }
                     }
                     sendTransportMessage(currentConfig())
                     // Ask for the PC's displays once: the top bar shows a Displays button for 2+.
@@ -325,6 +430,36 @@ class RemoteViewModel(
                     sendTransportMessage(GetDisplaysMessage)
                 }
                 updateMediaPolling()
+                if (newState == ConnectionState.Reconnecting(FIND_MOVED_PC_ATTEMPT)) findMovedPc()
+            }
+        }
+    }
+
+    /**
+     * The router may have given the PC a new address: look for its name once per outage.
+     * A name is easy to fake, so the user decides, and the saved PIN never goes to the new address.
+     */
+    private fun findMovedPc() {
+        val host = _uiState.value.currentHost
+        val port = _uiState.value.currentPort
+        val name = latestSettings.lastHostname
+        if (name.isNullOrBlank() || latestSettings.lastHost != host || latestSettings.lastPort != port) return
+        findMovedJob?.cancel()
+        findMovedJob = viewModelScope.launch {
+            val hosts = try {
+                discoverHostsFn()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                return@launch
+            }
+            val found = hosts.filter { it.hostname == name }.distinctBy { it.host to it.port }.singleOrNull() ?: return@launch
+            if (found.host == host && found.port == port) return@launch
+            _uiState.update {
+                val stillLost = it.connectionState is ConnectionState.Reconnecting ||
+                    it.connectionState == ConnectionState.Connecting
+                if (!stillLost || it.currentHost != host || it.currentPort != port) return@update it
+                it.copy(movedHost = found, discoveredHosts = hosts, isConnectionSheetOpen = true, isSettingsSheetOpen = false)
             }
         }
     }
@@ -368,8 +503,14 @@ class RemoteViewModel(
                 if (msg is MediaStateMessage) {
                     onMediaState(msg)
                 }
+                if (msg is MediaTabsMessage) {
+                    onMediaTabs(msg)
+                }
                 if (msg is DisplaysMessage) {
                     onDisplays(msg)
+                }
+                if (msg is DisplayChangePendingMessage) {
+                    onDisplayChangePending(msg.seconds)
                 }
             }
         }
@@ -391,15 +532,23 @@ class RemoteViewModel(
             _uiState.update { it.copy(pcTextFieldFocused = false) }
             if (keyboardAutoOpened && !protectDraft) {
                 leaveContext()
+                val restoreId = restoreMediaSessionId
                 keyboardAutoOpened = false
-                _uiState.update { it.copy(isKeyboardSheetOpen = false) }
+                restoreMediaSessionId = null
+                val restoreMedia = canRestoreMedia(state, restoreId)
+                _uiState.update {
+                    it.copy(
+                        isKeyboardSheetOpen = false,
+                        isMediaSheetOpen = restoreMedia,
+                    )
+                }
             }
             return
         }
         _uiState.update { it.copy(pcTextFieldFocused = true, previewEpoch = it.previewEpoch + 1) }
         if (state.keyboardPopupMode != KeyboardPopupMode.SMART || msg.intent != FocusIntent.OPEN) return
         if (state.connectionState !is ConnectionState.Connected ||
-            state.isConnectionSheetOpen || state.isSettingsSheetOpen || state.isMediaSheetOpen ||
+            state.isConnectionSheetOpen || state.isSettingsSheetOpen ||
             state.isDisplaySheetOpen
         ) {
             return
@@ -410,9 +559,19 @@ class RemoteViewModel(
             if (closedAt != null && clockMs() - closedAt < KEYBOARD_REOPEN_COOLDOWN_MS) return
             leaveContext()
             keyboardAutoOpened = true
+            if (state.isMediaSheetOpen) {
+                val target = state.media.targetSession
+                restoreMediaSessionId = target?.id?.takeIf {
+                    state.media.supported && state.media.available && target.isEligibleForJump
+                }
+            }
         }
         _uiState.update {
-            it.copy(isKeyboardSheetOpen = true, keyboardFocusRequest = it.keyboardFocusRequest + 1)
+            it.copy(
+                isKeyboardSheetOpen = true,
+                isMediaSheetOpen = false,
+                keyboardFocusRequest = it.keyboardFocusRequest + 1,
+            )
         }
     }
 
@@ -445,6 +604,11 @@ class RemoteViewModel(
         reconnect()
     }
 
+    /** Wi-Fi is back: don't sit out the rest of the reconnect wait. */
+    fun onNetworkAvailable() = transport.retryNow()
+
+    fun acceptNoPin() = transport.acceptNoPin()
+
     fun discoverHosts() {
         discoverJob?.cancel()
         _uiState.update { it.copy(isScanning = true, scanFailed = false) }
@@ -466,7 +630,7 @@ class RemoteViewModel(
         pin: String? = null,
     ) {
         val trimmedHost = host.trim()
-        if (trimmedHost.isEmpty() || port !in 1..65535) {
+        if (port !in 1..65535 || wsUrlOrNull(trimmedHost, port) == null) {
             _uiState.update { it.copy(errorMessage = "Enter a valid host and port (1-65535)") }
             return
         }
@@ -480,6 +644,7 @@ class RemoteViewModel(
         }
         if (switching) {
             protectDraft = false
+            restoreMediaSessionId = null
             reportedDisplays = emptyList()
             _uiState.update {
                 it.copy(media = MediaUiState(), displays = DisplayUiState(), isKeyboardSheetOpen = false,
@@ -493,6 +658,7 @@ class RemoteViewModel(
                 currentHost = trimmedHost,
                 currentPort = port,
                 errorMessage = null,
+                movedHost = null,
             )
         }
 
@@ -518,6 +684,7 @@ class RemoteViewModel(
     fun disconnect() {
         leaveContext()
         wasPausedByLifecycle = false
+        _uiState.update { it.copy(movedHost = null) }
         transport.disconnect()
     }
 
@@ -552,31 +719,22 @@ class RemoteViewModel(
         _uiState.update { it.copy(isSettingsSheetOpen = false) }
     }
 
-    fun toggleKeyboardSheet() {
-        leaveContext()
-        droppedAt = null
-        keyboardAutoOpened = false
-        val wasOpen = _uiState.value.isKeyboardSheetOpen
-        noteKeyboardClosedByUser(wasOpen, !wasOpen)
-        _uiState.update {
-            val open = !it.isKeyboardSheetOpen
-            it.copy(
-                isKeyboardSheetOpen = open,
-                isMediaSheetOpen = it.isMediaSheetOpen && !open,
-                isDisplaySheetOpen = it.isDisplaySheetOpen && !open,
-            )
-        }
-    }
+    fun toggleKeyboardSheet() = setKeyboardSheetOpen(!_uiState.value.isKeyboardSheetOpen)
 
     fun setKeyboardSheetOpen(open: Boolean) {
         leaveContext()
         droppedAt = null
         keyboardAutoOpened = false
-        noteKeyboardClosedByUser(_uiState.value.isKeyboardSheetOpen, open)
+        val state = _uiState.value
+        val wasOpen = state.isKeyboardSheetOpen
+        val restoreId = restoreMediaSessionId
+        restoreMediaSessionId = null
+        noteKeyboardClosedByUser(wasOpen, open)
+        val restoreMedia = wasOpen && !open && canRestoreMedia(state, restoreId)
         _uiState.update {
             it.copy(
                 isKeyboardSheetOpen = open,
-                isMediaSheetOpen = it.isMediaSheetOpen && !open,
+                isMediaSheetOpen = if (open) false else (restoreMedia || it.isMediaSheetOpen),
                 isDisplaySheetOpen = it.isDisplaySheetOpen && !open,
             )
         }
@@ -588,6 +746,7 @@ class RemoteViewModel(
 
     fun setMediaSheetOpen(open: Boolean) {
         leaveContext()
+        restoreMediaSessionId = null
         if (open) {
             keyboardAutoOpened = false
             noteKeyboardClosedByUser(_uiState.value.isKeyboardSheetOpen, false)
@@ -599,6 +758,10 @@ class RemoteViewModel(
                 isDisplaySheetOpen = it.isDisplaySheetOpen && !open,
                 media = if (open) it.media.copy(loading = it.media.receivedAtMs == 0L, lastResult = null) else it.media,
             )
+        }
+        if (open) { // show the current state at once, not at the next slow idle poll
+            mediaPollJob?.cancel()
+            updateMediaPolling()
         }
     }
 
@@ -624,11 +787,27 @@ class RemoteViewModel(
                             position = currentPosition(s, state.media.receivedAtMs),
                         )
                     } else {
-                        s
+                        s.copy(position = currentPosition(s, state.media.receivedAtMs))
                     }
                 }
                 state.copy(media = state.media.copy(sessions = sessions, receivedAtMs = clockMs()))
             }
+        }
+        return true
+    }
+
+    /** Continue at [seconds] from the start; Windows only knows relative jumps from this phone. */
+    fun seekTo(seconds: Double, expectedSession: String?): Boolean {
+        val media = _uiState.value.media
+        val target = media.targetSession ?: return false
+        val from = currentPosition(target, media.receivedAtMs) ?: return false
+        val offset = (seconds - from).toFloat()
+        if (offset == 0f || !sendMediaCommand(MediaSessionAction.SEEK, offset, expectedSession)) return false
+        _uiState.update { state ->
+            val sessions = state.media.sessions.map {
+                it.copy(position = if (it.id == target.id) seconds else currentPosition(it, state.media.receivedAtMs))
+            }
+            state.copy(media = state.media.copy(sessions = sessions, receivedAtMs = clockMs()))
         }
         return true
     }
@@ -675,12 +854,58 @@ class RemoteViewModel(
         return true
     }
 
-    fun jumpToMedia(id: String, expectedSession: String?): Boolean {
+    /** The player that is not pinned but would be jumped to. */
+    fun autoJumpTarget(sessions: List<MediaSessionInfo> = _uiState.value.media.sessions): MediaSessionInfo? =
+        autoJumpPreview(sessions.filter { it.isEligibleForJump })
+
+    fun jumpToAutoMedia(expectedSession: String?): Boolean {
         val state = _uiState.value
         if (expectedSession == null || (state.connectionState as? ConnectionState.Connected)?.sessionId != expectedSession) {
             return false
         }
-        val source = state.media.sessions.firstOrNull { it.id == id && (it.isPlaying || it.status == "paused") }
+        val eligible = state.media.sessions.filter { it.isEligibleForJump }
+        val pinned = eligible.firstOrNull { it.id == state.media.pinnedSession }
+        if (pinned != null) return jumpToMedia(pinned.id, expectedSession)
+        val target = autoJumpTarget(eligible)
+        if (target == null || !state.media.supported || !state.media.available) {
+            _videoFeedback.tryEmit("The selected video is no longer available.")
+            return false
+        }
+        if (!target.canJump && eligible.none { it.canJump }) {
+            _videoFeedback.tryEmit("Can’t locate ${target.app}. Show the playing tab or player window on the PC.")
+            return false
+        }
+        val followCursor = eligible.size >= 2
+        return sendJump(
+            MediaSessionMessage(MediaSessionAction.JUMP, session = target.id, followCursor = followCursor),
+            target.app, expectedSession,
+        )
+    }
+
+    private fun sendJump(message: MediaSessionMessage, app: String, expectedSession: String?): Boolean {
+        if (!sendTransportMessage(message, expectedSession)) return false
+        tabJumpPending = message.action == MediaSessionAction.JUMP_TAB
+        jumpingTo = app
+        jumpNotice?.cancel()
+        _uiState.update { it.copy(media = it.media.copy(jumpedTo = null)) }
+        return true
+    }
+
+    /** Picked in the Jump list: control this player from now on, and jump to it. */
+    fun chooseMedia(id: String, fullscreen: Boolean, expectedSession: String?): Boolean {
+        val media = _uiState.value.media
+        val pin = media.multipleSources && media.pinnedSession != id &&
+            media.sessions.any { it.id == id && it.isEligibleForJump }
+        if (pin && !selectMediaSession(id)) return false
+        return jumpToMedia(id, expectedSession, fullscreen)
+    }
+
+    fun jumpToMedia(id: String, expectedSession: String?, fullscreen: Boolean = false): Boolean {
+        val state = _uiState.value
+        if (expectedSession == null || (state.connectionState as? ConnectionState.Connected)?.sessionId != expectedSession) {
+            return false
+        }
+        val source = state.media.sessions.firstOrNull { it.id == id && it.isEligibleForJump }
         if (source == null || !state.media.supported || !state.media.available) {
             _videoFeedback.tryEmit("The selected video is no longer available.")
             return false
@@ -689,12 +914,84 @@ class RemoteViewModel(
             _videoFeedback.tryEmit("Can’t locate ${source.app}. Show the playing tab or player window on the PC.")
             return false
         }
-        return sendTransportMessage(MediaSessionMessage(MediaSessionAction.JUMP, session = id), expectedSession)
+        return sendJump(
+            MediaSessionMessage(MediaSessionAction.JUMP, session = id, followCursor = false, fullscreen = fullscreen),
+            source.app, expectedSession,
+        )
+    }
+
+    /** The players, by what they play: the browser's title follows the tab that started last. */
+    private fun tabsKey() = _uiState.value.media.jumpSources.map { it.id to it.title }.toSet()
+
+    /**
+     * The quick row shows how many places there are, so the tabs are also listed when the set of
+     * players changes. Never with every poll: a list takes the PC up to 2 s.
+     */
+    private fun refreshMediaTabs() {
+        if (!_uiState.value.media.canListTabs) {
+            tabsAskedFor = null
+            tabsRefresh?.cancel()
+            return
+        }
+        if (tabsKey() == tabsAskedFor || tabsRefresh?.isActive == true) return
+        val session = (_uiState.value.connectionState as? ConnectionState.Connected)?.sessionId
+        val wait = tabsAskedAtMs?.let { MEDIA_TABS_REFRESH_MS - (clockMs() - it) } ?: 0L
+        if (wait <= 0) requestMediaTabs(session)
+        else tabsRefresh = viewModelScope.launch {
+            delay(wait)
+            requestMediaTabs(session)
+        }
+    }
+
+    /** Ask for the browser tabs with sound; the last answer stays until the new one arrives. */
+    fun requestMediaTabs(expectedSession: String?) {
+        val media = _uiState.value.media
+        if (!media.canListTabs || media.tabsLoading) return
+        val sent = expectedSession != null &&
+            sendTransportMessage(MediaSessionMessage(MediaSessionAction.LIST_TABS), expectedSession)
+        tabsAskedFor = tabsKey()
+        tabsAskedAtMs = clockMs()
+        _uiState.update { it.copy(media = it.media.copy(tabsLoading = sent, tabsComplete = sent && it.media.tabsComplete)) }
+        tabsTimeout?.cancel()
+        if (sent) tabsTimeout = viewModelScope.launch {
+            delay(MEDIA_TABS_TIMEOUT_MS)
+            _uiState.update { it.copy(media = it.media.copy(tabsLoading = false, tabsComplete = false)) }
+        }
+    }
+
+    private fun onMediaTabs(msg: MediaTabsMessage) {
+        tabsTimeout?.cancel()
+        _uiState.update {
+            it.copy(media = it.media.copy(tabs = msg.tabs, tabsLoading = false,
+                tabsComplete = msg.available && msg.complete))
+        }
+    }
+
+    /** Show a listed browser tab on the PC, and with [fullscreen] its video fullscreen. */
+    fun jumpToTab(id: String, fullscreen: Boolean, expectedSession: String?): Boolean {
+        val media = _uiState.value.media
+        val tab = media.tabs.firstOrNull { it.id == id }
+        if (tab == null || expectedSession == null) {
+            _videoFeedback.tryEmit(TAB_GONE)
+            return false
+        }
+        if (!sendJump(MediaSessionMessage(MediaSessionAction.JUMP_TAB, tab = id, fullscreen = fullscreen),
+                tab.app, expectedSession)) return false
+        // The playback buttons must follow to this tab, not stay with another pinned player.
+        if (media.sessions.any { it.id == media.pinnedSession && it.app != tab.app }) {
+            _uiState.update { it.copy(media = it.media.copy(pinnedSession = null)) }
+        }
+        return true
     }
 
     private fun onMediaState(msg: MediaStateMessage) {
         if (msg.result == "jump_failed") {
-            _videoFeedback.tryEmit("Couldn’t locate that player. Make its window visible and try again.")
+            _videoFeedback.tryEmit(
+                if (tabJumpPending) TAB_GONE
+                else "Couldn’t locate that player. Make its window visible and try again.",
+            )
+            tabJumpPending = false
+            jumpingTo = null
             return
         }
         if (msg.result?.startsWith("fullscreen_") == true) {
@@ -705,32 +1002,54 @@ class RemoteViewModel(
                 "fullscreen_focus_denied" -> "Windows couldn’t focus the video window. Select it on the PC and try again."
                 "fullscreen_busy" -> "A fullscreen command is already in progress."
                 "fullscreen_unavailable" -> "Targeted fullscreen is unavailable on this PC."
-                else -> "Couldn’t send the fullscreen shortcut."
+                else -> "The video didn’t go fullscreen. Tap again, or use the button in the player."
             }
             _videoFeedback.tryEmit(hint)
             return
         }
         val now = clockMs()
         _uiState.update { state ->
-            val pinned = state.media.pinnedSession?.takeIf { id -> msg.sessions.any { it.id == id } }
+            // "Not available" may be a one-off hiccup: only a real list can end a pin.
+            val pinned = state.media.pinnedSession?.takeIf { id -> !msg.available || msg.sessions.any { it.id == id } }
             val target = pinned ?: msg.target
             // A command's result stays visible for a few seconds, not just until the next poll.
             val keepOld = now - state.media.lastResultAtMs < MEDIA_RESULT_SHOWN_MS
-            state.copy(
-                media = state.media.copy(
-                    supported = true,
-                    available = msg.available,
-                    canTargetFullscreen = msg.canTargetFullscreen,
-                    loading = false,
-                    sessions = msg.sessions,
-                    target = target,
-                    videoFullscreen = msg.videoFullscreen.takeIf { target != null && target == msg.target },
-                    pinnedSession = pinned,
-                    lastResult = msg.result ?: state.media.lastResult.takeIf { keepOld },
-                    lastResultAtMs = if (msg.result != null) now else state.media.lastResultAtMs,
-                    receivedAtMs = now,
-                ),
+            val media = state.media.copy(
+                supported = true,
+                available = msg.available,
+                canTargetFullscreen = msg.canTargetFullscreen,
+                loading = false,
+                sessions = msg.sessions,
+                target = target,
+                videoFullscreen = msg.videoFullscreen.takeIf { target != null && target == msg.target },
+                pinnedSession = pinned,
+                lastResult = msg.result ?: state.media.lastResult.takeIf { keepOld },
+                lastResultAtMs = if (msg.result != null) now else state.media.lastResultAtMs,
+                receivedAtMs = now,
+                canListTabs = msg.canListTabs,
+                tabs = if (msg.canListTabs) state.media.tabs else emptyList(),
+                tabsComplete = !msg.canListTabs || state.media.tabsComplete,
+                systemMuted = msg.systemMuted,
             )
+            // Nothing plays and nothing changed: keep the old object, so the screen isn't redrawn.
+            val same = media.sessions.none { it.isPlaying } &&
+                media.copy(receivedAtMs = state.media.receivedAtMs) == state.media
+            if (same) state else state.copy(media = media)
+        }
+        refreshMediaTabs()
+    }
+
+    /** The volume keys answer nothing: show the likely mute state now and the real one soon. */
+    private fun onVolumeKey(action: MediaAction) {
+        val muted = _uiState.value.media.systemMuted ?: return
+        if (action !in VOLUME_KEYS) return
+        if (action == MediaAction.VOLUME_MUTE) {
+            _uiState.update { it.copy(media = it.media.copy(systemMuted = !muted)) }
+        }
+        volumeCheck?.cancel()
+        volumeCheck = viewModelScope.launch {
+            delay(VOLUME_CHECK_DELAY_MS)
+            sendTransportMessage(MediaSessionMessage(MediaSessionAction.QUERY, session = _uiState.value.media.pinnedSession))
         }
     }
 
@@ -739,8 +1058,11 @@ class RemoteViewModel(
     fun toggleDisplaySheet() = setDisplaySheetOpen(!_uiState.value.isDisplaySheetOpen)
 
     fun setDisplaySheetOpen(open: Boolean) {
+        // Keep / Revert must stay reachable until the PC has answered.
+        if (!open && _uiState.value.displays.pendingRevertSeconds != null) return
         leaveContext()
         if (open) {
+            restoreMediaSessionId = null
             keyboardAutoOpened = false
             noteKeyboardClosedByUser(_uiState.value.isKeyboardSheetOpen, false)
         }
@@ -767,8 +1089,8 @@ class RemoteViewModel(
         if (!displays.supported) return false
         val keepLock = displays.locked == id
         if (!sendTransportMessage(FocusDisplayMessage(id = id, lock = keepLock, jump = true))) return false
-        if (!keepLock && displays.locked != null) {
-            _uiState.update { it.copy(displays = it.displays.copy(locked = null)) }
+        _uiState.update {
+            it.copy(displays = it.displays.copy(locked = displays.locked.takeIf { keepLock }, lastResult = null))
         }
         return true
     }
@@ -783,7 +1105,7 @@ class RemoteViewModel(
         }
         if (!sendTransportMessage(message)) return false
         // Instant feedback; the PC's answer has the final word.
-        _uiState.update { it.copy(displays = it.displays.copy(locked = if (lock) id else null)) }
+        _uiState.update { it.copy(displays = it.displays.copy(locked = if (lock) id else null, lastResult = null)) }
         return true
     }
 
@@ -800,13 +1122,17 @@ class RemoteViewModel(
         }
     }
 
-    fun setAppVolume(id: String, value: Int) {
+    /** [muted] null = a plain level change, which also ends a mute, like the PC's own mixer. */
+    fun setAppVolume(id: String, value: Int, muted: Boolean? = null, allowFollowCursor: Boolean = true) {
         val target = _uiState.value.media.targetSession
         if (target?.id == id && target.appVolume?.let { it in 0..100 } == true &&
             value in 0..100 && _uiState.value.media.available && _uiState.value.media.supported) {
-            if (sendTransportMessage(SetAppVolumeMessage(id, value, _uiState.value.media.followCursor))) {
+            val followCursor = allowFollowCursor && _uiState.value.media.followCursor
+            // The PC may skip a level for a newer one, so each message carries the mute state too.
+            val mute = target.appMuted?.let { muted ?: false }
+            if (sendTransportMessage(SetAppVolumeMessage(id, value, followCursor, mute))) {
                 _uiState.update { state ->
-                    val sessions = state.media.sessions.map { if (it.id == id) it.copy(appVolume = value) else it }
+                    val sessions = state.media.sessions.map { if (it.id == id) it.copy(appVolume = value, appMuted = mute) else it }
                     state.copy(media = state.media.copy(sessions = sessions))
                 }
             }
@@ -821,7 +1147,7 @@ class RemoteViewModel(
         if (nickname != null && nickname.codePointCount(0, nickname.length) > ProtocolConstants.MAX_DISPLAY_NICKNAME_LENGTH) return
 
         if (!sendTransportMessage(RenameDisplayMessage(id, nickname))) {
-            _uiState.update { it.copy(displays = it.displays.copy(lastResult = "failed")) }
+            _uiState.update { it.copy(displays = it.displays.copy(lastResult = "failed", resultCount = it.displays.resultCount + 1)) }
             return
         }
         _uiState.update { state ->
@@ -834,7 +1160,63 @@ class RemoteViewModel(
         }
     }
 
+
+    /** Switch the Windows display setup; the PC reverts it unless [confirmDisplayChange] follows. */
+    fun switchDisplays(action: String, id: String? = null): Boolean {
+        val d = _uiState.value.displays
+        if (!d.supported || !d.available || d.pendingRevertSeconds != null || clockMs() < switchInFlightUntilMs) return false
+        if (!sendTransportMessage(SetDisplayConfigMessage(action, id))) return false
+        switchInFlightUntilMs = clockMs() + 25_000L
+        _uiState.update { it.copy(displays = it.displays.copy(lastResult = null)) }
+        return true
+    }
+
+    /** Keep the changed layout, or undo it right now. */
+    fun confirmDisplayChange(keep: Boolean) {
+        if (_uiState.value.displays.pendingRevertSeconds == null) return
+        answeringConfirm = sendTransportMessage(ConfirmDisplayChangeMessage(keep))
+    }
+
+    private fun onDisplayChangePending(seconds: Int) {
+        revertCountdown?.cancel()
+        switchInFlightUntilMs = 0L
+        answeringConfirm = false
+        val total = seconds.coerceIn(1, 60)
+        _uiState.update {
+            it.copy(
+                isSettingsSheetOpen = false, isConnectionSheetOpen = false, // both would cover the buttons
+                isDisplaySheetOpen = true, // the screen may have gone dark: show Keep / Revert
+                isKeyboardSheetOpen = false, isMediaSheetOpen = false,
+                displays = it.displays.copy(pendingRevertSeconds = total, lastResult = null),
+            )
+        }
+        revertCountdown = viewModelScope.launch {
+            var left = total
+            while (left > 0) {
+                delay(1000)
+                left--
+                _uiState.update { s ->
+                    if (s.displays.pendingRevertSeconds == null) s
+                    else s.copy(displays = s.displays.copy(pendingRevertSeconds = left.takeIf { it > 0 }))
+                }
+            }
+        }
+    }
+
     private fun onDisplays(msg: DisplaysMessage) {
+        val finished = msg.result == "confirmed" || msg.result == "reverted" ||
+            (answeringConfirm && msg.result == "no_change")
+        if (msg.result != null) switchInFlightUntilMs = 0L
+        if (finished) {
+            answeringConfirm = false
+            revertCountdown?.cancel()
+            _uiState.update { it.copy(displays = it.displays.copy(pendingRevertSeconds = null)) }
+        }
+        if (!msg.available && msg.result == "failed" && _uiState.value.displays.displays.isNotEmpty()) {
+            _uiState.update { it.copy(displays = it.displays.copy(loading = false, lastResult = "failed",
+                resultCount = it.displays.resultCount + 1)) }
+            return
+        }
         reportedDisplays = if (renameUnsupported) msg.displays.map { it.copy(canRename = false) } else msg.displays
         _uiState.update {
             it.copy(
@@ -845,8 +1227,42 @@ class RemoteViewModel(
                     displays = reportedDisplays,
                     locked = msg.locked,
                     lastResult = msg.result ?: it.displays.lastResult,
+                    resultCount = it.displays.resultCount + if (msg.result != null) 1 else 0,
                 ),
             )
+        }
+        val hint = when (msg.jumpDetail) {
+            "focus_denied" -> "Cursor moved, but Windows couldn’t focus the player window."
+            "window_only" -> "Switched to browser window. Open the playing tab manually."
+            "cursor_only" -> "Cursor moved to the display, but the player window wasn’t found."
+            else -> null
+        }
+        if (hint != null) _videoFeedback.tryEmit(hint)
+        if (msg.jumpDetail != null) {
+            val app = jumpingTo
+            jumpingTo = null
+            val display = reportedDisplays.firstOrNull { it.cursor }?.label
+            if (hint == null && app != null) showJumped(listOfNotNull(app, display).joinToString(", "))
+        }
+        if (msg.jumpDetail != null && tabJumpPending) {
+            tabJumpPending = false
+            // The browser's media session moves to the shown tab a moment later: show that video soon.
+            viewModelScope.launch {
+                delay(TAB_SESSION_DELAY_MS)
+                val media = _uiState.value.media
+                if (media.canListTabs) {
+                    sendTransportMessage(MediaSessionMessage(MediaSessionAction.QUERY, session = media.pinnedSession))
+                }
+            }
+        }
+    }
+
+    private fun showJumped(place: String) {
+        _uiState.update { it.copy(media = it.media.copy(jumpedTo = place)) }
+        jumpNotice?.cancel()
+        jumpNotice = viewModelScope.launch {
+            delay(JUMP_NOTICE_MS)
+            _uiState.update { it.copy(media = it.media.copy(jumpedTo = null)) }
         }
     }
 
@@ -860,7 +1276,14 @@ class RemoteViewModel(
     private fun isMediaUnsupportedError(msg: ErrorMessage): Boolean =
         msg.code == "UNKNOWN_TYPE" && msg.message.contains("media_session")
 
-    /** Keep playback controls current while the app is connected in the foreground. */
+    private fun mediaBusy(): Boolean = _uiState.value.let { state ->
+        state.isMediaSheetOpen || state.media.sessions.any { it.isPlaying }
+    }
+
+    /**
+     * Keep playback controls current while the app is connected in the foreground:
+     * every 1.5 s while something plays or the media sheet is open, otherwise every 5 s.
+     */
     private fun updateMediaPolling() {
         val state = _uiState.value
         val session = (state.connectionState as? ConnectionState.Connected)?.sessionId
@@ -877,6 +1300,7 @@ class RemoteViewModel(
                     session,
                 )
                 delay(MEDIA_POLL_INTERVAL_MS)
+                if (!mediaBusy()) delay(MEDIA_IDLE_POLL_INTERVAL_MS - MEDIA_POLL_INTERVAL_MS)
             }
         }
     }
@@ -952,6 +1376,8 @@ class RemoteViewModel(
             return false
         }
         if (message is ClickMessage || message is KeyMessage) droppedAt = null
+        if (message == ZOOM_IN || message == ZOOM_OFF) _uiState.update { it.copy(zoomed = message == ZOOM_IN) }
+        if (message is MediaMessage) onVolumeKey(message.action)
         return true
     }
 
@@ -961,7 +1387,21 @@ class RemoteViewModel(
 
     companion object {
         const val MEDIA_POLL_INTERVAL_MS = 1500L
+        const val MEDIA_IDLE_POLL_INTERVAL_MS = 5000L
+
+        /** Reconnect attempt that also looks for the PC at a new address. */
+        const val FIND_MOVED_PC_ATTEMPT = 4
         const val MEDIA_RESULT_SHOWN_MS = 4000L
+
+        /** The PC needs at most about 2 s to list its tabs. */
+        const val MEDIA_TABS_TIMEOUT_MS = 4000L
+        /** Shortest time between two lists of tabs that nobody asked for. */
+        const val MEDIA_TABS_REFRESH_MS = 10_000L
+        const val TAB_SESSION_DELAY_MS = 400L
+        const val VOLUME_CHECK_DELAY_MS = 400L
+        const val JUMP_NOTICE_MS = 1800L
+        private val VOLUME_KEYS = setOf(MediaAction.VOLUME_UP, MediaAction.VOLUME_DOWN, MediaAction.VOLUME_MUTE)
+        const val TAB_GONE = "That tab is no longer playing. Open the list again."
 
         /** No automatic re-open this soon after the user closed the keyboard sheet. */
         const val KEYBOARD_REOPEN_COOLDOWN_MS = 1500L
@@ -981,6 +1421,10 @@ class RemoteViewModel(
         }
     }
 }
+
+/** The Windows magnifier: on (or one step closer), and off. */
+internal val ZOOM_IN = KeyMessage("plus", listOf(KeyModifier.WIN))
+internal val ZOOM_OFF = KeyMessage("escape", listOf(KeyModifier.WIN))
 
 /** Monotonic milliseconds (plain JVM, so unit tests need no Android clock). */
 fun monotonicMs(): Long = System.nanoTime() / 1_000_000L

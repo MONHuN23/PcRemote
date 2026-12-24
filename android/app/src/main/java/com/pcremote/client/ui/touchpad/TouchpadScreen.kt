@@ -3,29 +3,27 @@ package com.pcremote.client.ui.touchpad
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.DesktopWindows
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.pcremote.client.data.LastButton
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.protocol.ClickMessage
 import com.pcremote.client.protocol.ClientMessage
@@ -36,7 +34,7 @@ import com.pcremote.client.protocol.MouseButton
 import com.pcremote.client.protocol.MouseButtonMessage
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.controls.QuickControlsDock
-import com.pcremote.client.ui.media.QuickPlaybackControls
+import com.pcremote.client.ui.media.*
 import com.pcremote.client.ui.theme.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -53,7 +51,11 @@ fun TouchpadScreen(
     modifier: Modifier = Modifier,
     onMediaCommand: (MediaSessionAction, Float) -> Boolean = { _, _ -> false },
     onVideoKey: (KeyMessage) -> Boolean = { onSendMessage(it) },
-    onJumpMedia: (String) -> Boolean = { false },
+    onChooseMedia: (String, Boolean) -> Boolean = { _, _ -> false },
+    onAutoMedia: () -> Unit = {},
+    onAutoJumpMedia: () -> Boolean = { false },
+    onOpenMediaTabs: () -> Unit = {},
+    onJumpTab: (String, Boolean) -> Boolean = { _, _ -> false },
     onToggleMedia: () -> Unit = {},
     onToggleDisplays: () -> Unit = {},
     registerReset: (((Boolean) -> Unit)?) -> Unit = {},
@@ -61,6 +63,8 @@ fun TouchpadScreen(
     onReleaseFailure: () -> Unit = {},
     feedback: (String) -> Unit = {},
     uptimeMs: () -> Long = SystemClock::uptimeMillis,
+    /** Takes the place of the buttons under the pad while the Media panel is open. */
+    mediaPanel: @Composable (PadCards, Modifier) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -158,8 +162,44 @@ fun TouchpadScreen(
     }
     BackHandler(enabled = isDraggingVisual) { reset() }
 
+    val media = uiState.media
+    val playback = media.targetSession?.takeIf { session != null && media.supported && media.available && it.isEligibleForJump }
+    val cards = remember(session, overlays) { PadCards() }
+    val panelOpen = uiState.isKeyboardSheetOpen || uiState.isMediaSheetOpen || uiState.isDisplaySheetOpen
+    fun tap(sent: Boolean) {
+        if (sent) dispatchEvents(listOf(GestureEvent.Haptic(HapticCue.TAP_LIGHT)))
+    }
+    val lastButton: @Composable (Modifier) -> Unit = { place ->
+        val double = uiState.lastButton == LastButton.DOUBLE_CLICK
+        LastButtonTile(uiState.lastButton, uiState.zoomed, place) {
+            // A tap that still waits for a second one would make this a triple click.
+            tap(reset(flushPending = !double) &&
+                send(if (double) ClickMessage(MouseButton.LEFT, 2) else if (uiState.zoomed) ZOOM_OFF else ZOOM_IN))
+        }
+    }
+    val quickRow: @Composable (Modifier) -> Unit = { place ->
+        if (playback != null) key(playback.id) {
+            QuickRow(
+                media, playback, cards.open == PadCardKind.JUMP,
+                onCommand = { action, offset ->
+                    if (reset(true)) tap(if (action == MediaSessionAction.SEEK) sendSeek(offset) else mediaCommand(action, offset))
+                },
+                onFullscreen = { full -> tap(reset(true) && onVideoKey(KeyMessage(if (full) "escape" else "f"))) },
+                onJump = { cards.close(); tap(reset(true) && onAutoJumpMedia()) },
+                onToggleList = { if (reset(true)) cards.toggle(PadCardKind.JUMP) },
+                modifier = place,
+            ) { lastButton(Modifier) }
+        }
+    }
+    LaunchedEffect(cards.open) { if (cards.open == PadCardKind.JUMP) onOpenMediaTabs() }
+    LaunchedEffect(playback == null) { if (playback == null) cards.close() }
+
     BoxWithConstraints(modifier.fillMaxSize()) {
+        // Low and wide, such as a phone on its side: one row of buttons, and panels beside the pad.
         val single = dockHeight(maxWidth, maxHeight) == 56.dp
+        val barHeight = topBarHeight(maxHeight)
+        val room = maxHeight - barHeight
+        val panelMax = room - minOf(132.dp, room * .4f)
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -167,6 +207,7 @@ fun TouchpadScreen(
                 .testTag("touchpad_screen"),
         ) {
             TopStatusBar(
+                height = barHeight,
                 connectionState = uiState.connectionState,
                 currentHost = uiState.hostname,
                 onOpenConnectionSheet = onOpenConnectionSheet,
@@ -177,18 +218,18 @@ fun TouchpadScreen(
                 isDisplaysOpen = uiState.isDisplaySheetOpen,
                 onToggleDisplays = onToggleDisplays,
             )
-
+            Row(Modifier.weight(1f).fillMaxWidth()) {
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp).padding(top = 4.dp)
+                    .fillMaxHeight()
+                    .padding(horizontal = 12.dp).padding(top = 4.dp)
                     .semantics { contentDescription = "Touchpad" }
                     .systemGestureExclusion()
                     .testTag("touchpad_surface"),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = Pad,
-                border = if (isDraggingVisual) BorderStroke(if (locked) 3.dp else 2.dp, AccentBlue) else null,
+                border = if (isDraggingVisual) BorderStroke(if (locked) 3.dp else 2.dp, AccentBlue) else BorderStroke(1.dp, PadEdge),
             ) {
                 BoxWithConstraints(Modifier.fillMaxSize()) {
                     Box(
@@ -262,198 +303,85 @@ fun TouchpadScreen(
                     if (hint != null) Text(hint, Modifier.align(Alignment.Center).testTag("touchpad_hint")
                         .semantics { liveRegion = LiveRegionMode.Polite },
                         color = if (isDraggingVisual) TextPrimary else TextSecondary, style = Section)
+                    else if (uiState.isMediaSheetOpen) Text("Touchpad", Modifier.align(Alignment.Center)
+                        .clearAndSetSemantics {}, color = PadLabel, style = Detail)
 
-                    if (!isDraggingVisual && session != null && overlays.none { it }) {
-                        val playback = uiState.media.targetSession?.takeIf {
-                            uiState.media.supported && uiState.media.available &&
-                                (it.isPlaying || it.status == "paused")
-                        }
-                        val showDoubleClick = uiState.dragLockEnabled
-                        if (playback != null || showDoubleClick) {
-                            val measure = widths(Detail)
-                            val seekWidth = maxOf(48.dp, measure("−15s") + 4.dp, measure("+15s") + 4.dp)
-                            val doubleWidth = maxOf(48.dp, measure("Double click") + 24.dp)
-                            val doubleMin = if (showDoubleClick) maxOf(48.dp, measure("2×") + 8.dp) else 0.dp
-                            val available = (maxWidth - 16.dp).coerceAtLeast(0.dp)
-                            val gap = if (playback != null && showDoubleClick) 8.dp else 0.dp
-                            val wrap = playback != null && (240.dp + gap + doubleMin > available)
-                            val glyph = if (wrap) {
-                                48.dp + seekWidth * 2 + gap + doubleMin > available
-                            } else {
-                                144.dp + seekWidth * 2 + gap + doubleMin > available
-                            }
-                            val clusterWidth = when {
-                                playback == null -> 0.dp
-                                wrap -> if (glyph) 144.dp else 48.dp + seekWidth * 2
-                                else -> if (glyph) 240.dp else 144.dp + seekWidth * 2
-                            }
-                            val doubleText = doubleWidth + gap + clusterWidth <= available
-                            if (playback != null) key(playback.id) {
-                                QuickPlaybackControls(
-                                    target = playback, glyph = glyph, seekWidth = seekWidth, wrap = wrap,
-                                    sessions = uiState.media.sessions,
-                                    onJump = { id ->
-                                        if (reset(true) && onJumpMedia(id)) {
-                                            dispatchEvents(listOf(GestureEvent.Haptic(HapticCue.TAP_LIGHT)))
-                                        }
-                                    },
-                                    fullscreen = uiState.media.videoFullscreen,
-                                    onCommand = { action, offset ->
-                                        if (reset(true)) {
-                                            val sent = if (action == MediaSessionAction.SEEK) sendSeek(offset)
-                                            else mediaCommand(action, offset)
-                                            if (sent) dispatchEvents(listOf(GestureEvent.Haptic(HapticCue.TAP_LIGHT)))
-                                        }
-                                    },
-                                    onVideoKey = { message ->
-                                        if (reset(true) && onVideoKey(message)) {
-                                            dispatchEvents(listOf(GestureEvent.Haptic(HapticCue.TAP_LIGHT)))
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .padding(start = 8.dp, bottom = 8.dp),
-                                )
-                            }
-                            if (showDoubleClick) {
-                                ActionTile(
-                                    "Double click",
-                                    Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(end = 8.dp, bottom = 8.dp)
-                                        .testTag("double_click"),
-                                    label = if (doubleText) "Double click" else "2×",
-                                    style = Detail,
-                                    ink = TextPrimary,
-                                    fill = ControlSurface,
-                                    outlined = true,
-                                    padding = if (doubleText) 12.dp else 4.dp,
-                                    shape = RoundedCornerShape(12.dp),
-                                ) {
-                                    if (reset()) dispatchEvents(listOf(
-                                        GestureEvent.Message(ClickMessage(MouseButton.LEFT, 2)),
-                                        GestureEvent.Haptic(HapticCue.TAP_LIGHT)))
-                                }
-                            }
-                        }
+                    val inPad = Modifier.align(Alignment.BottomCenter).padding(8.dp)
+                    if (session != null && !panelOpen) {
+                        if (single && playback != null) quickRow(inPad.widthIn(max = 560.dp))
+                        else if (playback == null && !isDraggingVisual) lastButton(Modifier.align(Alignment.BottomEnd).padding(8.dp))
+                    }
+                    PadNotes(media.jumpedTo.takeIf { cards.open == null },
+                        zoomed = uiState.zoomed && uiState.lastButton == LastButton.ZOOM && !panelOpen,
+                        bottom = if (single && playback != null && !panelOpen) 80.dp else 16.dp)
+                    if (cards.open != null && !LocalBlocked.current) {
+                        // Anywhere else on the pad closes the card, and doesn't reach the PC.
+                        Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { cards.close() } }
+                            .semantics { contentDescription = "Close"; onClick { cards.close(); true } }
+                            .testTag("pad_card_scrim"))
+                        val above = if (single && !panelOpen) 72.dp else 8.dp
+                        val place = Modifier.align(Alignment.BottomCenter).padding(horizontal = 8.dp)
+                            .padding(top = 8.dp, bottom = above).widthIn(max = 560.dp)
+                        if (cards.open == PadCardKind.JUMP) JumpList(media, modifier = place,
+                            onAuto = { onAutoMedia() },
+                            onPick = { row, fullscreen ->
+                                cards.close()
+                                tap(reset(true) && if (row.isTab) onJumpTab(row.id, fullscreen) else onChooseMedia(row.id, fullscreen))
+                            })
+                        else VideoCard(
+                            targeted = uiState.focusVideoForFullscreen || (media.multipleSources && media.canTargetFullscreen),
+                            enabled = session != null, onClose = cards::close, modifier = place,
+                        ) { tap(reset(true) && onVideoKey(it)) }
                     }
                 }
             }
+            if (single && uiState.isMediaSheetOpen) mediaPanel(cards, Modifier.weight(1f).fillMaxHeight())
+            }
 
-            if (!uiState.isKeyboardSheetOpen && !uiState.isMediaSheetOpen && !uiState.isDisplaySheetOpen) {
-            key(gestureProcessor) {
-                QuickControlsDock(
-                    connected = session != null,
-                    single = single,
-                    hapticsEnabled = uiState.hapticsEnabled,
-                    isKeyboardOpen = uiState.isKeyboardSheetOpen,
-                    keyboardHint = uiState.showKeyboardHint,
-                    onSendMessage = { message -> reset(true) && send(message) },
-                    onToggleKeyboard = { if (reset()) onToggleKeyboard() },
-                )
+            if (uiState.isMediaSheetOpen && !single) {
+                mediaPanel(cards, Modifier.padding(top = 8.dp).heightIn(max = panelMax))
+            }
+            if (!panelOpen) {
+                if (!single) quickRow(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 560.dp)
+                    .padding(horizontal = 12.dp).padding(top = 8.dp))
+                key(gestureProcessor) {
+                    QuickControlsDock(
+                        connected = session != null,
+                        single = single,
+                        hapticsEnabled = uiState.hapticsEnabled,
+                        isKeyboardOpen = uiState.isKeyboardSheetOpen,
+                        keyboardHint = uiState.showKeyboardHint,
+                        muted = media.systemMuted == true,
+                        onSendMessage = { message -> reset(true) && send(message) },
+                        onToggleKeyboard = { if (reset(true)) onToggleKeyboard() },
+                    )
+                }
             }
         }
-        }
     }
+    // Composed last, so Back closes a card before the panel under it.
+    BackHandler(enabled = cards.open != null) { cards.close() }
+}
+
+/** What just happened on the PC, and what it still shows: over the pad, and never in the way of a touch. */
+@Composable
+private fun BoxScope.PadNotes(jumpedTo: String?, zoomed: Boolean, bottom: Dp) {
+    if (jumpedTo != null) PadNote("Cursor moved to $jumpedTo", Glyphs.Jump, 40.dp,
+        Modifier.align(Alignment.BottomCenter).padding(bottom = bottom).testTag("jump_note"))
+    if (zoomed) PadNote("Zoomed in 2×", Glyphs.Zoom, 32.dp,
+        Modifier.align(Alignment.TopCenter).padding(top = 16.dp).testTag("zoom_note"))
 }
 
 @Composable
-private fun TopStatusBar(
-    connectionState: ConnectionState,
-    currentHost: String?,
-    onOpenConnectionSheet: () -> Unit,
-    onOpenSettingsSheet: () -> Unit,
-    isMediaOpen: Boolean,
-    onToggleMedia: () -> Unit,
-    displays: DisplayUiState = DisplayUiState(),
-    isDisplaysOpen: Boolean = false,
-    onToggleDisplays: () -> Unit = {},
-) {
-    val display = connectionState is ConnectionState.Connected && (displays.hasChoice || displays.locked != null)
-    val measure = widths(Detail)
-    val lock = displays.lockedDisplay
-    Row(Modifier.height(48.dp).fillMaxWidth().padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().testTag("connection_status_badge")
-            .clickable(role = Role.Button, onClick = onOpenConnectionSheet)
-            .semantics {
-                contentDescription = listOfNotNull(connectionState.status, currentHost).joinToString(", ")
-            }.padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
-            val text = connectionState.status
-            val showHost = currentHost != null && LocalDensity.current.fontScale <= 1.3f
-            if (showHost || measure(text) + 12.dp <= maxWidth) {
-                Column {
-                    if (showHost) Text(currentHost.orEmpty(), style = Compact, color = TextPrimary,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    ConnectionStatus(connectionState, singleLine = true)
-                }
-            } else Icon(when (connectionState) {
-                is ConnectionState.Connected -> Icons.Default.CheckCircle
-                is ConnectionState.PinRequired -> Icons.Default.Lock
-                ConnectionState.ReplacedElsewhere -> Icons.Default.DevicesOther
-                ConnectionState.Disconnected -> Icons.Default.LinkOff
-                else -> Icons.Default.Sync
-            }, null, Modifier.size(20.dp), tint = TextPrimary)
-        }
-        if (display) {
-            val lockedLabel = lock?.label?.takeIf { LocalDensity.current.fontScale <= 1.3f }
-            if (lock == null) {
-                val count = displays.displays.size
-                val tint = if (isDisplaysOpen) OnSelectedBlue else TextPrimary
-                Row(
-                    Modifier.height(48.dp).widthIn(min = 48.dp).testTag("btn_displays")
-                        .background(if (isDisplaysOpen) Selected else Color.Transparent, RoundedCornerShape(8.dp))
-                        .clickable(role = Role.Button, onClick = onToggleDisplays)
-                        .semantics {
-                            contentDescription = if (count > 0) "$count displays" else "Displays"
-                            selected = isDisplaysOpen
-                        }.padding(horizontal = 8.dp),
-                    Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                    Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Outlined.DesktopWindows, null, Modifier.size(20.dp), tint = tint)
-                    if (count > 0) {
-                        Text(
-                            count.toString(),
-                            Modifier.testTag("displays_count"),
-                            color = tint,
-                            style = Compact,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-            } else if (lockedLabel == null) {
-                ActionTile("Cursor locked to ${lock.label}",
-                    Modifier.testTag("btn_displays"),
-                    Icons.Default.Lock,
-                    ink = AccentBlue,
-                    chosen = isDisplaysOpen, flat = true, click = onToggleDisplays)
-            } else Row(Modifier.height(48.dp).widthIn(min = 48.dp, max = 96.dp).testTag("btn_displays")
-                .background(if (isDisplaysOpen) Selected else Color.Transparent, RoundedCornerShape(8.dp))
-                .clickable(role = Role.Button, onClick = onToggleDisplays)
-                .semantics { selected = isDisplaysOpen }.padding(horizontal = 4.dp),
-                Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
-                Icon(Icons.Default.Lock, "Cursor locked to $lockedLabel", Modifier.size(20.dp), tint = AccentBlue)
-                Text(lockedLabel, Modifier.testTag("displays_chip_label"), color = AccentBlue,
-                    style = Compact, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        val mediaTint = if (isMediaOpen) OnSelectedBlue else TextPrimary
-        Row(
-            Modifier.height(48.dp).widthIn(min = 48.dp).testTag("btn_media")
-                .background(if (isMediaOpen) Selected else Color.Transparent, RoundedCornerShape(8.dp))
-                .clickable(role = Role.Button, onClick = onToggleMedia)
-                .semantics { selected = isMediaOpen }
-                .padding(horizontal = 8.dp),
-            Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-            Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Default.PlayCircleOutline, null, Modifier.size(20.dp), tint = mediaTint)
-            Text("Media", color = mediaTint, style = Compact, maxLines = 1, softWrap = false)
-        }
-        ActionTile("Settings", Modifier.testTag("btn_settings"), Icons.Outlined.Settings,
-            flat = true, click = onOpenSettingsSheet)
+private fun PadNote(text: String, icon: ImageVector, height: Dp, modifier: Modifier) {
+    Row(
+        modifier.padding(horizontal = 16.dp).heightIn(min = height)
+            .background(Selected, RoundedCornerShape(20.dp)).padding(horizontal = 14.dp)
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, Modifier.size(18.dp), OnSelectedBlue)
+        Text(text, color = OnSelectedBlue, style = CardTitle.copy(fontWeight = FontWeight.Medium), maxLines = 2)
     }
 }
 

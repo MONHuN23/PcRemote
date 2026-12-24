@@ -12,9 +12,12 @@ MAX_TEXT_LEN = 1024
 DT_MIN, DT_MAX = 1, 100
 SENSITIVITY_MIN, SENSITIVITY_MAX = 0.25, 4.0
 MAX_PIN_LEN = 64
+MAX_ECHO_LEN = 64  # client text repeated in an error message
+MAX_DELTA = 10_000.0  # move (mm) and scroll (notches); real gestures are far smaller
 MAX_CLIENT_NAME_LEN = 128
-MAX_SEEK_OFFSET_S = 3600.0
+MAX_SEEK_OFFSET_S = 86400.0  # the phone's position slider can cross a whole video
 MAX_MEDIA_SESSION_ID_LEN = 256
+MAX_TAB_ID_LEN = 64
 MAX_DISPLAY_ID_LEN = 128
 MAX_DISPLAY_NICKNAME_LEN = 32
 
@@ -29,14 +32,23 @@ MEDIA_ACTIONS = frozenset(
 )
 FULLSCREEN_ACTIONS = frozenset({"toggle_fullscreen", "exit_fullscreen"})
 MEDIA_SESSION_ACTIONS = FULLSCREEN_ACTIONS | frozenset(
-    {"query", "jump", "play_pause", "play", "pause", "next", "previous", "seek"}
+    {"query", "jump", "list_tabs", "jump_tab", "play_pause", "play", "pause", "next", "previous", "seek"}
 )
 MEDIA_RESULTS = frozenset({
     "ok", "failed", "no_session", "unsupported", "unavailable",
     "jump_failed", "fullscreen_ok", "fullscreen_no_session", "fullscreen_window_not_found", "fullscreen_focus_denied",
     "fullscreen_failed", "fullscreen_busy", "fullscreen_unavailable",
 })
-DISPLAY_RESULTS = frozenset({"ok", "not_found", "failed", "unavailable", "unsupported"})
+DISPLAY_RESULTS = frozenset({
+    "ok", "not_found", "failed", "unavailable", "unsupported",
+    # M5.3 display switching:
+    "pending",  # change applied, waiting for confirm_display_change (auto-revert armed)
+    "confirmed", "reverted", "last_display", "no_change", "busy", "rejected",
+})
+DISPLAY_CHANGE_ACTIONS = frozenset({"only", "extend_all", "set_primary", "disable"})
+DISPLAY_CHANGE_ID_ACTIONS = frozenset({"only", "set_primary", "disable"})  # need a display id
+DISPLAY_REVERT_SECONDS = 15
+JUMP_DETAILS = frozenset({"tab_activated", "focused", "window_only", "focus_denied", "cursor_only"})
 # Phone keyboard popup modes, least to most automatic (order matters: see focus_rules).
 KEYBOARD_POPUP_MODES = ("disabled", "manual", "smart")
 FOCUS_INTENT_OPEN = "open"  # the user clicked into the field (or Ctrl+L etc.): open the keyboard
@@ -139,11 +151,34 @@ class MediaSessionMessage:
     session: str | None = None
     offset: float = 0.0
     follow_cursor: bool = False
+    tab: str | None = None  # jump_tab only: an id from the last media_tabs
+    fullscreen: bool = False  # jump_tab only: also make the video fullscreen
 
 
 @dataclass(frozen=True)
 class GetDisplaysMessage:
     """Ask for the PC's displays (answered with ``displays``)."""
+
+
+@dataclass(frozen=True)
+class SetDisplayConfigMessage:
+    """Change the Windows display setup (M5.3); auto-reverts unless confirmed.
+
+    ``action``: ``only`` (just ``id`` stays active), ``extend_all`` (every connected
+    display active, extended desktop), ``set_primary`` (``id`` becomes primary at
+    0,0), ``disable`` (``id`` is switched off). ``id`` is required except for
+    ``extend_all``.
+    """
+
+    action: str
+    id: str | None = None
+
+
+@dataclass(frozen=True)
+class ConfirmDisplayChangeMessage:
+    """Keep (``keep: true``) or undo right now (``keep: false``) the pending display change."""
+
+    keep: bool = True
 
 
 @dataclass(frozen=True)
@@ -172,6 +207,7 @@ class SetAppVolumeMessage:
     session: str
     app_volume: int
     follow_cursor: bool = False
+    muted: bool | None = None  # None = leave the app's mute switch alone
 
 
 @dataclass(frozen=True)
@@ -198,7 +234,8 @@ ClientMessage = Union[
     AuthMessage, MoveMessage, ClickMessage, MouseButtonMessage, ScrollMessage,
     TextMessage, KeyMessage, MediaMessage, ConfigMessage, PingMessage,
     MediaSessionMessage, GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage,
-    SetBrightnessMessage, SetAppVolumeMessage,
+    SetBrightnessMessage, SetAppVolumeMessage, SetDisplayConfigMessage,
+    ConfirmDisplayChangeMessage,
 ]
 
 # ---- server -> client ----------------------------------------------------
@@ -264,10 +301,14 @@ class MediaSession:
     can_previous: bool = False
     current: bool = False  # Windows' own "current session" (what the media keys control)
     app_volume: int | None = None
+    app_muted: bool | None = None
     can_jump: bool = False
     # Worker-local monitor data, never accepted from the phone.
     monitor_center: tuple[int, int] | None = None
     under_cursor: bool = False
+    display_id: str | None = None
+    display_name: str | None = None
+    monitor_rect: tuple[int, int, int, int] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -280,6 +321,34 @@ class MediaStateMessage:
     result: str | None = None  # outcome of a command; None for a plain query
     can_target_fullscreen: bool = False
     video_fullscreen: bool | None = None  # state of this snapshot's target, if observed
+    system_muted: bool | None = None  # the PC's main volume; None = unknown
+    can_list_tabs: bool = False  # list_tabs / jump_tab are offered now
+
+
+@dataclass(frozen=True)
+class BrowserTab:
+    """A browser tab with sound."""
+
+    id: str  # valid until the next list
+    app: str
+    title: str
+    state: str  # playing | muted (muted in the browser)
+    selected: bool = False  # the visible tab of its window
+    under_cursor: bool = False  # its window is on the display that holds the cursor
+    display_id: str | None = None
+    display_name: str | None = None
+    # Worker-local monitor data, never sent.
+    monitor_center: tuple[int, int] | None = field(default=None, repr=False)
+    monitor_rect: tuple[int, int, int, int] | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class MediaTabsMessage:
+    """Reply to ``media_session`` ``list_tabs``."""
+
+    available: bool
+    tabs: tuple[BrowserTab, ...] = ()
+    complete: bool = True  # False: a limit was reached, tabs may be missing
 
 
 @dataclass(frozen=True)
@@ -304,18 +373,27 @@ class DisplayInfo:
 
 @dataclass(frozen=True)
 class DisplaysMessage:
-    """Reply to ``get_displays`` / ``focus_display`` / ``rename_display``."""
+    """Reply to ``get_displays`` / ``focus_display`` / ``rename_display`` / media ``jump``."""
 
     available: bool
     displays: tuple[DisplayInfo, ...] = ()
     locked: str | None = None  # id of the display the cursor is locked to
     result: str | None = None  # command outcome; None for get_displays
+    jump_detail: str | None = None  # media jump outcome detail when result == "ok"
+
+
+@dataclass(frozen=True)
+class DisplayChangePendingMessage:
+    """A display change was applied and is undone in ``seconds`` unless confirmed."""
+
+    seconds: int
 
 
 ServerMessage = Union[
+    DisplayChangePendingMessage,
     ClipboardResultMessage,
     HelloMessage, AuthOkMessage, PongMessage, ErrorMessage, FocusMessage, MediaStateMessage,
-    DisplaysMessage,
+    MediaTabsMessage, DisplaysMessage,
 ]
 
 
@@ -342,10 +420,17 @@ def _float(d: dict[str, Any], name: str) -> float:
     v = d[name]
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise _invalid(f"Field '{name}' must be a number")
-    f = float(v)
+    try:
+        f = float(v)
+    except OverflowError as exc:
+        raise _invalid(f"Field '{name}' is out of range") from exc
     if not math.isfinite(f):
         raise _invalid(f"Field '{name}' must be finite")
     return f
+
+
+def _delta(d: dict[str, Any], name: str) -> float:
+    return max(-MAX_DELTA, min(MAX_DELTA, _float(d, name)))
 
 
 def _int(d: dict[str, Any], name: str) -> int:
@@ -375,7 +460,7 @@ def _bool(d: dict[str, Any], name: str, default: bool) -> bool:
 def _choice(d: dict[str, Any], name: str, allowed: frozenset[str], label: str) -> str:
     v = _str(d, name)
     if v not in allowed:
-        raise _invalid(f"Unsupported {label}: '{v}'")
+        raise _invalid(f"Unsupported {label}: {v[:MAX_ECHO_LEN]!r}")
     return v
 
 
@@ -391,7 +476,7 @@ def _p_auth(d: dict[str, Any]) -> AuthMessage:
 
 def _p_move(d: dict[str, Any]) -> MoveMessage:
     dt = max(DT_MIN, min(DT_MAX, _int(d, "dt")))
-    return MoveMessage(dx=_float(d, "dx"), dy=_float(d, "dy"), dt=dt)
+    return MoveMessage(dx=_delta(d, "dx"), dy=_delta(d, "dy"), dt=dt)
 
 
 def _p_click(d: dict[str, Any]) -> ClickMessage:
@@ -410,7 +495,7 @@ def _p_mouse_button(d: dict[str, Any]) -> MouseButtonMessage:
 
 
 def _p_scroll(d: dict[str, Any]) -> ScrollMessage:
-    return ScrollMessage(dx=_float(d, "dx"), dy=_float(d, "dy"))
+    return ScrollMessage(dx=_delta(d, "dx"), dy=_delta(d, "dy"))
 
 
 def _p_text(d: dict[str, Any]) -> TextMessage:
@@ -473,8 +558,14 @@ def _p_media_session(d: dict[str, Any]) -> MediaSessionMessage:
         offset = _float(d, "offset")
         if offset == 0 or abs(offset) > MAX_SEEK_OFFSET_S:
             raise _invalid(f"Field 'offset' must be non-zero and within +/-{MAX_SEEK_OFFSET_S:g} s")
+    tab: str | None = None
+    if action == "jump_tab":
+        tab = _str(d, "tab")
+        if not 1 <= len(tab) <= MAX_TAB_ID_LEN:
+            raise _invalid(f"Field 'tab' must be 1..{MAX_TAB_ID_LEN} characters")
     return MediaSessionMessage(action=action, session=session, offset=offset,
-                               follow_cursor=_bool(d, "follow_cursor", False))
+                               follow_cursor=_bool(d, "follow_cursor", False), tab=tab,
+                               fullscreen=action in ("jump", "jump_tab") and _bool(d, "fullscreen", False))
 
 
 def _p_get_displays(d: dict[str, Any]) -> GetDisplaysMessage:
@@ -486,6 +577,13 @@ def _display_id(d: dict[str, Any]) -> str:
     if not 1 <= len(display_id) <= MAX_DISPLAY_ID_LEN:
         raise _invalid(f"Field 'id' must be 1..{MAX_DISPLAY_ID_LEN} characters")
     return display_id
+
+
+def _p_set_display_config(d: dict[str, Any]) -> SetDisplayConfigMessage:
+    action = _choice(d, "action", DISPLAY_CHANGE_ACTIONS, "display action")
+    if action in DISPLAY_CHANGE_ID_ACTIONS:
+        return SetDisplayConfigMessage(action, _display_id(d))
+    return SetDisplayConfigMessage(action)
 
 
 def _p_focus_display(d: dict[str, Any]) -> FocusDisplayMessage:
@@ -522,7 +620,8 @@ def _p_app_volume(d: dict[str, Any]) -> SetAppVolumeMessage:
     session = _str(d, "session")
     if not 1 <= len(session) <= MAX_MEDIA_SESSION_ID_LEN:
         raise _invalid("Invalid media session")
-    return SetAppVolumeMessage(session, _percent(d, "app_volume"), _bool(d, "follow_cursor", False))
+    return SetAppVolumeMessage(session, _percent(d, "app_volume"), _bool(d, "follow_cursor", False),
+                               _bool(d, "muted", False) if d.get("muted") is not None else None)
 
 
 def _p_rename_display(d: dict[str, Any]) -> RenameDisplayMessage:
@@ -576,6 +675,8 @@ _PARSERS: dict[str, Callable[[dict[str, Any]], ClientMessage]] = {
     "media_session": _p_media_session, "get_displays": _p_get_displays,
     "set_app_volume": _p_app_volume,
     "set_brightness": lambda d: SetBrightnessMessage(_display_id(d), _percent(d, "brightness")),
+    "set_display_config": _p_set_display_config,
+    "confirm_display_change": lambda d: ConfirmDisplayChangeMessage(_bool(d, "keep", True)),
     "focus_display": _p_focus_display, "rename_display": _p_rename_display,
 }
 
@@ -602,14 +703,16 @@ def parse_client_message(raw: str | bytes) -> ClientMessage:
         raise ProtocolError("INVALID_JSON", "Missing or non-string 'type'")
     parser = _PARSERS.get(mtype)
     if parser is None:
-        raise ProtocolError("UNKNOWN_TYPE", f"Unknown message type: '{mtype}'")
+        raise ProtocolError("UNKNOWN_TYPE", f"Unknown message type: {mtype[:MAX_ECHO_LEN]!r}")
     return parser(data)
 
 
 # ---- serialization -------------------------------------------------------
 
 def _dumps(obj: dict[str, Any]) -> str:
-    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    text = json.dumps(obj, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    # Half an emoji (a title cut in the middle) can't be sent as UTF-8: it becomes "?".
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def _seconds(v: float | None) -> float | None:
@@ -619,11 +722,24 @@ def _seconds(v: float | None) -> float | None:
 def _media_session_dict(s: MediaSession) -> dict[str, Any]:
     return {
         **({"can_jump": True} if s.can_jump else {}),
+        **({"under_cursor": True} if s.under_cursor else {}),
+        **({"display_id": s.display_id} if s.display_id is not None else {}),
+        **({"display_name": s.display_name} if s.display_name is not None else {}),
         **({"app_volume": s.app_volume} if s.app_volume is not None else {}),
+        **({"app_muted": s.app_muted} if s.app_muted is not None else {}),
         "id": s.id, "app": s.app, "title": s.title, "artist": s.artist,
         "status": s.status, "position": _seconds(s.position), "duration": _seconds(s.duration),
         "can_play_pause": s.can_play_pause, "can_seek": s.can_seek,
         "can_next": s.can_next, "can_previous": s.can_previous, "current": s.current,
+    }
+
+
+def _browser_tab_dict(t: BrowserTab) -> dict[str, Any]:
+    return {
+        "id": t.id, "app": t.app, "title": t.title, "state": t.state, "selected": t.selected,
+        **({"under_cursor": True} if t.under_cursor else {}),
+        **({"display_id": t.display_id} if t.display_id is not None else {}),
+        **({"display_name": t.display_name} if t.display_name is not None else {}),
     }
 
 
@@ -667,11 +783,23 @@ def serialize_server_message(msg: ServerMessage) -> str:
             media["can_target_fullscreen"] = True
         if msg.video_fullscreen is not None:
             media["video_fullscreen"] = msg.video_fullscreen
+        if msg.system_muted is not None:
+            media["system_muted"] = msg.system_muted
+        if msg.can_list_tabs:
+            media["can_list_tabs"] = True
         return _dumps(media)
+    if isinstance(msg, MediaTabsMessage):
+        return _dumps({"type": "media_tabs", "available": msg.available, "complete": msg.complete,
+                       "tabs": [_browser_tab_dict(t) for t in msg.tabs]})
+    if isinstance(msg, DisplayChangePendingMessage):
+        return _dumps({"type": "display_change_pending", "seconds": msg.seconds})
     if isinstance(msg, DisplaysMessage):
-        return _dumps({"type": "displays", "available": msg.available,
-                       "displays": [_display_dict(d) for d in msg.displays],
-                       "locked": msg.locked, "result": msg.result})
+        out = {"type": "displays", "available": msg.available,
+               "displays": [_display_dict(d) for d in msg.displays],
+               "locked": msg.locked, "result": msg.result}
+        if msg.jump_detail is not None:
+            out["jump_detail"] = msg.jump_detail
+        return _dumps(out)
     raise TypeError(f"Not a server message: {type(msg).__name__}")
 
 
@@ -707,6 +835,13 @@ def serialize_client_message(msg: ClientMessage) -> str:
         return _dumps(cfg)
     if isinstance(msg, PingMessage):
         return _dumps({"type": "ping", "ts": msg.ts})
+    if isinstance(msg, SetDisplayConfigMessage):
+        cfg2: dict[str, Any] = {"type": "set_display_config", "action": msg.action}
+        if msg.id is not None:
+            cfg2["id"] = msg.id
+        return _dumps(cfg2)
+    if isinstance(msg, ConfirmDisplayChangeMessage):
+        return _dumps({"type": "confirm_display_change", "keep": msg.keep})
     if isinstance(msg, MediaSessionMessage):
         out: dict[str, Any] = {"type": "media_session", "action": msg.action}
         if msg.session is not None:
@@ -715,6 +850,10 @@ def serialize_client_message(msg: ClientMessage) -> str:
             out["follow_cursor"] = True
         if msg.action == "seek":
             out["offset"] = msg.offset
+        if msg.tab is not None:
+            out["tab"] = msg.tab
+        if msg.fullscreen:
+            out["fullscreen"] = True
         return _dumps(out)
     if isinstance(msg, GetDisplaysMessage):
         return _dumps({"type": "get_displays"})
@@ -725,7 +864,8 @@ def serialize_client_message(msg: ClientMessage) -> str:
         return _dumps({"type": "set_brightness", "id": msg.id, "brightness": msg.brightness})
     if isinstance(msg, SetAppVolumeMessage):
         return _dumps({"type": "set_app_volume", "session": msg.session, "app_volume": msg.app_volume,
-                       **({"follow_cursor": True} if msg.follow_cursor else {})})
+                       **({"follow_cursor": True} if msg.follow_cursor else {}),
+                       **({"muted": msg.muted} if msg.muted is not None else {})})
     if isinstance(msg, RenameDisplayMessage):
         return _dumps({"type": "rename_display", "id": msg.id, "name": msg.name})
     raise TypeError(f"Not a client message: {type(msg).__name__}")
@@ -768,13 +908,23 @@ def parse_server_message(raw: str) -> ServerMessage:
                 sessions=tuple(MediaSession(**s) for s in d["sessions"]),
                 target=d["target"], result=d["result"],
                 can_target_fullscreen=d.get("can_target_fullscreen", False),
-                video_fullscreen=d.get("video_fullscreen"),
+                video_fullscreen=d.get("video_fullscreen"), system_muted=d.get("system_muted"),
+                can_list_tabs=d.get("can_list_tabs", False),
             )
+        if t == "media_tabs":
+            return MediaTabsMessage(available=d["available"], complete=d["complete"],
+                                    tabs=tuple(BrowserTab(**x) for x in d["tabs"]))
+        if t == "display_change_pending":
+            return DisplayChangePendingMessage(seconds=d["seconds"])
         if t == "displays":
+            jump_detail = d.get("jump_detail")
+            if jump_detail is not None and jump_detail not in JUMP_DETAILS:
+                raise _invalid(f"Invalid jump_detail: {jump_detail!r}")
             return DisplaysMessage(
                 available=d["available"],
                 displays=tuple(DisplayInfo(**x) for x in d["displays"]),
                 locked=d["locked"], result=d["result"],
+                jump_detail=jump_detail,
             )
     except (KeyError, TypeError) as exc:
         raise _invalid(f"Bad server message: {exc}") from exc

@@ -38,8 +38,17 @@ data class GesturePreferences(
     val swipe: ThreeSwipe = ThreeSwipe.OFF,
 )
 
+enum class MediaVolumeTarget {
+    SYSTEM, ACTIVE_MEDIA
+}
+
+/** The button at the end of the quick row on the touchpad. */
+enum class LastButton { DOUBLE_CLICK, ZOOM }
+
 data class AppSettings(
     val lastHost: String? = null,
+    /** Name the PC at [lastHost] gave, to find it again at a new address. */
+    val lastHostname: String? = null,
     val lastPort: Int = ProtocolConstants.DEFAULT_WS_PORT,
     val savedPin: String? = null,
     val shortcuts: List<KeyboardShortcut> = KeyboardShortcut.defaults,
@@ -51,14 +60,19 @@ data class AppSettings(
     val hapticsEnabled: Boolean = true,
     val keyboardPopupMode: KeyboardPopupMode = KeyboardPopupMode.SMART,
     val focusVideoForFullscreen: Boolean = false,
+    val mediaVolumeTarget: MediaVolumeTarget = MediaVolumeTarget.SYSTEM,
+    val lastButton: LastButton = LastButton.DOUBLE_CLICK,
 )
 
 private fun parseKeyboardPopupMode(name: String?): KeyboardPopupMode =
     KeyboardPopupMode.entries.firstOrNull { it.name == name } ?: KeyboardPopupMode.SMART
 
+private fun parseMediaVolumeTarget(name: String?): MediaVolumeTarget =
+    MediaVolumeTarget.entries.firstOrNull { it.name == name } ?: MediaVolumeTarget.SYSTEM
+
 interface SettingsStore {
     val settings: Flow<AppSettings>
-    suspend fun saveLastHost(host: String, port: Int, pin: String? = null)
+    suspend fun saveLastHost(host: String, port: Int, pin: String? = null, hostname: String? = null)
     suspend fun saveShortcuts(value: List<KeyboardShortcut>)
     suspend fun saveGestures(value: GesturePreferences)
     suspend fun saveDragLock(enabled: Boolean)
@@ -68,6 +82,8 @@ interface SettingsStore {
     suspend fun saveHapticsEnabled(enabled: Boolean)
     suspend fun saveKeyboardPopupMode(mode: KeyboardPopupMode)
     suspend fun saveFocusVideoForFullscreen(enabled: Boolean)
+    suspend fun saveMediaVolumeTarget(target: MediaVolumeTarget)
+    suspend fun saveLastButton(button: LastButton)
 }
 
 private val Context.pcRemoteDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -85,6 +101,7 @@ class DataStoreSettingsStore(
         val THREE_SWIPE = stringPreferencesKey("three_swipe")
         val DRAG_LOCK = booleanPreferencesKey("drag_lock")
         val LAST_HOST = stringPreferencesKey("last_host")
+        val LAST_HOSTNAME = stringPreferencesKey("last_hostname")
         val LAST_PORT = intPreferencesKey("last_port")
         val SAVED_PIN = stringPreferencesKey("saved_pin")
         val SENSITIVITY = floatPreferencesKey("sensitivity")
@@ -93,11 +110,14 @@ class DataStoreSettingsStore(
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val KEYBOARD_POPUP_MODE = stringPreferencesKey("keyboard_popup_mode")
         val FOCUS_VIDEO_FOR_FULLSCREEN = booleanPreferencesKey("focus_video_for_fullscreen")
+        val MEDIA_VOLUME_TARGET = stringPreferencesKey("media_volume_target")
+        val LAST_BUTTON = stringPreferencesKey("last_button")
     }
 
     override val settings: Flow<AppSettings> = context.pcRemoteDataStore.data.map { prefs ->
         AppSettings(
             lastHost = prefs[Keys.LAST_HOST],
+            lastHostname = prefs[Keys.LAST_HOSTNAME],
             shortcuts = KeyboardShortcut.decode(prefs[Keys.SHORTCUTS]),
             gestures = GesturePreferences(
                 TwoTap.entries.find { it.name == prefs[Keys.TWO_TAP] } ?: TwoTap.RIGHT,
@@ -113,16 +133,19 @@ class DataStoreSettingsStore(
             hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
             keyboardPopupMode = parseKeyboardPopupMode(prefs[Keys.KEYBOARD_POPUP_MODE]),
             focusVideoForFullscreen = prefs[Keys.FOCUS_VIDEO_FOR_FULLSCREEN] ?: false,
+            mediaVolumeTarget = parseMediaVolumeTarget(prefs[Keys.MEDIA_VOLUME_TARGET]),
+            lastButton = LastButton.entries.find { it.name == prefs[Keys.LAST_BUTTON] } ?: LastButton.DOUBLE_CLICK,
         )
     }
 
-    override suspend fun saveLastHost(host: String, port: Int, pin: String?) {
+    override suspend fun saveLastHost(host: String, port: Int, pin: String?, hostname: String?) {
         val trimmedHost = host.trim()
         context.pcRemoteDataStore.edit { prefs ->
             prefs[Keys.DRAG_LOCK] = prefs[Keys.DRAG_LOCK] ?: prefs[Keys.LAST_HOST].isNullOrBlank()
             prefs[Keys.LAST_HOST] = trimmedHost
             prefs[Keys.LAST_PORT] = port
             if (pin != null) prefs[Keys.SAVED_PIN] = pin else prefs.remove(Keys.SAVED_PIN)
+            if (hostname != null) prefs[Keys.LAST_HOSTNAME] = hostname else prefs.remove(Keys.LAST_HOSTNAME)
         }
     }
 
@@ -181,6 +204,14 @@ class DataStoreSettingsStore(
     override suspend fun saveFocusVideoForFullscreen(enabled: Boolean) {
         context.pcRemoteDataStore.edit { it[Keys.FOCUS_VIDEO_FOR_FULLSCREEN] = enabled }
     }
+
+    override suspend fun saveMediaVolumeTarget(target: MediaVolumeTarget) {
+        context.pcRemoteDataStore.edit { it[Keys.MEDIA_VOLUME_TARGET] = target.name }
+    }
+
+    override suspend fun saveLastButton(button: LastButton) {
+        context.pcRemoteDataStore.edit { it[Keys.LAST_BUTTON] = button.name }
+    }
 }
 
 class InMemorySettingsStore(
@@ -201,13 +232,14 @@ class InMemorySettingsStore(
     val current: AppSettings
         get() = state.value
 
-    override suspend fun saveLastHost(host: String, port: Int, pin: String?) {
+    override suspend fun saveLastHost(host: String, port: Int, pin: String?, hostname: String?) {
         val trimmedHost = host.trim()
         state.update { curr ->
             curr.copy(
                 lastHost = trimmedHost,
                 lastPort = port,
                 savedPin = pin,
+                lastHostname = hostname,
             )
         }
     }
@@ -240,5 +272,13 @@ class InMemorySettingsStore(
 
     override suspend fun saveFocusVideoForFullscreen(enabled: Boolean) {
         state.update { it.copy(focusVideoForFullscreen = enabled) }
+    }
+
+    override suspend fun saveMediaVolumeTarget(target: MediaVolumeTarget) {
+        state.update { it.copy(mediaVolumeTarget = target) }
+    }
+
+    override suspend fun saveLastButton(button: LastButton) {
+        state.update { it.copy(lastButton = button) }
     }
 }

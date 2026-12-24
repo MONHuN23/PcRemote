@@ -97,6 +97,8 @@ Implementation specification, pending. Work in A0–A13 order. Define A13's noti
 
 **Test** — `KeyboardSheetTest.kt`, `TouchpadLockTest.kt`, `ProtocolTest.kt`, `LiveBackendIntegrationTest.kt`. Parameterize all 18 keys, both directions, fake clipboards, blocked access, focus loss before/after request, wrong session/ID, cancellation, timeout, unicode limits, no contents in feedback, no reads on opening the menu. Verify edit actions remain usable when transfer is disabled.
 
+> **A8 and A9 below are superseded** by the approved "Media controls v2" mockup, implemented as M7.11: [keyboard-and-ui.md](frontend/keyboard-and-ui.md#media-controls-v2-m711). They stay as the record of the earlier design.
+
 ## A8 · Quick playback and Double click
 
 **Files** — `ui/media/QuickPlaybackControls.kt`, `ui/touchpad/TouchpadScreen.kt`. Use A9's shared `JumpToMedia`. Keep foreground polling every 1500 ms with the panel closed.
@@ -136,7 +138,7 @@ Implementation specification, pending. Work in A0–A13 order. Define A13's noti
 **File** — `ui/PercentSlider.kt` in both panels. Keep `PercentDrag`. First line action label weighted and accent percentage end-aligned, 8 gap, wrap name. Next a full-width 48 touch track, 4 visible line, 20 thumb, accent active and field-edge inactive. Use same slider rendering in A4. Expose range, value, target name and adjustable semantics.
 
 - Show only integer 0–100 reported for current available app or selected capable display. Zero is visible. Hide absent, invalid, old-peer and unsupported controls entirely. No disabled placeholder. Key by connection and target ID. Display pending value during drag, send first change immediately, intermediate writes ≥100 ms apart and final value on release even inside throttle window. No extra send for recomposition, target removal or cancellation. Honor server reconciliation. Never reuse pending value for another ID.
-- Use `set_app_volume(session, app_volume, follow_cursor)` or `set_brightness(id, brightness)` only. Brightness never moves the pointer. Neither slider changes system volume. A normal vertical scroll must not write a level.
+- Use `set_app_volume(session, app_volume, follow_cursor)` or `set_brightness(id, brightness)` only. Brightness never moves the pointer. Neither slider changes system volume. The app mute button (M7.11) sends `muted` with the current level. A normal vertical scroll must not write a level.
 
 **Test** — `PercentDragTest.kt`, `MediaSheetTest.kt`, `DisplaySheetTest.kt`, `ProtocolTest.kt`. Assert 0/1/99/100, null, invalid, drag vs scroll, semantic adjustment, pending poll, final release, target change mid-drag, stale callbacks and disconnect. Include multiple displays with one unsupported TV.
 

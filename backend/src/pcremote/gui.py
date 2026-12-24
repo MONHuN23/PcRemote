@@ -13,20 +13,33 @@ import queue
 import socket
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from .autostart import Autostart
 from .autostart import is_supported as autostart_supported
 from .config import ServerConfig
-from .desktop import Runner, ServerStatus, ServerThread, SettingsActions
+from .desktop import (
+    DISPLAY_RESTORE_STOP_TIMEOUT_S,
+    Runner,
+    ServerStatus,
+    ServerThread,
+    SettingsActions,
+    local_ipv4_addresses,
+)
 from .input_backend import InputBackend
 from .single_instance import INSTANCE_PORT, SingleInstance, notify_running_instance
 from .tray import start_tray
 
 log = logging.getLogger("pcremote.gui")
 
+# "show", "quit", or ("addresses", [...]) from the lookup thread
+Event = str | tuple[str, list[str]]
+
 POLL_MS = 300
+ADDRESS_LOOKUP_S = 10.0  # while the window is visible
 APP_ID = "PcRemote.Desktop"
 
 
@@ -91,7 +104,7 @@ def _set_window_icon(root: Any) -> Any | None:
 def run_gui(cfg: ServerConfig, backend: InputBackend, config_path: Path, *, runner: Runner,
             start_hidden: bool = False, instance_port: int = INSTANCE_PORT) -> int:
     """Run the desktop app until Quit. A second launch just shows the first one's window."""
-    events: queue.Queue[str] = queue.Queue()
+    events: queue.Queue[Event] = queue.Queue()
     lock = SingleInstance(lambda: events.put("show"), instance_port)
     held = lock.acquire()
     if not held:
@@ -108,7 +121,7 @@ def run_gui(cfg: ServerConfig, backend: InputBackend, config_path: Path, *, runn
 
 
 def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, runner: Runner,
-                start_hidden: bool, events: queue.Queue[str]) -> int:
+                start_hidden: bool, events: queue.Queue[Event]) -> int:
     try:
         import customtkinter as ctk  # type: ignore[import-not-found, import-untyped, unused-ignore]
 
@@ -142,6 +155,17 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
             except Exception:  # notifications are optional per backend
                 pass
 
+    next_lookup: float | None = 0.0  # None while a lookup is running
+
+    def look_up_addresses() -> None:
+        """Own thread: the name lookup can take seconds on a badly configured network."""
+        try:
+            found = local_ipv4_addresses()
+        except Exception:
+            log.debug("address lookup failed", exc_info=True)
+            found = []
+        events.put(("addresses", found))
+
     lift_job: str | None = None
 
     def release_lift() -> None:
@@ -152,10 +176,11 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
             root.focus_force()
 
     def show() -> None:
-        nonlocal lift_job
+        nonlocal lift_job, next_lookup
         root.deiconify()
         window.fit_window()
-        window.refresh_addresses()
+        if next_lookup is not None:
+            next_lookup = 0.0  # look up the address again right away
         root.lift()
         root.attributes("-topmost", True)  # win past the foreground lock, then release
         if lift_job is not None:
@@ -177,7 +202,17 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
     last_menu: tuple[ServerStatus, str | None] | None = None
 
     def tick() -> None:
-        nonlocal last_menu
+        # Always re-arm: one failed poll must never leave the window and tray dead.
+        try:
+            if poll():
+                return  # quitting
+        except Exception:
+            log.exception("window poll failed")
+        root.after(POLL_MS, tick)
+
+    def poll() -> bool:
+        """One round of tray events + status. True when the app is quitting."""
+        nonlocal last_menu, next_lookup
         while True:
             try:
                 event = events.get_nowait()
@@ -187,7 +222,15 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
                 show()
             elif event == "quit":
                 root.quit()
-                return
+                return True
+            elif isinstance(event, tuple):
+                next_lookup = time.monotonic() + ADDRESS_LOOKUP_S
+                window.refresh_addresses(event[1])
+        now = time.monotonic()
+        if next_lookup is not None and now >= next_lookup and root.state() not in ("withdrawn", "iconic"):
+            next_lookup = None
+            threading.Thread(target=look_up_addresses, name="pcremote-addresses", daemon=True).start()
+        server.retry_if_failed(now)
         status = server.status()
         window.show_status(status)
         connected = status.client is not None
@@ -196,7 +239,7 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
             _update_tray(tray, connected if connected != state["connected"] else None)
         last_menu = menu
         state["connected"] = connected
-        root.after(POLL_MS, tick)
+        return False
 
     if start_hidden and tray is not None:
         root.withdraw()
@@ -210,7 +253,14 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
                 tray.stop()
             except Exception:
                 pass
-        server.stop()
+        try:
+            root.withdraw()  # nothing to watch while the layout is being put back
+        except Exception:
+            pass
+        if server.needs_time() is True:
+            server.stop(timeout=DISPLAY_RESTORE_STOP_TIMEOUT_S)
+        else:
+            server.stop()
         try:
             root.destroy()
         except Exception:

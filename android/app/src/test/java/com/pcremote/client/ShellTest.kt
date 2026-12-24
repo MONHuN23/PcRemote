@@ -40,15 +40,14 @@ class ShellTest {
         val state = UiState(connectionState = link.connectionState.value,
             displays = DisplayUiState(available = true, displays = listOf(monitor), locked = monitor.id),
             media = MediaUiState(available = true, loading = false, sessions = listOf(session), target = session.id))
-        val sizes = listOf(listOf(320,568,412), listOf(360,800,644), listOf(390,844,688),
-            listOf(412,915,759), listOf(640,320,216), listOf(800,360,256), listOf(600,960,804), listOf(960,600,444))
+        val sizes = listOf(320 to 568, 360 to 800, 390 to 844, 412 to 915, 640 to 320, 800 to 360, 600 to 960, 960 to 600)
         var size by mutableStateOf(sizes.first())
         var scale by mutableStateOf(1f)
         var panel by mutableStateOf(false)
         rule.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, scale)) {
                 PcRemoteTheme {
-                    Box(Modifier.size(size[0].dp, size[1].dp)) {
+                    Box(Modifier.size(size.first.dp, size.second.dp)) {
                         TouchpadScreen(state.copy(isDisplaySheetOpen = panel), {}, {}, {}, link::send)
                     }
                 }
@@ -56,7 +55,6 @@ class ShellTest {
         }
         for (pane in sizes) for (font in listOf(1f, 1.5f, 2f)) {
             rule.runOnIdle { size = pane; scale = font }
-            rule.onNodeWithTag("touchpad_surface").assertHeightIsEqualTo((pane[2] - 4).dp)
             for (tag in listOf("btn_media", "btn_settings", "btn_displays", "btn_keyboard", "double_click", "quick_playback")) {
                 rule.onNodeWithTag(tag).assertIsDisplayed().assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
             }
@@ -66,16 +64,24 @@ class ShellTest {
             val double = rule.onNodeWithTag("double_click").fetchSemanticsNode().boundsInRoot
             val pad = rule.onNodeWithTag("touchpad_surface").fetchSemanticsNode().boundsInRoot
             val dock = rule.onNodeWithTag("quick_controls_dock").fetchSemanticsNode().boundsInRoot
-            assertEquals(pad.bottom, dock.top, 1f)
-            assertTrue(playback.top >= pad.top)
-            assertTrue(double.top >= pad.top)
-            assertEquals(pad.left + 8f, playback.left, 1f)
-            assertEquals(pad.bottom - 8f, playback.bottom, 1f)
-            assertEquals(pad.right - 8f, double.right, 1f)
-            assertEquals(pad.bottom - 8f, double.bottom, 1f)
-            if (pane[0] >= 360) assertEquals(playback.center.y, double.center.y, 1f)
-            assertTrue(playback.right + 7f <= double.left)
-            assertTrue(pane[1].dp - 48.dp - panelHeight(pane[1].dp, false) >= 80.dp)
+            val where = "$pane at $font"
+            val (width, height) = pane
+            val low = height < 480
+            assertEquals(where, (if (low) 48f else 64f) + 4f, pad.top, 1f)
+            assertEquals(where, height.toFloat(), dock.bottom, 1f)
+            assertEquals(where, if (low) 56f else 128f, dock.height, 1f)
+            assertEquals("$where: the row's ends are level", playback.bottom, double.bottom, 1f)
+            assertEquals(where, 8f, double.left - playback.right, 1f)
+            if (low) { // the row lies in the pad, which is all the height there is
+                assertEquals(where, dock.top, pad.bottom, 1f)
+                assertEquals(where, pad.bottom - 8f, playback.bottom, 1f)
+            } else {
+                assertEquals(where, pad.bottom + 8f, playback.top, 1f)
+                assertEquals(where, dock.top, playback.bottom, 1f)
+                assertTrue(where, playback.height <= if (width >= 390 && font == 1f) 56.5f else 108.5f)
+            }
+            assertTrue(where, pad.height >= if (low) 200f else 250f)
+            assertTrue(height.dp - 48.dp - panelHeight(height.dp, false) >= 80.dp)
         }
         panel = true
         rule.onNodeWithTag("quick_controls_dock").assertDoesNotExist()
@@ -93,12 +99,13 @@ class ShellTest {
         val second = DisplayInfo("d2", "Side", 1920, 0, 1920, 1080, 1.0, 60.0)
         val third = DisplayInfo("d3", "TV", 3840, 0, 3840, 2160, 2.0, 60.0)
         var displays by mutableStateOf(DisplayUiState(available = true, displays = listOf(first, second)))
+        val connection = link.connectionState.value
         rule.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, 1f)) {
                 PcRemoteTheme {
                     Box(Modifier.size(390.dp, 844.dp)) {
                         TouchpadScreen(
-                            UiState(connectionState = link.connectionState.value, displays = displays),
+                            UiState(connectionState = connection, displays = displays),
                             {}, {}, {}, link::send,
                         )
                     }
@@ -131,13 +138,14 @@ class ShellTest {
         var media by mutableStateOf(
             MediaUiState(available = true, loading = false, sessions = listOf(session), target = session.id),
         )
+        val connection = link.connectionState.value
         rule.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, 1f)) {
                 PcRemoteTheme {
                     Box(Modifier.size(412.dp, 915.dp)) {
                         TouchpadScreen(
                             UiState(
-                                connectionState = link.connectionState.value,
+                                connectionState = connection,
                                 media = media,
                                 dragLockEnabled = true,
                                 hapticsEnabled = false,
@@ -154,11 +162,10 @@ class ShellTest {
         val double = rule.onNodeWithTag("double_click").fetchSemanticsNode().boundsInRoot
         assertTrue(double.left - playback.right > 4f)
 
-        // Swipe starting in the gap between quick_playback and double_click reaches the touchpad.
-        val gapX = (playback.right + double.left) / 2f - pad.left
-        val gapY = playback.center.y - pad.top
+        // The row is under the pad: the pad's lower edge is free for the finger.
+        assertTrue(playback.top >= pad.bottom && double.top >= pad.bottom)
         padNode.performTouchInput {
-            down(Offset(gapX, gapY))
+            down(Offset(pad.width - 40f, pad.height - 30f))
             advanceEventTime(20)
             moveBy(Offset(0f, -60f))
             advanceEventTime(20)
@@ -167,14 +174,12 @@ class ShellTest {
         }
         assertTrue(link.getSentMessages().any { it is MoveMessage })
 
-        // Tapping double_click at its root coordinates triggers only ClickMessage(LEFT, 2), no move.
+        // Tapping double_click triggers only ClickMessage(LEFT, 2), no move.
         link.clearSentMessages()
-        padNode.performTouchInput {
-            click(Offset(double.center.x - pad.left, double.center.y - pad.top))
-        }
+        rule.onNodeWithTag("double_click").performTouchInput { click() }
         assertEquals(listOf(ClickMessage(MouseButton.LEFT, 2)), link.getSentMessages())
 
-        // With playback hidden, BottomStart area and the 8dp inset below double_click pass touches through.
+        // With nothing playing, the button lies in the pad's corner and the pad works around it.
         link.clearSentMessages()
         rule.runOnIdle { media = MediaUiState(available = true, loading = false, sessions = emptyList()) }
         rule.onNodeWithTag("quick_playback").assertDoesNotExist()

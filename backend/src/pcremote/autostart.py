@@ -14,6 +14,8 @@ from typing import Any, Protocol
 log = logging.getLogger("pcremote.autostart")
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+# Task Manager and Settings keep the Run value and switch the entry off here.
+APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 VALUE_NAME = "PcRemote"
 
 
@@ -27,6 +29,8 @@ class RunKey(Protocol):
     def get(self, name: str) -> str | None: ...
     def set(self, name: str, value: str) -> None: ...
     def delete(self, name: str) -> None: ...
+    def approved(self, name: str) -> bool: ...
+    def clear_approval(self, name: str) -> None: ...
 
 
 class WinRegRunKey:
@@ -47,9 +51,27 @@ class WinRegRunKey:
             winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
 
     def delete(self, name: str) -> None:
+        self._delete(RUN_KEY, name)
+
+    def approved(self, name: str) -> bool:
+        """False when the user switched the entry off in Task Manager or Settings."""
         winreg = _winreg()
         try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APPROVED_KEY) as key:
+                value, _kind = winreg.QueryValueEx(key, name)
+        except FileNotFoundError:
+            return True
+        # First byte: even (02) = on, odd (03) = off.
+        return not (isinstance(value, bytes) and value and value[0] % 2)
+
+    def clear_approval(self, name: str) -> None:
+        self._delete(APPROVED_KEY, name)  # no value means "on"
+
+    @staticmethod
+    def _delete(path: str, name: str) -> None:
+        winreg = _winreg()
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE) as key:
                 winreg.DeleteValue(key, name)
         except FileNotFoundError:
             pass
@@ -82,7 +104,7 @@ class Autostart:
 
     def is_enabled(self) -> bool:
         try:
-            return self.run_key.get(VALUE_NAME) is not None
+            return self.run_key.get(VALUE_NAME) is not None and self.run_key.approved(VALUE_NAME)
         except OSError as exc:
             log.warning("could not read the Run key: %s", exc)
             return False
@@ -91,6 +113,7 @@ class Autostart:
         """Raises OSError when the registry refuses (caller shows it)."""
         if enabled:
             self.run_key.set(VALUE_NAME, self.command)
+            self.run_key.clear_approval(VALUE_NAME)
             log.info("start with Windows: on (%s)", self.command)
         else:
             self.run_key.delete(VALUE_NAME)

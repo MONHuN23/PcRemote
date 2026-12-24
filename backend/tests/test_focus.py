@@ -208,6 +208,8 @@ def test_stop_closes_probe_and_survives_factory_failure() -> None:
     probe = FakeProbe(EDIT)
     w = FocusWatcher(lambda: probe, lambda _v, _i: None, delays=DELAYS)
     w.start()
+    w.trigger(click=True)
+    settle(w)
     w.stop()
     assert probe.closed.wait(2)
 
@@ -216,7 +218,7 @@ def test_stop_closes_probe_and_survives_factory_failure() -> None:
 
     w2 = FocusWatcher(broken, lambda _v, _i: None)
     w2.start()
-    w2.trigger(click=True)  # must not raise even though the thread exited
+    w2.trigger(click=True)  # must not raise
     w2.stop()
 
 
@@ -364,3 +366,64 @@ def test_false_has_no_intent(iwatcher) -> None:
     probe.focus = PAGE
     w.trigger(click=True, point=(5, 5))
     assert results.get(timeout=2) == (False, None)
+
+
+def test_failed_probe_start_is_retried_on_later_triggers() -> None:
+    now = 0.0
+    attempts: list[float] = []
+    results: queue.Queue[bool] = queue.Queue()
+
+    def factory() -> FakeProbe:
+        attempts.append(now)
+        if len(attempts) < 3:
+            raise OSError("Windows is still starting")
+        return FakeProbe(EDIT)
+
+    w = FocusWatcher(factory, lambda value, _i: results.put(value), delays=(0.0,),
+                     retry_delays=(5.0, 15.0), clock=lambda: now)
+    w.start()
+    try:
+        assert attempts == []  # nothing is created before it is needed
+        for now in (1.0, 5.9, 6.0, 20.9, 21.0):  # noqa: B020
+            w.trigger(click=True)
+            settle(w)
+        assert attempts == [1.0, 6.0, 21.0]
+        assert drain(results) == [True]
+    finally:
+        w.stop()
+
+
+def test_probe_without_ui_automation_is_recreated_once() -> None:
+    now = 0.0
+    probes: list[FakeProbe] = []
+
+    def factory() -> FakeProbe:
+        probes.append(FakeProbe(EDIT))
+        probes[-1].degraded = True  # type: ignore[attr-defined]
+        return probes[-1]
+
+    w = FocusWatcher(factory, lambda *_: None, delays=(0.0,), retry_delays=(5.0,), clock=lambda: now)
+    w.start()
+    try:
+        for now, count in ((1.0, 1), (5.0, 1), (6.0, 2), (60.0, 2)):  # noqa: B020
+            w.trigger(click=True)
+            settle(w)
+            assert len(probes) == count
+        assert probes[0].closed.is_set() and not probes[1].closed.is_set()
+    finally:
+        w.stop()
+
+
+def test_query_now_answers_or_gives_up(watcher) -> None:
+    probe = FakeProbe(EDIT)
+    w, results = watcher(probe)
+    assert w.query_now(2) == EDIT
+    assert probe.thread is not threading.current_thread() and drain(results) == []
+    gate = threading.Event()
+    probe.query = lambda detailed=False: gate.wait(5) and None  # type: ignore[method-assign]
+    start = time.monotonic()
+    assert w.query_now(0.05) is None
+    assert time.monotonic() - start < 1
+    gate.set()
+    w.stop()
+    assert w.query_now(1) is None

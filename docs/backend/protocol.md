@@ -10,7 +10,8 @@
 
 PcRemote intentionally has **no database** (no SQLite, no ORM, no `database/` folder). All backend settings live in a single flat JSON file (`config.py`):
 
-* **Lookup order:** `./config.json`, then `%APPDATA%\PcRemote\config.json`.
+* **Lookup order:** `PcRemote.exe` uses only `%APPDATA%\PcRemote\config.json`, so the folder it is started from never changes the settings. When run from source: `./config.json`, then `%APPDATA%\PcRemote\config.json`. `--config <path>` always wins.
+* **Encoding:** UTF-8; a byte order mark (older Notepad, Windows PowerShell 5) is accepted.
 * **First run:** Auto-creates default config with a randomly generated 4-digit PIN (e.g., `"4829"`).
 * **Key Config Fields (`ServerConfig` dataclass):**
   * `host: str` (default `"0.0.0.0"`)
@@ -20,12 +21,12 @@ PcRemote intentionally has **no database** (no SQLite, no ORM, no `database/` fo
   * `pin: str` (4 digits; generated once via `secrets.randbelow(10000)` formatted `{:04d}`)
   * `mouse_mode: Literal["absolute_delta", "relative_raw"]` (default `"absolute_delta"`)
   * `ballistics`: `v_low` (`12.0`), `v_high` (`140.0`), `g_min` (`1.2`), `g_max` (`14.0`), `power` (`1.15`)
-  * `precision_assist_enabled: bool` (default `false`, optional `M2.8` only)
+  * `precision_assist_enabled: bool` (default `false`; reserved, no effect; still accepted so old files stay valid)
   * `keyboard_popup_mode: "disabled" | "manual" | "smart"` (default `"smart"`; `--no-focus-detect` sets `"disabled"` for one run; the legacy `focus_detection_enabled: false` is still read as `"disabled"`, and `ServerConfig.focus_detection_enabled` remains as an on/off property) — sends `focus` hints so the phone keyboard opens on PC text fields; the phone's own mode can only make it stricter (see [focus.md](focus.md))
   * `media_control_enabled: bool` (default `true`; `--no-media-control` turns it off for one run) — lets the phone control browser videos / media apps (see [media.md](media.md))
   * `display_names: dict[str, str]` (default `{}`) — up to 64 nicknames keyed by stable monitor identity. Names are trimmed and limited to 32 characters. Invalid entries are dropped on load. See [display.md](display.md).
 * **Planned Functions (`config.py`):**
-  * `load_config(path: Path | None = None) -> ServerConfig` — Reads JSON, applies defaults for missing fields, generates & saves initial config if absent.
+  * `load_config(path: Path | None = None) -> ServerConfig` — Reads JSON, applies defaults for missing fields, generates & saves initial config if absent. A generated PIN is added without touching the file's other keys.
   * `save_config(config: ServerConfig, path: Path) -> None` — Writes formatted UTF-8 JSON.
 
 ---
@@ -62,7 +63,7 @@ Uses Python `dataclasses` (no `pydantic`). Pure module with zero I/O or Win32 im
 | `config` | `sensitivity: float` (`0.25..4.0`, optional), `keyboard_popup_mode: str` (optional, `disabled`/`manual`/`smart`); at least one present, `null` = absent |
 | `ping` | `ts: int` |
 | `set_brightness` | `id` and integer `brightness` (0–100) advertised by a display |
-| `set_app_volume` | `session` and integer `app_volume` (0–100) advertised by the media target |
+| `set_app_volume` | `session` and integer `app_volume` (0–100) advertised by the media target, `muted: bool` (optional, `null` = absent) |
 | `rename_display` | `id: str` from the last `displays` reply, `name: str \| null` (trimmed, up to 32 characters, empty or `null` clears) |
 
 ### Server -> Client Message Dataclasses

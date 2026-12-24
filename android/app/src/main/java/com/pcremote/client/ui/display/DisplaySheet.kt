@@ -48,17 +48,22 @@ fun displayResultHint(result: String?): String? = when (result) {
     "failed" -> "The PC couldn't complete the display action. Try again."
     "unsupported" -> "The PC can't rename this display."
     "unavailable" -> "This PC can't list its displays."
+    "last_display" -> "At least one display has to stay on."
+    "rejected" -> "Windows doesn't allow that display setup."
+    "busy" -> "Keep or revert the last change first."
+    "no_change" -> "Nothing to change."
+    "reverted" -> "Back to the previous display setup."
     else -> null
 }
 
 /** Display rectangles scaled into a [width] x [height] box, keeping the desktop's shape. */
 fun layoutRects(displays: List<DisplayInfo>, width: Float, height: Float, gap: Float = 4f): List<Rect> {
     if (displays.isEmpty() || width <= 0f || height <= 0f) return emptyList()
-    val left = displays.minOf { it.x }
-    val top = displays.minOf { it.y }
-    val right = displays.maxOf { it.x + it.width }
-    val bottom = displays.maxOf { it.y + it.height }
-    val scale = minOf(width / max(1, right - left), height / max(1, bottom - top))
+    val left = displays.minOf { it.x.toLong() }
+    val top = displays.minOf { it.y.toLong() }
+    val right = displays.maxOf { it.x.toLong() + it.width }
+    val bottom = displays.maxOf { it.y.toLong() + it.height }
+    val scale = minOf(width / max(1L, right - left), height / max(1L, bottom - top))
     val offsetX = (width - (right - left) * scale) / 2f
     val offsetY = (height - (bottom - top) * scale) / 2f
     return displays.map { d ->
@@ -96,6 +101,8 @@ fun DisplaySheet(
     modifier: Modifier = Modifier,
     connected: Boolean = true,
     onBrightness: (String, Int) -> Unit = { _, _ -> },
+    onSwitch: (String, String?) -> Boolean = { _, _ -> false },
+    onConfirmChange: (Boolean) -> Unit = {},
 ) {
     val haptic = LocalHapticFeedback.current
     val currentHaptics by rememberUpdatedState(hapticsEnabled)
@@ -129,10 +136,10 @@ fun DisplaySheet(
     }
 
     val result = displayResultHint(state.lastResult)
-    var error by remember(result) { mutableStateOf(result) }
+    var error by remember(result, state.resultCount) { mutableStateOf(result) }
     val timeout = androidx.compose.ui.platform.LocalAccessibilityManager.current
         ?.calculateRecommendedTimeoutMillis(4000L, containsText = true) ?: 4000L
-    LaunchedEffect(result) {
+    LaunchedEffect(result, state.resultCount) {
         kotlinx.coroutines.delay(timeout)
         error = null
     }
@@ -183,7 +190,20 @@ fun DisplaySheet(
                 state.displays.isEmpty() -> "No displays found."
                 else -> null
             }
-            if (message != null) {
+            val pendingSeconds = state.pendingRevertSeconds
+            if (pendingSeconds != null && connected) {
+                Text(
+                    "Keep this display setup? Going back in $pendingSeconds s",
+                    Modifier.testTag("display_revert_countdown"), color = TextPrimary,
+                    style = Detail.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onConfirmChange(true) }, Modifier.testTag("display_keep")) { Text("Keep") }
+                    OutlinedButton(onClick = { onConfirmChange(false) }, Modifier.testTag("display_revert")) {
+                        Text("Revert")
+                    }
+                }
+            } else if (message != null) {
                 if (connected && state.loading && state.supported) CircularProgressIndicator(Modifier.size(16.dp))
                 Text(message, Modifier.testTag("display_message"))
             } else {
@@ -233,6 +253,28 @@ fun DisplaySheet(
                                 editingDisplayId = display.id
                             },
                         )
+                    }
+                }
+
+                // Windows display setup (changes ask for confirmation; the PC undoes them after 15 s).
+                val picked = state.displays.firstOrNull { it.id == selectedId }
+                Text("Display setup", style = Detail.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    OutlinedButton(onClick = { if (onSwitch("extend_all", null)) tick() }, Modifier.testTag("display_extend_all")) {
+                        Text("Extend all")
+                    }
+                    if (picked != null && state.displays.size > 1) {
+                        OutlinedButton(onClick = { if (onSwitch("only", picked.id)) tick() }, Modifier.testTag("display_only")) {
+                            Text("Only ${picked.label}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (!picked.primary) {
+                            OutlinedButton(onClick = { if (onSwitch("set_primary", picked.id)) tick() }, Modifier.testTag("display_set_primary")) {
+                                Text("Make primary")
+                            }
+                        }
+                        OutlinedButton(onClick = { if (onSwitch("disable", picked.id)) tick() }, Modifier.testTag("display_disable")) {
+                            Text("Turn off")
+                        }
                     }
                 }
 

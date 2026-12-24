@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import secrets
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
@@ -76,11 +77,15 @@ def generate_pin() -> str:
 
 
 def candidate_paths() -> list[Path]:
-    paths = [Path.cwd() / "config.json"]
+    """PcRemote.exe: only %APPDATA%, so its start folder never changes the settings.
+
+    From source: ``./config.json`` first (developer convenience).
+    """
     appdata = os.environ.get("APPDATA")
-    if appdata:
-        paths.append(Path(appdata) / "PcRemote" / "config.json")
-    return paths
+    user = [Path(appdata) / "PcRemote" / "config.json"] if appdata else []
+    if getattr(sys, "frozen", False) and user:
+        return user
+    return [Path.cwd() / "config.json", *user]
 
 
 def _check_port(name: str, value: Any) -> int:
@@ -222,15 +227,15 @@ def load_config(path: Path | None = None) -> ServerConfig:
     """
     path = resolve_config_path(path)
     if path.is_file():
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+        try:  # utf-8-sig: Notepad and PowerShell may put a byte order mark in front
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
         except (json.JSONDecodeError, UnicodeError) as exc:
             raise ConfigError(f"{path}: invalid JSON: {exc}") from exc
         cfg = config_from_dict(data)
         cfg.config_path = path
         if not cfg.pin:
             cfg.pin = generate_pin()
-            save_config(cfg, path)
+            update_config_file(path, {"pin": cfg.pin})  # keeps every other key
         return cfg
     cfg = ServerConfig(pin=generate_pin(), config_path=path)
     try:
@@ -245,7 +250,7 @@ def load_config(path: Path | None = None) -> ServerConfig:
 def _edit_config_file(path: Path) -> Iterator[dict[str, Any]]:
     with _config_write_lock:
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
         except FileNotFoundError:
             data = {}
         except (json.JSONDecodeError, UnicodeError) as exc:

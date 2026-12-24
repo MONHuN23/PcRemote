@@ -10,13 +10,17 @@ from __future__ import annotations
 import ctypes
 import logging
 import sys
-from typing import Any, Sequence
+import time
+from collections.abc import Iterable, Sequence
+from typing import Any
 
+from .autostart import _winreg
 from .display_backend import Rect, clamp_point
 from .input_backend import (
     check_action, check_button, check_count, check_key, check_media_action, check_rect,
     check_scroll, check_text,
 )
+from .win32_dll import system_dll
 from .win32_keys import (
     KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MEDIA_VK, key_flags, shortcut_sequence, text_units,
 )
@@ -63,6 +67,11 @@ WHEEL_DELTA = 120
 _MAX_WHEEL_DATA = 0x7FFFFFFF  # mouseData is a signed 32-bit quantity
 
 MOUSE_MODES = ("absolute_delta", "relative_raw")
+REFUSED_LOG_EVERY_S = 5.0
+
+MAGNIFIER_KEY = r"Software\Microsoft\ScreenMagnifier"
+MAGNIFIER_WINDOW = "MagUIClass"
+MAGNIFIER_PERCENT = 200  # the phone's button says 2x
 
 
 class POINT(ctypes.Structure):
@@ -125,7 +134,7 @@ def load_win32_libs() -> tuple[Any, Any]:
     """Load real ``user32``/``shcore`` with typed prototypes (Windows only)."""
     if sys.platform != "win32":
         raise OSError("Win32InputController requires Windows; use --dry-run elsewhere")
-    user32 = ctypes.WinDLL("user32", use_last_error=True)  # type: ignore[attr-defined]
+    user32 = system_dll("user32.dll", use_last_error=True)
     user32.SendInput.argtypes = (ctypes.c_uint, ctypes.POINTER(INPUT), ctypes.c_int)
     user32.SendInput.restype = ctypes.c_uint
     user32.GetCursorPos.argtypes = (ctypes.POINTER(POINT),)
@@ -134,6 +143,8 @@ def load_win32_libs() -> tuple[Any, Any]:
     user32.GetSystemMetrics.restype = ctypes.c_int
     user32.MonitorFromPoint.argtypes = (POINT, DWORD)
     user32.MonitorFromPoint.restype = ctypes.c_void_p
+    user32.FindWindowW.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p)
+    user32.FindWindowW.restype = ctypes.c_void_p
     user32.MapVirtualKeyW.argtypes = (ctypes.c_uint, ctypes.c_uint)
     user32.MapVirtualKeyW.restype = ctypes.c_uint
     if hasattr(user32, "SetProcessDpiAwarenessContext"):  # Win10 1703+
@@ -141,7 +152,7 @@ def load_win32_libs() -> tuple[Any, Any]:
         user32.SetProcessDpiAwarenessContext.restype = ctypes.c_int
     shcore: Any = None
     try:
-        shcore = ctypes.WinDLL("shcore", use_last_error=True)  # type: ignore[attr-defined]
+        shcore = system_dll("shcore.dll", use_last_error=True)
         shcore.GetDpiForMonitor.argtypes = (
             ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_uint),
             ctypes.POINTER(ctypes.c_uint),
@@ -177,6 +188,23 @@ def _last_error() -> int:
     return get() if get else 0
 
 
+def set_magnifier_level(percent: int) -> None:
+    """The level the Windows Magnifier opens at. It reads this only when it starts."""
+    winreg = _winreg()
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, MAGNIFIER_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, "Magnification", 0, winreg.REG_DWORD, percent)
+    # Newer Windows 11 builds remember a level for each monitor and open at that one.
+    access = winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, MAGNIFIER_KEY + r"\PerMonitorZoom", 0, access) as key:
+            names = [winreg.EnumValue(key, i)[0] for i in range(winreg.QueryInfoKey(key)[1])]
+            for name in names:
+                if not name.endswith("_Previous"):
+                    winreg.SetValueEx(key, name, 0, winreg.REG_DWORD, percent)
+    except FileNotFoundError:
+        pass  # older Windows: one level for all
+
+
 # ---- controller ------------------------------------------------------------
 
 class Win32InputController:
@@ -192,6 +220,9 @@ class Win32InputController:
         self.shcore = shcore
         self.mouse_mode = mouse_mode
         self.held_buttons: set[str] = set()
+        self._stuck_vks: list[int] = []  # keys whose release Windows refused
+        self._refused = 0  # SendInput refusals since the last log line
+        self._next_refused_log = 0.0
         self._wheel_rem = [0.0, 0.0]  # sub-WHEEL_DELTA remainder: [horizontal, vertical]
         self._lock: Rect | None = None  # cursor lock (display rect), cached: no per-move query
         if init_dpi:
@@ -206,7 +237,13 @@ class Win32InputController:
         sent = int(self.user32.SendInput(n, arr, ctypes.sizeof(INPUT)))
         if sent != n:
             # 0 typically means UIPI blocked injection into an elevated window.
-            log.warning("SendInput injected %d/%d events (error %d)", sent, n, _last_error())
+            error = _last_error()
+            self._refused += 1
+            now = time.monotonic()
+            if now >= self._next_refused_log:  # a blocked drag would log ~100 lines/s
+                log.warning("SendInput refused %d call(s); last one injected %d/%d events (error %d)",
+                            self._refused, sent, n, error)
+                self._refused, self._next_refused_log = 0, now + REFUSED_LOG_EVERY_S
         return sent
 
     def _send(self, inputs: Sequence[INPUT]) -> bool:
@@ -319,6 +356,7 @@ class Win32InputController:
         self._wheel_rem = [0.0, 0.0]  # drop leftover scroll fractions with the session
         if self._lock is not None:
             self.set_cursor_lock(None)
+        self._release_keys()
         if not self.held_buttons:
             return
         self._release(sorted(self.held_buttons))
@@ -345,6 +383,7 @@ class Win32InputController:
         Unicode ``\n``); everything else uses ``KEYEVENTF_UNICODE``.
         """
         check_text(text)
+        self._release_keys()
         inputs: list[INPUT] = []
         for kind, value in text_units(text):
             if kind == "vk":
@@ -360,10 +399,26 @@ class Win32InputController:
         The whole sequence is one ``SendInput`` array so nothing can interleave.
         If Windows accepts only a prefix, every key whose *down* got through but
         whose *up* did not is released in a follow-up batch, so a modifier can
-        never stay stuck.
+        never stay stuck. Releases that are refused too are retried before the next
+        key press and in ``release_all()``.
         """
         mods = check_key(key, modifiers)
-        seq = shortcut_sequence(key, mods)
+        self._release_keys()
+        if key == "plus" and mods == ("win",):
+            self._prepare_magnifier()
+        self._send_keys(shortcut_sequence(key, mods))
+
+    def _prepare_magnifier(self) -> None:
+        """Win+Plus only opens a closed Magnifier, at its last level: 100 % would show no zoom."""
+        if self.user32.FindWindowW(MAGNIFIER_WINDOW, None):
+            return  # already open: Win+Plus zooms one step closer
+        try:
+            set_magnifier_level(MAGNIFIER_PERCENT)
+        except OSError:
+            log.warning("Could not set the Magnifier level", exc_info=True)
+
+    def _send_keys(self, seq: Sequence[tuple[int, bool]]) -> None:
+        """Send ``(vk, up)`` events; release whatever a partial send left pressed."""
         sent = self._send_count([self._vk_input(vk, up) for vk, up in seq])
         if sent >= len(seq):
             return
@@ -374,7 +429,14 @@ class Win32InputController:
             else:
                 stuck.append(vk)
         if stuck:
-            self._send([self._vk_input(vk, True) for vk in reversed(stuck)])
+            self._release_keys(reversed(stuck))
+
+    def _release_keys(self, vks: Iterable[int] = ()) -> None:
+        """Release ``vks`` and earlier refused releases; keep what Windows refuses again."""
+        pending = list(dict.fromkeys([*vks, *self._stuck_vks]))
+        if pending:
+            sent = self._send_count([self._vk_input(vk, True) for vk in pending])
+            self._stuck_vks = pending[sent:]
 
     # -- wheel + media ---------------------------------------------------------
 
@@ -407,4 +469,5 @@ class Win32InputController:
     def media_action(self, action: str) -> None:
         check_media_action(action)
         vk = MEDIA_VK[action]
-        self._send([self._vk_input(vk, False), self._vk_input(vk, True)])
+        self._release_keys()
+        self._send_keys([(vk, False), (vk, True)])

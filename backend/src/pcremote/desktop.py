@@ -23,6 +23,8 @@ from .server import PcRemoteServer
 log = logging.getLogger("pcremote.desktop")
 
 STOP_TIMEOUT_S = 5.0
+DISPLAY_RESTORE_STOP_TIMEOUT_S = 25.0  # an unconfirmed display change is undone on quit
+RETRY_DELAYS_S = (5.0, 10.0, 20.0, 30.0)  # after a failed start; the last one repeats
 
 # pcremote.__main__.run: (cfg, backend, *, stop, on_ready) -> serve until ``stop`` is set
 Runner = Callable[..., Coroutine[Any, Any, None]]
@@ -34,6 +36,7 @@ class ServerStatus:
     port: int | None = None
     client: str | None = None  # address of the connected phone
     error: str | None = None
+    discovery: bool = True   # False: phones can't find this PC by themselves
 
     @property
     def headline(self) -> str:
@@ -53,7 +56,7 @@ class ServerStatus:
 
 def describe_os_error(exc: OSError, cfg: ServerConfig) -> str:
     if exc.errno in (errno.EADDRINUSE, 10048) or getattr(exc, "winerror", None) == 10048:
-        return (f"Port {cfg.ws_port} or {cfg.discovery_port} is already in use. "
+        return (f"Port {cfg.ws_port} is already in use. "
                 "Is PcRemote already running (e.g. in a console window)?")
     return f"Could not start the server: {exc}"
 
@@ -75,6 +78,9 @@ class ServerThread:
         self._stop: asyncio.Event | None = None
         self._stop_requested = threading.Event()
         self._lock = threading.Lock()
+        self._restart_lock = threading.Lock()
+        self._retry_at: float | None = None
+        self._retries = 0
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -100,10 +106,49 @@ class ServerThread:
         if thread is not None:
             thread.join(timeout)
 
+    def needs_time(self) -> bool:
+        """An unconfirmed display change is still being undone: quitting must wait for it."""
+        server = self.server
+        return server is not None and server.display_guard.pending
+
     def restart(self) -> None:
-        """Apply settings that the server only reads at start (blocks up to ~5 s)."""
-        self.stop()
-        self.start()
+        """Apply settings that the server only reads at start. Blocks until the old one is gone."""
+        with self._restart_lock:
+            self.stop()
+            thread = self._thread
+            if thread is not None and thread.is_alive():
+                log.warning("old server is still stopping; waiting for it")
+                thread.join()
+            self.start()
+
+    def retry_if_failed(self, now: float) -> None:
+        """Call regularly: starts the server again some time after an error."""
+        if self._state == "running":
+            self._retry_at, self._retries = None, 0
+        elif self._state == "error":
+            if self._retry_at is None:
+                self._retry_at = now + RETRY_DELAYS_S[min(self._retries, len(RETRY_DELAYS_S) - 1)]
+                self._retries += 1
+            elif now >= self._retry_at:
+                self._retry_at = None
+                self.start()
+
+    def pin_changed(self) -> None:
+        """The PIN is new: disconnect the phone and forget earlier wrong attempts."""
+        self._call_server(PcRemoteServer.pin_changed)
+
+    def settings_changed(self) -> None:
+        """A switch changed ``cfg``: reconnect the phone only if it has to notice."""
+        self._call_server(PcRemoteServer.settings_changed)
+
+    def _call_server(self, method: Callable[[PcRemoteServer], None]) -> None:
+        loop, server = self._loop, self.server
+        if loop is None or server is None:
+            return  # not up: it reads the new settings when it starts
+        try:
+            loop.call_soon_threadsafe(method, server)
+        except RuntimeError:  # loop already closed
+            pass
 
     def _main(self) -> None:
         try:
@@ -130,6 +175,7 @@ class ServerThread:
         def ready(server: PcRemoteServer) -> None:
             self.server = server
             self._set_state("running", None)
+            server.settings_changed()  # a switch may have changed while it was starting
 
         await self.runner(self.cfg, self.backend, stop=self._stop, on_ready=ready)
 
@@ -146,16 +192,18 @@ class ServerThread:
     def status(self) -> ServerStatus:
         server = self.server
         port = client = None
+        discovery = True
         if server is not None and self._state == "running":
             try:
                 port = server.port
             except RuntimeError:
                 port = None
+            discovery = server.discovery_error is None
             conn = server.active
             if conn is not None:
                 addr = conn.remote_address
                 client = str(addr[0]) if addr else "phone"
-        return ServerStatus(self._state, port, client, self._error)
+        return ServerStatus(self._state, port, client, self._error, discovery)
 
 
 def local_ipv4_addresses(hostname: str | None = None) -> list[str]:
@@ -195,22 +243,23 @@ class SettingsActions:
         self.autostart = autostart  # None: not on Windows
 
     def regenerate_pin(self) -> str:
-        """New PIN, used by the very next phone login (the server reads it live)."""
+        """New PIN; the connected phone is disconnected and has to enter it."""
         pin = generate_pin()
         update_config_file(self.config_path, {"pin": pin})
         self.cfg.pin = pin
+        self.server.pin_changed()
         log.info("new PIN generated")
         return pin
 
     def set_pin_required(self, enabled: bool) -> None:
         update_config_file(self.config_path, {"auth_enabled": enabled})
         self.cfg.auth_enabled = enabled
-        self._restart_server()  # discovery advertises auth_required at start
+        self.server.settings_changed()
 
     def set_clipboard_enabled(self, enabled: bool) -> None:
         update_config_file(self.config_path, {"clipboard_enabled": enabled})
         self.cfg.clipboard_enabled = enabled
-        self._restart_server()
+        self.server.settings_changed()
 
     def set_focus_detection(self, enabled: bool) -> None:
         """Auto keyboard switch: off = "disabled" (no UI Automation), on = "smart".
@@ -220,13 +269,9 @@ class SettingsActions:
         mode = "smart" if enabled else "disabled"
         update_config_file(self.config_path, {"keyboard_popup_mode": mode})
         self.cfg.keyboard_popup_mode = mode
-        self._restart_server()  # the focus watcher is created at start
+        self.server.settings_changed()
 
     def set_autostart(self, enabled: bool) -> None:
         if self.autostart is None:
             raise OSError("Start with Windows is only available on Windows")
         self.autostart.set_enabled(enabled)
-
-    def _restart_server(self) -> None:
-        # Off the GUI thread: stopping waits for the server loop to finish.
-        threading.Thread(target=self.server.restart, name="pcremote-restart", daemon=True).start()

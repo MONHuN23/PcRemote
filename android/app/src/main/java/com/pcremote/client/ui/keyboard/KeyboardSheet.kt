@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.SpaceBar
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -159,12 +160,12 @@ fun KeyboardSheet(
     val currentHapticsEnabled by rememberUpdatedState(hapticsEnabled)
     val currentOnSendMessage by rememberUpdatedState(onSendMessage)
 
-    var isLiveMode by remember { mutableStateOf(false) }
-    var sendWithEnter by remember { mutableStateOf(true) }
-    var smartText by remember { mutableStateOf("") }
-    var live by remember(sessionId, focusRequest, isLiveMode, previewEpoch) { mutableStateOf(LiveInput()) }
+    var isLiveMode by rememberSaveable { mutableStateOf(false) }
+    var sendWithEnter by rememberSaveable { mutableStateOf(true) }
+    var smartText by rememberSaveable { mutableStateOf("") }
+    var live by remember(sessionId, focusRequest, isLiveMode) { mutableStateOf(LiveInput()) }
     var preview by remember(sessionId, focusRequest, isLiveMode, previewEpoch) { mutableStateOf("") }
-    var hidden by remember { mutableStateOf(false) }
+    var hidden by rememberSaveable { mutableStateOf(false) }
     var showPcEdit by remember { mutableStateOf(false) }
     var pendingTransfer by remember { mutableStateOf<Boolean?>(null) }
     var notice by remember(sessionId) { mutableStateOf<String?>(null) }
@@ -205,12 +206,12 @@ fun KeyboardSheet(
         runCatching { focusRequester.requestFocus() }
         keyboardController?.show()
         // Wait for window focus before reading/writing the Android clipboard.
-        withTimeoutOrNull(750) {
-            snapshotFlow { window.isWindowFocused }.first { it }
-            if (!currentBlocked) {
-                notice = null
-                onTransfer(toPc)
-            }
+        val focused = withTimeoutOrNull(2_000) { snapshotFlow { window.isWindowFocused }.first { it } } != null
+        if (!focused) {
+            notice = "Couldn’t reach the clipboard. Try again."
+        } else if (!currentBlocked) {
+            notice = null
+            onTransfer(toPc)
         }
         pendingTransfer = null
     }
@@ -279,6 +280,11 @@ fun KeyboardSheet(
                     padding = 8.dp,
                     style = Compact.copy(fontSize = 12.sp, lineHeight = 16.sp),
                 ) {
+                    // Switching the keyboard type restarts it: send the unfinished word first.
+                    for (message in textToClientMessages(live.provisional)) {
+                        if (!emitWithHaptic(message, false)) break
+                    }
+                    live = LiveInput()
                     preview = ""
                     hidden = !hidden
                 }
@@ -574,7 +580,8 @@ fun KeyboardSheet(
 
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Text,
+                            // Hidden text is treated like a password: the keyboard must not learn it.
+                            keyboardType = if (hidden) KeyboardType.Password else KeyboardType.Text,
                             autoCorrectEnabled = false,
                             imeAction = ImeAction.Done,
                         ),

@@ -86,6 +86,12 @@ enum class MediaSessionAction {
     @SerialName("jump")
     JUMP,
 
+    @SerialName("list_tabs")
+    LIST_TABS,
+
+    @SerialName("jump_tab")
+    JUMP_TAB,
+
     @SerialName("query")
     QUERY,
 
@@ -259,7 +265,9 @@ data class PingMessage(
  * Control (or just [MediaSessionAction.QUERY]) a media session on the PC. [session] is an
  * id from the last [MediaStateMessage] and is required for targeted fullscreen.
  * [offset] is the relative jump in seconds for [MediaSessionAction.SEEK].
- * The server answers with a [MediaStateMessage].
+ * [tab] is an id from the last [MediaTabsMessage], for [MediaSessionAction.JUMP_TAB];
+ * [fullscreen] = true also makes the video fullscreen after a jump.
+ * The server answers with a [MediaStateMessage], or a [MediaTabsMessage] for [MediaSessionAction.LIST_TABS].
  */
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -270,6 +278,10 @@ data class MediaSessionMessage(
     val offset: Float = 0f,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("follow_cursor") val followCursor: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val tab: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val fullscreen: Boolean = false,
 ) : ClientMessage
 
 /** Ask for the PC's displays (monitors / TV); the server answers with [DisplaysMessage]. */
@@ -291,6 +303,23 @@ data class FocusDisplayMessage(
     val jump: Boolean = true,
 ) : ClientMessage
 
+/**
+ * Change the Windows display setup (M5.3). [action]: `only` (just [id] stays on), `extend_all`
+ * (every connected display on; no [id]), `set_primary`, `disable`. The PC undoes the change
+ * after 15 s unless [ConfirmDisplayChangeMessage] arrives.
+ */
+@Serializable
+@SerialName("set_display_config")
+data class SetDisplayConfigMessage(
+    val action: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val id: String? = null,
+) : ClientMessage
+
+/** Keep ([keep] = true) or undo right now the display change that is waiting for confirmation. */
+@Serializable
+@SerialName("confirm_display_change")
+data class ConfirmDisplayChangeMessage(val keep: Boolean = true) : ClientMessage
+
 /** Set a display's nickname, or clear it with a null or empty [name]. */
 @Serializable
 @SerialName("rename_display")
@@ -311,6 +340,9 @@ data class SetAppVolumeMessage(
     @SerialName("app_volume") val appVolume: Int,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("follow_cursor") val followCursor: Boolean = false,
+    /** Mute or unmute the app too; null leaves it alone (and is all an older PC understands). */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val muted: Boolean? = null,
 ) : ClientMessage
 
 @Serializable
@@ -398,6 +430,7 @@ data class FocusMessage(
 ) : ServerMessage
 
 /** One media session on the PC (e.g. Chrome, following its most recently playing tab). */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class MediaSessionInfo(
     val id: String,
@@ -420,9 +453,18 @@ data class MediaSessionInfo(
     /** Windows' own current session (what the keyboard media keys control). */
     val current: Boolean = false,
     @SerialName("app_volume") val appVolume: Int? = null,
+    /** null = the PC doesn't say (older PcRemote, or no sound now). */
+    @SerialName("app_muted") val appMuted: Boolean? = null,
     @SerialName("can_jump") val canJump: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("under_cursor") val underCursor: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("display_id") val displayId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("display_name") val displayName: String? = null,
 ) {
     val isPlaying: Boolean get() = status == "playing"
+    val isEligibleForJump: Boolean get() = isPlaying || status == "paused"
 }
 
 /**
@@ -441,6 +483,36 @@ data class MediaStateMessage(
     val canTargetFullscreen: Boolean = false,
     @SerialName("video_fullscreen")
     val videoFullscreen: Boolean? = null,
+    /** The PC's main volume is muted; null = unknown. */
+    @SerialName("system_muted")
+    val systemMuted: Boolean? = null,
+    /** The PC can answer [MediaSessionAction.LIST_TABS] now (M7.9). */
+    @SerialName("can_list_tabs")
+    val canListTabs: Boolean = false,
+) : ServerMessage
+
+/** A browser tab with sound; [id] is valid until the next list. */
+@Serializable
+data class BrowserTab(
+    val id: String,
+    val app: String,
+    val title: String = "",
+    /** playing | muted (muted in the browser) */
+    val state: String = "playing",
+    /** The visible tab of its window. */
+    val selected: Boolean = false,
+    @SerialName("under_cursor") val underCursor: Boolean = false,
+    @SerialName("display_id") val displayId: String? = null,
+    @SerialName("display_name") val displayName: String? = null,
+)
+
+/** Reply to [MediaSessionAction.LIST_TABS]; [complete] = false when tabs may be missing. */
+@Serializable
+@SerialName("media_tabs")
+data class MediaTabsMessage(
+    val available: Boolean,
+    val complete: Boolean = true,
+    val tabs: List<BrowserTab> = emptyList(),
 ) : ServerMessage
 
 /** One active display on the PC; position and size are physical pixels on the Windows desktop. */
@@ -468,11 +540,17 @@ data class DisplayInfo(
     val label: String get() = nickname ?: name
 }
 
+/** A display change was applied; the PC reverts it in [seconds] unless it is confirmed. */
+@Serializable
+@SerialName("display_change_pending")
+data class DisplayChangePendingMessage(val seconds: Int) : ServerMessage
+
 /**
- * Reply to [GetDisplaysMessage], [FocusDisplayMessage], or [RenameDisplayMessage].
+ * Reply to [GetDisplaysMessage], [FocusDisplayMessage], [RenameDisplayMessage] or [SetDisplayConfigMessage].
  * Contains every display (left to right), the id the cursor is [locked] to (null = free),
  * and the [result] of the command (null for a plain query).
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 @SerialName("displays")
 data class DisplaysMessage(
@@ -480,4 +558,6 @@ data class DisplaysMessage(
     val displays: List<DisplayInfo> = emptyList(),
     val locked: String? = null,
     val result: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("jump_detail") val jumpDetail: String? = null,
 ) : ServerMessage

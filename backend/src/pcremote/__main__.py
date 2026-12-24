@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from .auth_throttle import AuthThrottle
+from .browser_tabs import DemoBrowserTabs
 from .config import (
     ConfigError,
     ServerConfig,
@@ -25,6 +29,10 @@ from .tray import start_tray
 
 log = logging.getLogger("pcremote")
 
+# Outlives a server restart, so that a restart doesn't allow new PIN guesses.
+AUTH_THROTTLE = AuthThrottle()
+PIN_OFF_WARNING = "PIN is off: any device on this network can control this PC."
+
 
 def build_input_backend(cfg: ServerConfig) -> InputBackend:
     """Mock controller for ``--dry-run``; otherwise the real Win32 ``SendInput`` one."""
@@ -36,8 +44,12 @@ def build_input_backend(cfg: ServerConfig) -> InputBackend:
 
 
 def build_focus_probe_factory(cfg: ServerConfig) -> Callable[[], FocusProbe] | None:
-    """Text-field focus detection (auto phone keyboard): Windows only, read-only."""
-    if cfg.keyboard_popup_mode == "disabled" or sys.platform != "win32":
+    """Text-field focus detection (auto phone keyboard): Windows only, read-only.
+
+    Returned even in ``"disabled"`` mode, because the window can switch it on later;
+    the server doesn't create a probe before that.
+    """
+    if sys.platform != "win32":
         return None
     from .win32_focus import Win32FocusProbe
 
@@ -50,12 +62,34 @@ def build_media_controller(cfg: ServerConfig) -> MediaController:
     if not cfg.media_control_enabled:
         factory = None
     elif cfg.dry_run:
-        factory = DemoMediaProvider
+        return MediaController(DemoMediaProvider, tabs=DemoBrowserTabs())
     elif sys.platform == "win32":
-        from .win32_media import WinRtMediaProvider  # imports nothing from winrt until used
-        from .win32_video import find_video_window, locate_media
+        from functools import partial
 
-        return MediaController(WinRtMediaProvider, locate=locate_media, find_video_window=find_video_window)
+        from .win32_media import WinRtMediaProvider  # imports nothing from winrt until used
+        from .win32_tab_list import Win32BrowserTabs
+        from .win32_tabs import find_and_activate_tab
+        from .win32_video import (
+            activate_window,
+            find_browser_windows,
+            find_jump_target,
+            find_video_window,
+            locate_media,
+            send_alt_key,
+            window_monitor_center,
+        )
+
+        return MediaController(
+            WinRtMediaProvider,
+            locate=locate_media,
+            find_video_window=find_video_window,
+            find_jump_target=find_jump_target,
+            find_browser_windows=find_browser_windows,
+            window_activator=partial(activate_window, alt_key_event=send_alt_key),
+            tab_activator=find_and_activate_tab,
+            window_monitor_center=window_monitor_center,
+            tabs=Win32BrowserTabs(),
+        )
     return MediaController(factory)
 
 
@@ -83,7 +117,8 @@ async def run(
 ) -> None:
     """Serve WebSocket + UDP discovery until cancelled/Quit/``stop``, then shut down cleanly.
 
-    ``on_ready`` is called once both listeners are up (the desktop window uses it).
+    ``on_ready`` is called once the server is up (the desktop window uses it). Without
+    the discovery port phones can still connect by address, so that is not an error.
     """
     from .clipboard import MemoryClipboard, Clipboard
 
@@ -96,13 +131,19 @@ async def run(
         clipboard = WindowsClipboard()
     server = PcRemoteServer(cfg, backend, focus_probe_factory=build_focus_probe_factory(cfg),
                             clipboard=clipboard, media=build_media_controller(cfg),
-                            displays=build_display_provider(cfg))
+                            displays=build_display_provider(cfg), throttle=AUTH_THROTTLE)
     await server.start()
     discovery = None
     tray = None
     try:
-        discovery = await start_discovery_server(
-            cfg.host, cfg.discovery_port, server.port, cfg.auth_enabled, server.hostname)
+        try:
+            discovery = await start_discovery_server(
+                cfg.host, cfg.discovery_port, server.port, lambda: cfg.auth_enabled,
+                server.hostname)
+        except OSError as exc:
+            log.warning("phones can't find this PC automatically (UDP port %d: %s); "
+                        "connect by address instead", cfg.discovery_port, exc)
+            server.discovery_error = str(exc)
         if stop is None:
             stop = asyncio.Event()
         if on_ready is not None:
@@ -138,6 +179,30 @@ def _fatal(message: str, gui: bool) -> int:
     return 2
 
 
+def _is_damaged(exc: ConfigError) -> bool:
+    """True for a file that isn't JSON at all, False for a wrong value in it."""
+    return isinstance(exc.__cause__, (json.JSONDecodeError, UnicodeError))
+
+
+def _replace_damaged_config(path: Path) -> ServerConfig:
+    """Keep the damaged file as ``config.json.broken`` and start with new settings."""
+    broken = path.with_name(path.name + ".broken")
+    try:
+        os.replace(path, broken)
+    except OSError as exc:
+        raise ConfigError(f"cannot rename the damaged {path}: {exc}") from exc
+    cfg = load_config(path)
+    from .gui import show_error_box
+
+    show_error_box(f"The settings file was damaged. PcRemote starts with default settings "
+                   f"and a new PIN.\n\nThe old file was kept as:\n{broken}")
+    return cfg
+
+
+def _not_failed_handshake(record: logging.LogRecord) -> bool:
+    return record.msg != "opening handshake failed"
+
+
 def setup_logging(cfg: ServerConfig, log_path: Path | None = None) -> None:
     """Console logging, plus a small rotating ``log_path`` file (the windowed exe has no console)."""
     handlers: list[logging.Handler] = []
@@ -152,7 +217,10 @@ def setup_logging(cfg: ServerConfig, log_path: Path | None = None) -> None:
                                                 encoding="utf-8"))
         except OSError:
             pass
-    logging.getLogger('websockets').setLevel(logging.INFO)
+    # Per-connection lines (and a traceback for every port scan) would push useful
+    # lines out of the small log file.
+    logging.getLogger("websockets").setLevel(logging.WARNING)
+    logging.getLogger("websockets.server").addFilter(_not_failed_handshake)
     logging.basicConfig(
         level=logging.DEBUG if cfg.verbose else logging.INFO,
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
@@ -167,10 +235,19 @@ def main(argv: Sequence[str] | None = None, *, default_gui: bool = False) -> int
     gui = default_gui if args.gui is None else bool(args.gui)
     config_path = resolve_config_path(args.config)
     try:
-        cfg = apply_cli_overrides(load_config(config_path), args)
+        try:
+            cfg = load_config(config_path)
+        except ConfigError as exc:
+            if not gui or not _is_damaged(exc):
+                raise
+            cfg = _replace_damaged_config(config_path)
+        cfg = apply_cli_overrides(cfg, args)
     except ConfigError as exc:
         return _fatal(f"config error: {exc}", gui)
     setup_logging(cfg, config_path.parent / "pcremote.log" if gui else None)
+    local = Path.cwd() / "config.json"
+    if getattr(sys, "frozen", False) and args.config is None and local != config_path and local.exists():
+        log.info("ignoring %s; the settings are in %s", local, config_path)
     try:
         backend = build_input_backend(cfg)
     except OSError as exc:
@@ -184,7 +261,7 @@ def main(argv: Sequence[str] | None = None, *, default_gui: bool = False) -> int
     if cfg.auth_enabled:
         log.info("PIN: %s", cfg.pin)
     else:
-        log.info("PIN authentication disabled (--no-pin)")
+        log.warning(PIN_OFF_WARNING)
     try:
         asyncio.run(run(cfg, backend))
     except KeyboardInterrupt:

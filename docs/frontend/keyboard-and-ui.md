@@ -9,11 +9,11 @@
 Reuses Android's native IME (Gboard / Samsung Keyboard) — **no custom soft keyboard layout**. Docks cleanly above the IME so part of the touchpad remains usable.
 
 ### Two Input Modes
-Smart keeps a local draft for swipe, prediction and dictation. **Send** queues text and optionally Enter (on by default). A rejected chunk leaves the unsent suffix in the field. If only Enter failed, tap Send with an empty draft and Enter enabled. Automatic focus loss preserves a draft. Switching PCs discards it.
+Smart keeps a local draft for swipe, prediction and dictation. **Send** queues text and optionally Enter (on by default). A rejected chunk leaves the unsent suffix in the field. If only Enter failed, tap Send with an empty draft and Enter enabled. Automatic focus loss preserves a draft. Switching PCs discards it. The draft, the mode and the Enter choice survive rotation.
 
-**Live** sends ordinary typing immediately and waits for composing text to commit. **Typed here** estimates the last 128 code points locally. It cannot track the PC document or caret. Hide clears the preview. Show resumes it for subsequent typing.
+**Live** sends ordinary typing immediately and waits for composing text to commit. **Typed here** estimates the last 128 code points locally. It cannot track the PC document or caret. Hide clears the preview. Show resumes it for subsequent typing. While hidden, the field asks for a password keyboard, so the keyboard app shouldn't suggest or learn the text. An unfinished word is sent once before the switch.
 
-**PC edit** sends Copy, Paste, Cut or Undo to the focused PC app. **Phone → PC** and **PC → phone** replace the destination clipboard once. Wait for the source app to finish copying. Transfer requires Allow text transfer on Windows and reconnecting with a PIN. Use trusted Wi-Fi and avoid sensitive text. The link is unencrypted.
+**PC edit** sends Copy, Paste, Cut or Undo to the focused PC app. **Phone → PC** and **PC → phone** replace the destination clipboard once. Wait for the source app to finish copying. If the app can't get window focus within 2 s, it says so instead of doing nothing. Transfer requires Allow text transfer on Windows and reconnecting with a PIN. Use trusted Wi-Fi and avoid sensitive text. The link is unencrypted.
 
 ### Automatic Opening (`focus` hint, Auto Keyboard modes, M5.1)
 Settings > **Auto keyboard** has three choices. The app saves the choice in `SettingsStore` (`keyboard_popup_mode`, default **Smart**) and sends it to the PC in every `config` message (`ConfigMessage.keyboardPopupMode`).
@@ -37,7 +37,7 @@ A pinned arrow or Backspace repeats after 350 ms and then every 50 ms. A quick t
 
 Tap the status in the header to open **Connect to PC**. Use **Reconnect** after another phone takes over. **Disconnect** stops automatic retries. A discovery lock reports the advertised PIN policy. Only a challenge from the PC opens the masked field. Enter four ASCII digits, including any leading zero, and tap **Verify PIN**. Rescan retains the last results. An empty port uses 9876. Invalid ports block Connect.
 
-**Settings** applies touchpad, gesture, keyboard and fullscreen preferences immediately. **Keyboard shortcuts** keeps a local draft until Save. Cancel and Back discard edits. **Displays** also works with a single monitor. **Switch PC** opens the connection sheet.
+**Settings** applies touchpad, gesture, keyboard and fullscreen preferences immediately. The two sliders save once, on release. **Keyboard shortcuts** keeps a local draft until Save. Cancel and Back discard edits. **Displays** also works with a single monitor. **Switch PC** opens the connection sheet.
 
 ---
 
@@ -46,25 +46,46 @@ Tap the status in the header to open **Connect to PC**. Use **Reconnect** after 
 * **`RemoteViewModel.kt`:** Single source of truth exposing immutable `UiState` via `StateFlow`. Coordinates `RemoteTransport`, `UdpDiscoveryClient`, `SettingsStore`, and lifecycle pause/resume (suspends reconnect drain when screen locks, reconnects `< 1s` on unlock).
 * **`Theme.kt`:** Low-glare OLED / dark-slate Material 3 palette tuned for dark living-room TV viewing.
 
-### Media Card (`ui/media/MediaSheet.kt`)
-While connected in the foreground, the app polls the PC every 1.5 s for media state. A playing or paused session shows **−15s**, **Play/Pause**, **+15s**, **Fullscreen** and **Jump to Media** in the group at the left below the pad. When Drag Lock is enabled, **Double click** has its own button on the right. The controls hide when another panel opens or the phone disconnects.
+### Media controls v2 (M7.11)
 
-One fullscreen button sits beside playback. It switches between **Enter fullscreen** and **Exit fullscreen** as the PC reports the state of the video window. It shows **Toggle fullscreen** when the state is unknown. The Media card keeps both fullscreen actions in the Video menu and previous and next in the playback row.
+While connected in the foreground, the app polls the PC for media state: every 1.5 s while something plays or the Media panel is open, otherwise every 5 s. Opening the panel asks at once. An unchanged idle answer causes no redraw. On an older PC without media support the polling stops and the panel shows an update hint.
 
-Turn on **Settings → Focus video for fullscreen** to bring the selected video window forward before sending F or Esc. With two or more playing or paused sources, supported PCs already target the selected player. Otherwise the shortcut goes to the focused app when the setting is off. Targeting requires an updated Windows backend and a uniquely matching browser window with the video tab selected. The cursor stays where it is.
+**Main screen** (`ui/touchpad/TouchpadScreen.kt`, `ui/media/QuickRow.kt`)
+* The **quick row** under the pad has −15 s, play / pause, +15 s, fullscreen and **Jump to media** in one group. With more than one place to go, Jump has a second half with their number, which opens the [list](#jump-list-uimediajumplistkt) on the pad. The row wraps on very narrow screens and at large type.
+* A short note on the pad says where the cursor went after a jump, and that the magnifier is on.
+* The **last button** is a double click, or the magnifier with **Settings → Quick buttons → Zoom 2×**. It sends Win+Plus and Win+Esc. The PC opens the Magnifier at 200 %. `UiState.zoomed` only remembers what the phone sent.
+* With nothing playing the media parts disappear and the pad takes their place, with the last button in its corner.
+* In a window lower than 480 dp the header is 48 dp, the quick row lies inside the pad and the Media panel opens beside it.
 
-The **Media** button opens the full card with the app, title, playback progress, previous and next, volume and the Video menu. Buttons follow the active player's capabilities. With several sessions, select one in the card or choose **Auto** to follow the PC's pick. Both sets of controls send commands to the selected session. On an older PC without media support, the app stops polling and the card shows an update hint.
+**Media panel** (`ui/media/MediaSheet.kt`)
+* The first line shows the app and its state. With more than one place it is a button that opens the same list.
+* `MediaPosition`: the timeline. Dragging shows the time under the finger and sends one relative `seek` on release, worked out from where the video is now (`RemoteViewModel.seekTo`). Without a known length it is not shown.
+* Previous, −15 s, play / pause, +15 s and next follow the player's capabilities.
+* **Jump to this tab** (or player) moves the cursor there. **Video** opens the video card on the pad (`VideoCard`): fullscreen and Windows Magnifier.
+* `VolumeSection`: **Whole PC** (the volume keys) or only the playing app (a slider). The app's mute button needs `app_muted`, the PC's mute state needs `system_muted`. A tap shows the new state at once, and the PC is asked 0.4 s later.
 
-Under **Auto**, a supported PC with several active players resolves the target on the cursor’s display at command time. Pin a player to keep targeting it until it closes or you choose Auto. **Jump to Media** moves the cursor to the chosen player’s display and leaves that pin alone. A single playing or paused source goes directly there. Multiple sources open a chooser. If Windows cannot locate the window, make the playing tab visible and try again.
+### Jump list (`ui/media/JumpList.kt`)
+
+The same list opens on the pad and in the Media panel. Tapping a row makes it the controlled player and moves the cursor there. The frame button at its end also makes the video fullscreen, for tabs and since M7.11 for players too. `MediaUiState.jumpRows()` puts both kinds in one list.
+
+* Without a pin the PC follows the player on the cursor's display. A pinned player stays until it closes or **Auto** is tapped, which the list shows only while something is pinned. The Jump button goes to the pinned player, else to the automatic target.
+* **Browser tabs with sound** come from `list_tabs`, asked when the list opens (at most 4 s of "Looking for playing tabs…") and in the background when the players or their titles change, at least 10 s apart. Earlier tabs stay visible meanwhile. A media session whose title matches a listed tab is not shown twice. "Muted" means a tab muted in the browser. "Some tabs could not be checked." means that the PC may have missed one.
+* `RemoteViewModel.jumpToTab` drops a pin on another app, because the playback buttons should follow to the tab. After the PC's answer it asks for the media state once more after 0.4 s, when the browser has moved its session to that tab.
+* A PC without M7.9 gets the list with only the players.
+* If Windows cannot locate a player's window, make its tab visible and try again.
+
+Turn on **Settings → Focus video for fullscreen** to bring the selected video window forward before sending F or Esc. With two or more playing or paused sources, supported PCs already target the selected player. Otherwise the shortcut goes to the focused app when the setting is off.
 
 ### Touchpad zoom
 
-Spread or pinch two fingers on the touchpad to zoom the focused browser page using Ctrl+Plus or Ctrl+Minus. Slide both fingers together to scroll. The gesture keeps its selected mode until the fingers lift.
+Spread or pinch two fingers on the touchpad to zoom the focused browser page using Ctrl+Plus or Ctrl+Minus. Resting one finger and moving the other towards or away from it zooms too. Slide both fingers together to scroll. The gesture keeps its selected mode until the fingers lift.
 
 ![Media card on the main screen](img/media-card.png)
 
 ### Displays Card (`ui/display/DisplaySheet.kt`, M5.2)
 On connect `RemoteViewModel` sends `get_displays` once and keeps the reply in `UiState.displays` (`DisplayUiState`). With 2+ displays a **Displays** chip appears in the top bar (lock icon + the locked display's name while locked); Settings > **Displays** opens the card too. The card (bottom-aligned, exclusive with the keyboard and media cards; `focus` hints don't open the keyboard while it is open) re-sends `get_displays`, shows a small map of the desktop layout (tap = Jump; the cursor's display filled, the locked one outlined) and one row per display (name, resolution, Hz, scale, "cursor here" / "main display") with **Jump** (`focus_display {id, lock: <keep if same display>, jump: true}`) and a **Lock** toggle (`{id, lock: true, jump: false}` / `{id: null, lock: false, jump: false}`). Jumping to another display releases a lock. The lock is forgotten on disconnect (the PC drops it too). An older PC (`UNKNOWN_TYPE`) hides the chip and shows "Update PcRemote on the PC" in the card. Wire: [CONTEXT.md](../../CONTEXT.md) §6.4 items 11-12, §6.5 item 6.
+
+**Display setup (M5.3):** under the rows, **Extend all**, **Only <selected>**, **Make primary** and **Turn off** send `set_display_config`. On `display_change_pending` the card opens by itself with a Keep / Revert countdown (`DisplayUiState.pendingRevertSeconds`); Keep/Revert send `confirm_display_change`. The PC undoes the change itself after 15 s, on disconnect and on takeover.
 
 For displays that support nicknames (M5.4), tap the row's pencil or long-press its rectangle on the map. Enter up to 32 characters and tap **Save** or the keyboard's **Done** action. **Use monitor name** clears the nickname. Nicknames appear on the card, map and locked-display chip. The row also shows the monitor's original name. The PC stores nicknames for all phones that connect. Older PCs leave the pencil hidden.
 
@@ -72,13 +93,13 @@ For displays that support nicknames (M5.4), tap the row's pencil or long-press i
 
 ### Contextual sliders
 
-Opening Displays defaults to the cursor monitor. Tap a card to select it in place. The map and Jump button select and move the cursor. Each supported monitor has its brightness slider inside its card. Media shows the selected app's volume above PC volume when reported. Both use `PercentSlider`, keyed by target, with local drag state, at most one interim send every 100 ms and an unconditional final send on release.
+Opening Displays defaults to the cursor monitor. Tap a card to select it in place. The map and Jump button select and move the cursor. Each supported monitor has its brightness slider inside its card. Media shows either the PC volume buttons or the playing app's slider. The sliders share `LineSlider` and `PercentDrag`, keyed by target, with local drag state, at most one interim send every 100 ms and an unconditional final send on release.
 
 ## Reach and accessibility
 
 The full-width **Typed here** surface is the native Live editor. Its decoration draws the local preview and scrolls to the newest composing text. The editor keeps receiving IME events while its underlying buffer and caret stay out of sight. Tapping the surface reopens the IME. When hidden, the editor announces “Live typing · preview hidden” and exposes an empty text value.
 
-Media and Displays use content-sized bottom cards capped at 74% of the available height. Close stays above the scrollable body. The cap reserves space for the exposed pad even with six monitors. In short windows the layout map starts collapsed. Displays opens at the top and keeps the scroll position during PC updates.
+Media and Displays use content-sized bottom cards capped at 74% of the available height (Media opens beside the pad in low windows). Close stays above the scrollable body. The cap reserves space for the exposed pad even with six monitors. In short windows the layout map starts collapsed. Displays opens at the top and keeps the scroll position during PC updates.
 
 Three or more monitors, duplicate names or long labels use corresponding numbers on the proportional map and rows. Names, cursor/lock/primary state and technical details occupy separate lines. Each row has dedicated actions that target the monitor ID. The top bar gives connection and lock status priority over the hostname and compacts Media to a labeled icon when space is tight.
 

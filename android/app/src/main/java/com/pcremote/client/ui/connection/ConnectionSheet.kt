@@ -31,13 +31,16 @@ fun ConnectionSheet(
     onSubmitPin: (String) -> Unit,
     onDisconnect: () -> Unit,
     onReconnect: () -> Unit,
+    onAcceptNoPin: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     ModalPanel(onDismiss) {
         ConnectionSheetContent(uiState, onRescan, onConnectToHost, onSubmitPin, onDisconnect,
-            onReconnect = onReconnect, close = onDismiss)
+            onReconnect = onReconnect, onAcceptNoPin = onAcceptNoPin, close = onDismiss)
     }
 }
+
+private val addressWithPort = Regex("""([^:/\s]+):(\d{1,5})""")
 
 @Composable
 fun ConnectionSheetContent(
@@ -47,7 +50,7 @@ fun ConnectionSheetContent(
     onSubmitPin: (String) -> Unit,
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
-    onReconnect: () -> Unit = {}, close: () -> Unit = {},
+    onReconnect: () -> Unit = {}, onAcceptNoPin: () -> Unit = {}, close: () -> Unit = {},
 ) {
     var host by remember(uiState.currentHost) { mutableStateOf(uiState.currentHost.orEmpty()) }
     var port by remember(uiState.currentPort) { mutableStateOf(uiState.currentPort.toString()) }
@@ -57,9 +60,13 @@ fun ConnectionSheetContent(
     fun current(h: String, p: Int?) = h == uiState.currentHost && p == uiState.currentPort
     val number = if (port.isEmpty()) 9876 else port.takeIf { it.all { c -> c in '0'..'9' } }
         ?.toIntOrNull()?.takeIf { it in 1..65535 }
-    val valid = host.isNotBlank() && number != null && !(busy && current(host.trim(), number))
+    // The PC window shows "ip:port": accept that pasted into the address field as is.
+    val pasted = addressWithPort.matchEntire(host.trim())
+    val targetHost = pasted?.groupValues?.get(1) ?: host.trim()
+    val targetPort = if (pasted != null) pasted.groupValues[2].toInt().takeIf { it in 1..65535 } else number
+    val valid = targetHost.isNotEmpty() && targetPort != null && !(busy && current(targetHost, targetPort))
     fun connect() {
-        if (valid) onConnectToHost(host.trim(), number, null)
+        if (valid) onConnectToHost(targetHost, targetPort, null)
     }
     Column(modifier.testTag("connection_sheet")) {
         PanelHeader {
@@ -80,11 +87,30 @@ fun ConnectionSheetContent(
                         }
                     }
                 }
+                if (state !is ConnectionState.PinRequired && state != ConnectionState.ReplacedElsewhere) {
+                    uiState.errorMessage?.let {
+                        Text(it, Modifier.testTag("connection_error"), StatusErrorColor, style = Detail)
+                    }
+                }
                 if (state is ConnectionState.Reconnecting) Text("Attempt ${state.attempt}", style = Detail)
                 if (state == ConnectionState.ReplacedElsewhere) {
                     Text("Reconnect to take control.", color = TextSecondary, style = Detail)
                 }
-                if (uiState.currentHost != null || state is ConnectionState.Connected) {
+                if (state is ConnectionState.NoPinConfirmation) Column(Modifier.testTag("no_pin_section"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("This PC no longer asks for a PIN. Connect only if you turned it off yourself.", style = Detail)
+                    ActionTile("Connect without PIN", Modifier.fillMaxWidth().testTag("btn_accept_no_pin"),
+                        primary = true, click = onAcceptNoPin)
+                    ActionTile("Cancel", Modifier.fillMaxWidth().testTag("btn_cancel_no_pin"), flat = true,
+                        outlined = true, click = onDisconnect)
+                }
+                uiState.movedHost?.let { pc ->
+                    Text("Found ${pc.hostname} at a new address: ${pc.host}:${pc.port}",
+                        Modifier.testTag("moved_host"), style = Detail)
+                    ActionTile("Connect to new address", Modifier.fillMaxWidth().testTag("btn_moved_host"),
+                        primary = true) { onConnectToHost(pc.host, pc.port, null) }
+                }
+                if (state !is ConnectionState.NoPinConfirmation && uiState.currentHost != null || state is ConnectionState.Connected) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (uiState.currentHost != null) ActionTile("Reconnect",
                             Modifier.weight(1f).testTag("btn_reconnect"), enabled = !busy, padding = 4.dp,

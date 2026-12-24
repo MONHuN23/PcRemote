@@ -16,14 +16,14 @@ Pure Kotlin class (zero Compose imports) converting raw Android pointer events i
 
 ### Drag Lock
 
-**Double tap to lock drag** defaults on for a new setup. A saved PC keeps classic gestures until enabled. A single tap waits 250 ms. A second tap within 6 mm picks up without a preceding click. Lift and reposition as often as needed. Tap again to drop, or press Back. The pad shows **Dragging · tap to drop** through lifts. Use **Double click** to open an item. Opening a sheet, leaving the app or changing sessions cancels the gesture. A silent network loss can delay Windows cleanup until detection.
+**Double tap to lock drag** defaults on for a new setup. A saved PC keeps classic gestures until enabled. A single tap waits 250 ms. Starting a scroll, a multi-finger gesture or the keyboard in that time sends the click first. A second tap within 6 mm picks up without a preceding click. Lift and reposition as often as needed. Tap again to drop, or press Back. The pad shows **Dragging · tap to drop** through lifts. Use **Double click** to open an item. Opening a sheet, leaving the app or changing sessions cancels the gesture. A silent network loss can delay Windows cleanup until detection.
 
 ### Classic and shared gestures
-* **1-finger move:** Emits at most **1 coalesced `move(dx, dy, dt)` per display frame** (60–120 Hz) after iterating `change.historical` samples chronologically before `change.position`.
+* **1-finger move:** Emits at most **1 coalesced `move(dx, dy, dt)` per display frame** (60–120 Hz) after iterating `change.historical` samples chronologically before `change.position`. Movement starts at 3.5 mm, or at 1.5 mm once 180 ms have passed and the touch can no longer be a tap. Slow, precise pointing therefore moves the pointer instead of starting a long-press drag.
 * **Classic 1-finger tap** (`< 180 ms`, travel `< 3.5 mm`): emits `click(left)` + light haptic tick.
 * **2-finger tap** (`< 220 ms`, travel `< 4.5 mm`): emits `click(right)` + medium haptic tick.
 * **Long-press & drag** (`> 320 ms` stationary hold → haptic confirm → move) **and** **classic double-tap & drag**: emits `mouse_button(left, down)`, streams `move`, and requests `mouse_button(left, up)` on finger lift **or** gesture cancel (`try/finally`).
-* **2-finger drag:** Streams smooth fractional `scroll(dx, dy)` scaled by `scrollSpeed`, inverting sign according to `naturalScroll` (wire rule: `dy > 0` = UP, `dy < 0` = DOWN).
+* **2-finger drag:** Streams smooth fractional `scroll(dx, dy)` scaled by `scrollSpeed`, inverting sign according to `naturalScroll` (wire rule: `dy > 0` = UP, `dy < 0` = DOWN). The first message includes the distance used to tell the scroll from a tap.
 
 ---
 

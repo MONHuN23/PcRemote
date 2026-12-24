@@ -30,6 +30,7 @@ class UdpDiscoveryClientTest {
     private class FakeDiscoverySocket(
         private val failingTargets: Set<InetAddress> = emptySet(),
         private val incoming: ArrayDeque<ScriptedDatagram> = ArrayDeque(),
+        private val answerFromProbe: Int = 1,
     ) : DiscoverySocket {
         override var broadcast: Boolean = false
         override var soTimeout: Int = 0
@@ -46,7 +47,7 @@ class UdpDiscoveryClientTest {
         }
 
         override fun receive(packet: DatagramPacket) {
-            if (incoming.isEmpty()) {
+            if (incoming.isEmpty() || sentPackets.size < answerFromProbe) {
                 throw SocketTimeoutException("No more packets")
             }
             val next = incoming.removeFirst()
@@ -103,7 +104,8 @@ class UdpDiscoveryClientTest {
 
         assertTrue(fakeSocket.broadcast)
         assertTrue(fakeSocket.closed)
-        assertEquals(listOf(bcast1, bcast2), fakeSocket.sentPackets.map { it.first })
+        // Three rounds: Wi-Fi may drop a single broadcast.
+        assertEquals(List(3) { listOf(bcast1, bcast2) }.flatten(), fakeSocket.sentPackets.map { it.first })
         for ((_, payload) in fakeSocket.sentPackets) {
             assertEquals(DiscoverProbe(), ProtocolJson.decodeFromString(DiscoveryMessage.serializer(), payload))
         }
@@ -225,8 +227,8 @@ class UdpDiscoveryClientTest {
         )
 
         val hosts = client.discover()
-        assertEquals(1, fakeSocket.sentPackets.size)
-        assertEquals(lanBcast, fakeSocket.sentPackets.single().first)
+        assertEquals(3, fakeSocket.sentPackets.size)
+        assertTrue(fakeSocket.sentPackets.all { it.first == lanBcast })
         assertEquals(listOf(DiscoveredHost("192.168.1.88", 9876, "DEN-PC", true)), hosts)
 
         // Empty broadcast list returns immediately without opening a socket
@@ -241,5 +243,30 @@ class UdpDiscoveryClientTest {
         )
         assertEquals(emptyList<DiscoveredHost>(), emptyClient.discover())
         assertFalse(socketOpened)
+    }
+
+    private suspend fun kotlinx.coroutines.test.TestScope.search(socket: FakeDiscoverySocket) = UdpDiscoveryClient(
+        ioDispatcher = StandardTestDispatcher(testScheduler),
+        socketFactory = { socket },
+        broadcastAddressProvider = { listOf(InetAddress.getByName("255.255.255.255")) },
+        clockMs = { 1000L },
+    ).discover()
+
+    @Test
+    fun fe19_answerToTheSecondProbeIsFound() = runTest {
+        val reply = ScriptedDatagram(announceBytes("TV-PC"), InetAddress.getByName("192.168.1.42"))
+        val hosts = search(FakeDiscoverySocket(incoming = ArrayDeque(listOf(reply)), answerFromProbe = 2))
+        assertEquals(listOf("TV-PC"), hosts.map { it.hostname })
+    }
+
+    @Test
+    fun sec13_resultsAreLimitedAndCleaned() = runTest {
+        val sender = InetAddress.getByName("192.168.1.42")
+        val replies = listOf(ScriptedDatagram(announceBytes("BAD", wsPort = 0), sender),
+            ScriptedDatagram(announceBytes("BAD", wsPort = 70_000), sender)) +
+            List(100) { ScriptedDatagram(announceBytes("n".repeat(200), wsPort = 1000 + it), sender) }
+        val hosts = search(FakeDiscoverySocket(incoming = ArrayDeque(replies)))
+        assertEquals(32, hosts.size)
+        assertTrue(hosts.all { it.hostname == "n".repeat(64) })
     }
 }

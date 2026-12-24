@@ -4,12 +4,15 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import com.pcremote.client.data.AppSettings
 import com.pcremote.client.data.InMemorySettingsStore
+import com.pcremote.client.data.LastButton
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.LoopbackMockTransport
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.ErrorMessage
 import com.pcremote.client.protocol.FocusMessage
 import com.pcremote.client.protocol.KeyMessage
+import com.pcremote.client.protocol.MediaAction
+import com.pcremote.client.protocol.MediaMessage
 import com.pcremote.client.protocol.MediaSessionAction
 import com.pcremote.client.protocol.MediaSessionInfo
 import com.pcremote.client.protocol.MediaSessionMessage
@@ -18,6 +21,8 @@ import com.pcremote.client.protocol.ProtocolJson
 import com.pcremote.client.protocol.ServerMessage
 import com.pcremote.client.protocol.SetAppVolumeMessage
 import com.pcremote.client.ui.RemoteViewModel
+import com.pcremote.client.ui.ZOOM_IN
+import com.pcremote.client.ui.ZOOM_OFF
 import com.pcremote.client.ui.media.formatMediaTime
 import com.pcremote.client.ui.mediaPositionNow
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -102,6 +107,8 @@ class MediaControlTest {
         assertEquals(
             listOf(
                 """{"type":"media_session","action":"jump","session":"chrome.exe","offset":0.0}""",
+                """{"type":"media_session","action":"list_tabs","session":null,"offset":0.0}""",
+                """{"type":"media_session","action":"jump_tab","session":null,"offset":0.0}""",
                 """{"type":"media_session","action":"query","session":null,"offset":0.0}""",
                 """{"type":"media_session","action":"toggle_fullscreen","session":"chrome.exe","offset":0.0}""",
                 """{"type":"media_session","action":"exit_fullscreen","session":"chrome.exe","offset":0.0}""",
@@ -189,12 +196,14 @@ class MediaControlTest {
         assertEquals(chrome, vm.uiState.value.media.targetSession)
 
         vm.setMediaSheetOpen(true)
+        runPending()
+        assertEquals("opening the sheet asks at once", 2, mediaSent(transport).size)
         advance(RemoteViewModel.MEDIA_POLL_INTERVAL_MS)
-        assertEquals(2, mediaSent(transport).size)
+        assertEquals(3, mediaSent(transport).size)
 
         vm.setMediaSheetOpen(false)
         advance(RemoteViewModel.MEDIA_POLL_INTERVAL_MS)
-        assertEquals(3, mediaSent(transport).size)
+        assertEquals(4, mediaSent(transport).size)
         vm.sendMediaCommand(MediaSessionAction.PLAY_PAUSE)
         assertEquals(MediaSessionMessage(MediaSessionAction.PLAY_PAUSE, session = chrome.id), mediaSent(transport).last())
         assertEquals("paused", vm.uiState.value.media.targetSession?.status)
@@ -386,22 +395,30 @@ class MediaControlTest {
     }
 
     @Test
-    fun mediaAndKeyboardSheets_replaceEachOther_andFocusHintWaitsForMedia() {
+    fun mediaAndKeyboardSheets_replaceEachOther_andSmartFocusTakesOver() {
         val transport = LoopbackMockTransport()
         val vm = connectedViewModel(transport)
+        var t = 1_000L
+        vm.clockMs = { t }
+        val chrome = MediaSessionInfo(id = "chrome.exe", app = "Chrome", title = "Video", status = "playing", canPlayPause = true)
+        transport.simulateServerMessage(MediaStateMessage(available = true, sessions = listOf(chrome), target = chrome.id))
+        runPending()
 
         vm.toggleKeyboardSheet()
         vm.toggleMediaSheet()
         assertTrue(vm.uiState.value.isMediaSheetOpen)
         assertFalse(vm.uiState.value.isKeyboardSheetOpen)
 
+        t += RemoteViewModel.KEYBOARD_REOPEN_COOLDOWN_MS + 1L
         transport.simulateServerMessage(FocusMessage(textInput = true))
         runPending()
-        assertFalse(vm.uiState.value.isKeyboardSheetOpen)
-
-        vm.toggleKeyboardSheet()
         assertTrue(vm.uiState.value.isKeyboardSheetOpen)
         assertFalse(vm.uiState.value.isMediaSheetOpen)
+
+        // Dismissing restores the active Media session and arms cooldown.
+        vm.setKeyboardSheetOpen(false)
+        assertFalse(vm.uiState.value.isKeyboardSheetOpen)
+        assertTrue(vm.uiState.value.isMediaSheetOpen)
     }
 
     @Test
@@ -420,6 +437,72 @@ class MediaControlTest {
         runPending()
         assertFalse(vm.sendMediaCommand(MediaSessionAction.PLAY_PAUSE, expectedSession = oldSession))
         assertEquals(listOf(MediaSessionMessage(MediaSessionAction.QUERY)), mediaSent(transport))
+    }
+
+    @Test
+    fun theTimelineSeeksFromWhereTheVideoIsNow() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        val session = transport.mockSessionId
+        val long = chrome.copy(status = "playing", position = 100.0, duration = 9_000.0, canSeek = true)
+        transport.simulateServerMessage(MediaStateMessage(true, listOf(long), target = long.id))
+        runPending()
+        nowMs += 20_000
+        assertTrue(vm.seekTo(7_120.0, session))
+        val sent = transport.getSentMessages().last() as MediaSessionMessage
+        assertEquals(MediaSessionAction.SEEK to 7_000f, sent.action to sent.offset)
+        nowMs += 5_000
+        val media = vm.uiState.value.media
+        assertEquals("shown at once", 7_125.0, mediaPositionNow(media.targetSession!!, media.receivedAtMs, nowMs)!!, .01)
+        assertFalse(vm.seekTo(10.0, "old session"))
+    }
+
+    @Test
+    fun muteStatesAreShownAtOnceAndCheckedOnThePc() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        val loud = chrome.copy(status = "playing", appVolume = 80, appMuted = false)
+        fun answer(muted: Boolean?) {
+            transport.simulateServerMessage(MediaStateMessage(true, listOf(loud), target = loud.id, systemMuted = muted))
+            runPending()
+        }
+        answer(null) // an older PC says nothing, so nothing is guessed
+        vm.sendTransportMessage(MediaMessage(MediaAction.VOLUME_MUTE))
+        assertNull(vm.uiState.value.media.systemMuted)
+
+        answer(false)
+        transport.clearSentMessages()
+        vm.sendTransportMessage(MediaMessage(MediaAction.VOLUME_MUTE))
+        assertEquals(true, vm.uiState.value.media.systemMuted)
+        advance(RemoteViewModel.VOLUME_CHECK_DELAY_MS + 1)
+        assertEquals(MediaSessionAction.QUERY, (transport.getSentMessages().last() as MediaSessionMessage).action)
+
+        vm.setAppVolume(loud.id, 80, muted = true)
+        assertEquals(SetAppVolumeMessage(loud.id, 80, muted = true), transport.getSentMessages().last())
+        assertEquals(true, vm.uiState.value.media.targetSession?.appMuted)
+        vm.setAppVolume(loud.id, 60) // moving the level ends the mute
+        assertEquals(SetAppVolumeMessage(loud.id, 60, muted = false), transport.getSentMessages().last())
+        assertEquals(false, vm.uiState.value.media.targetSession?.appMuted)
+    }
+
+    @Test
+    fun zoomIsRememberedUntilItIsSwitchedOffOrTheSessionEnds() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        val session = transport.mockSessionId
+        vm.setLastButton(LastButton.ZOOM)
+        runPending()
+        assertEquals(LastButton.ZOOM, vm.uiState.value.lastButton)
+        vm.sendTransportMessage(ZOOM_IN)
+        assertTrue(vm.uiState.value.zoomed)
+        vm.sendTransportMessage(KeyMessage("escape"))
+        assertTrue(vm.uiState.value.zoomed)
+        vm.sendVideoKey(ZOOM_OFF, session)
+        assertFalse(vm.uiState.value.zoomed)
+        vm.sendTransportMessage(ZOOM_IN)
+        transport.simulateNetworkDrop()
+        runPending()
+        assertFalse(vm.uiState.value.zoomed)
     }
 
     @Test

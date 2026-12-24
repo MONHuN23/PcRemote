@@ -234,7 +234,10 @@ class GestureProcessor(
                     else -> now
                 }
                 canEmitTwoFingerTapOnAllUp = false
+                // A click still waiting for a second tap was really made: send it first.
+                if (dragLockEnabled && (hasLastTap || isDoubleTapCandidate)) emitClick(events)
                 hasLastTap = false
+                isDoubleTapCandidate = false
                 if (pressedCount == 3 && eligible && now - threeStartedMs < TWO_FINGER_TAP_MAX_MS) {
                     threeStarts = pressedPointers
                     threeTapPossible = true
@@ -288,6 +291,7 @@ class GestureProcessor(
                             if (pending && !isDoubleTapCandidate) emitClick(events)
                         }
                         pressedCount >= 2 -> {
+                            if (dragLockEnabled && hasLastTap) emitClick(events)
                             startTwoFingerDown(pressedPointers[0], pressedPointers[1], sample.uptimeMs)
                         }
                     }
@@ -299,6 +303,7 @@ class GestureProcessor(
                             val second = pressedPointers.firstOrNull { it.id != primaryId } ?: pressedPointers[1]
                             val primaryPtr = pressedPointers.firstOrNull { it.id == primaryId } ?: pressedPointers[0]
                             // Staggered 2-finger touchdown before 1-finger move/drag started.
+                            if (dragLockEnabled && isDoubleTapCandidate) emitClick(events)
                             isDoubleTapCandidate = false
                             updateOneFingerTravel(primaryPtr)
                             startTwoFingerDown(primaryPtr, second, primaryDownTimeMs,
@@ -345,7 +350,9 @@ class GestureProcessor(
                                     moveDxMm += pxToMmX(stepDxPx)
                                     moveDyMm += pxToMmY(stepDyPx)
                                     moveDtMs += stepDtMs
-                                } else if (primaryMaxTravelMm >= SINGLE_TAP_MAX_MM) {
+                                } else if (primaryMaxTravelMm >= SINGLE_TAP_MAX_MM ||
+                                    (now - primaryDownTimeMs >= SINGLE_TAP_MAX_MS && primaryMaxTravelMm >= MOVE_START_MM)
+                                ) {
                                     state = State.ONE_FINGER_MOVE
                                     isDoubleTapCandidate = false
                                     moveDxMm += pxToMmX(stepDxPx)
@@ -495,19 +502,19 @@ class GestureProcessor(
 
                             val span = twoFingerSpanMm(ptrA, ptrB)
                             val spanChange = abs(span - zoomStepSpanMm)
-                            val centerTravel = hypot(
-                                pxToMmX((ptrA.xPx - fingerAStartXpx + ptrB.xPx - fingerBStartXpx) * 0.5f),
-                                pxToMmY((ptrA.yPx - fingerAStartYpx + ptrB.yPx - fingerBStartYpx) * 0.5f),
-                            )
-                            if (spanChange >= ZOOM_STEP_MM && spanChange >= 2f * centerTravel) {
+                            val centerDxMm = pxToMmX((ptrA.xPx - fingerAStartXpx + ptrB.xPx - fingerBStartXpx) * 0.5f)
+                            val centerDyMm = pxToMmY((ptrA.yPx - fingerAStartYpx + ptrB.yPx - fingerBStartYpx) * 0.5f)
+                            val centerTravel = hypot(centerDxMm, centerDyMm)
+                            val travelA = hypot(pxToMmX(ptrA.xPx - fingerAStartXpx), pxToMmY(ptrA.yPx - fingerAStartYpx))
+                            val travelB = hypot(pxToMmX(ptrB.xPx - fingerBStartXpx), pxToMmY(ptrB.yPx - fingerBStartYpx))
+                            val anchoredPinch = minOf(travelA, travelB) < ANCHOR_MAX_MM &&
+                                spanChange >= 0.8f * maxOf(travelA, travelB)
+                            if (spanChange >= ZOOM_STEP_MM && (anchoredPinch || spanChange >= 2f * centerTravel)) {
                                 state = State.TWO_FINGER_ZOOM
                                 canEmitTwoFingerTapOnAllUp = false
                                 emitZoomSteps(span, events)
                                 continue
                             }
-
-                            val avgDxMm = (pxToMmX(ptrA.xPx - fingerAPrevXpx) + pxToMmX(ptrB.xPx - fingerBPrevXpx)) * 0.5f
-                            val avgDyMm = (pxToMmY(ptrA.yPx - fingerAPrevYpx) + pxToMmY(ptrB.yPx - fingerBPrevYpx)) * 0.5f
 
                             fingerAPrevXpx = ptrA.xPx
                             fingerAPrevYpx = ptrA.yPx
@@ -515,13 +522,14 @@ class GestureProcessor(
                             fingerBPrevYpx = ptrB.yPx
 
                             val elapsed = sample.uptimeMs - twoFingerStartTimeMs
-                            if (2f * centerTravel >= spanChange &&
+                            if (!anchoredPinch && 2f * centerTravel >= spanChange &&
                                 (twoFingerMaxTravelMm >= TWO_FINGER_TAP_MAX_MM ||
                                     (elapsed >= TWO_FINGER_TAP_MAX_MS && twoFingerMaxTravelMm >= 1.5f))
                             ) {
                                 state = State.TWO_FINGER_SCROLL
                                 canEmitTwoFingerTapOnAllUp = false
-                                val (sdx, sdy) = computeScrollDelta(avgDxMm, avgDyMm, scrollSpeed, naturalScroll)
+                                // Include the distance used to tell a scroll from a tap.
+                                val (sdx, sdy) = computeScrollDelta(centerDxMm, centerDyMm, scrollSpeed, naturalScroll)
                                 scrollDx += sdx
                                 scrollDy += sdy
                             }
@@ -787,6 +795,7 @@ class GestureProcessor(
 
         const val SINGLE_TAP_MAX_MS = 180L
         const val SINGLE_TAP_MAX_MM = 3.5f
+        const val MOVE_START_MM = 1.5f
         const val TWO_FINGER_TAP_MAX_MS = 220L
         const val TWO_FINGER_TAP_MAX_MM = 4.5f
         const val LONG_PRESS_DRAG_MS = 320L
@@ -798,6 +807,7 @@ class GestureProcessor(
 
         private const val SCROLL_AXIS_LOCK_RATIO = 2.5f
         private const val ZOOM_STEP_MM = 5f
+        private const val ANCHOR_MAX_MM = 1f
         private const val SCROLL_MINOR_AXIS_DEADZONE_MM = 0.15f
         private const val SCROLL_AXIS_DEADZONE_FLOOR_MM = 0.30f
     }

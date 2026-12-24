@@ -64,7 +64,7 @@ def test_parse_media_session_messages() -> None:
     '{"type":"media_session","action":"volume_up"}',
     '{"type":"media_session","action":"seek"}',
     '{"type":"media_session","action":"seek","offset":0}',
-    '{"type":"media_session","action":"seek","offset":3601}',
+    '{"type":"media_session","action":"seek","offset":86401}',
     '{"type":"media_session","action":"seek","offset":"15"}',
     '{"type":"media_session","action":"query","session":5}',
     '{"type":"media_session","action":"query","session":""}',
@@ -349,20 +349,22 @@ async def test_controller_timeout_and_query_coalescing(controllers: list[MediaCo
 
 # ---- server wiring -----------------------------------------------------------------
 
-async def _server(media: MediaController | None) -> PcRemoteServer:
+async def _server(media: MediaController | None, **kwargs: Any) -> PcRemoteServer:
     cfg = ServerConfig(host="127.0.0.1", ws_port=0, auth_enabled=False)
-    srv = PcRemoteServer(cfg, LoggingMockInputController(), hostname="TEST-PC", media=media)
+    srv = PcRemoteServer(cfg, LoggingMockInputController(), hostname="TEST-PC", media=media, **kwargs)
     await srv.start()
     return srv
 
 
-async def _session_frames(srv: PcRemoteServer, *frames: dict[str, Any]) -> list[dict[str, Any]]:
+async def _session_frames(srv: PcRemoteServer, *frames: dict[str, Any], replies: int = 0) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     async with connect(f"ws://127.0.0.1:{srv.port}/ws", proxy=None, open_timeout=5) as ws:
         for _ in range(2):  # hello + auth_ok
             await asyncio.wait_for(ws.recv(), 5)
         for frame in frames:
             await ws.send(json.dumps(frame))
+            out.append(json.loads(await asyncio.wait_for(ws.recv(), 5)))
+        while len(out) < replies:  # a request can have more than one reply
             out.append(json.loads(await asyncio.wait_for(ws.recv(), 5)))
     return out
 
@@ -490,14 +492,16 @@ def test_fullscreen_window_covers_its_own_monitor_without_a_normal_frame() -> No
     style |= WS_CAPTION | WS_THICKFRAME
     assert matched.fullscreen_state() is False
     style &= ~(WS_CAPTION | WS_THICKFRAME)
-    window.bottom -= 48
+    window.bottom -= 1  # Brave, while another window on the same display is active
+    assert matched.fullscreen_state() is True
+    window.bottom -= 47
     assert matched.fullscreen_state() is False
     user32.GetMonitorInfoW = lambda *_args: False
     assert matched.fullscreen_state() is None
 
 
 async def test_server_fullscreen_requires_matching_session_and_confirmed_focus() -> None:
-    window = types.SimpleNamespace(focused=False, allow=True)
+    window = types.SimpleNamespace(focused=False, allow=True, page=None)
 
     def activate() -> bool:
         window.focused = window.allow
