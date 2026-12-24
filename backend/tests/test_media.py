@@ -64,7 +64,7 @@ def test_parse_media_session_messages() -> None:
     '{"type":"media_session","action":"volume_up"}',
     '{"type":"media_session","action":"seek"}',
     '{"type":"media_session","action":"seek","offset":0}',
-    '{"type":"media_session","action":"seek","offset":3601}',
+    '{"type":"media_session","action":"seek","offset":86401}',
     '{"type":"media_session","action":"seek","offset":"15"}',
     '{"type":"media_session","action":"query","session":5}',
     '{"type":"media_session","action":"query","session":""}',

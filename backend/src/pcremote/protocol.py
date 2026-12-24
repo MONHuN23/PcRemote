@@ -15,7 +15,7 @@ MAX_PIN_LEN = 64
 MAX_ECHO_LEN = 64  # client text repeated in an error message
 MAX_DELTA = 10_000.0  # move (mm) and scroll (notches); real gestures are far smaller
 MAX_CLIENT_NAME_LEN = 128
-MAX_SEEK_OFFSET_S = 3600.0
+MAX_SEEK_OFFSET_S = 86400.0  # the phone's position slider can cross a whole video
 MAX_MEDIA_SESSION_ID_LEN = 256
 MAX_TAB_ID_LEN = 64
 MAX_DISPLAY_ID_LEN = 128
@@ -207,6 +207,7 @@ class SetAppVolumeMessage:
     session: str
     app_volume: int
     follow_cursor: bool = False
+    muted: bool | None = None  # None = leave the app's mute switch alone
 
 
 @dataclass(frozen=True)
@@ -300,6 +301,7 @@ class MediaSession:
     can_previous: bool = False
     current: bool = False  # Windows' own "current session" (what the media keys control)
     app_volume: int | None = None
+    app_muted: bool | None = None
     can_jump: bool = False
     # Worker-local monitor data, never accepted from the phone.
     monitor_center: tuple[int, int] | None = None
@@ -319,6 +321,7 @@ class MediaStateMessage:
     result: str | None = None  # outcome of a command; None for a plain query
     can_target_fullscreen: bool = False
     video_fullscreen: bool | None = None  # state of this snapshot's target, if observed
+    system_muted: bool | None = None  # the PC's main volume; None = unknown
     can_list_tabs: bool = False  # list_tabs / jump_tab are offered now
 
 
@@ -562,7 +565,7 @@ def _p_media_session(d: dict[str, Any]) -> MediaSessionMessage:
             raise _invalid(f"Field 'tab' must be 1..{MAX_TAB_ID_LEN} characters")
     return MediaSessionMessage(action=action, session=session, offset=offset,
                                follow_cursor=_bool(d, "follow_cursor", False), tab=tab,
-                               fullscreen=tab is not None and _bool(d, "fullscreen", False))
+                               fullscreen=action in ("jump", "jump_tab") and _bool(d, "fullscreen", False))
 
 
 def _p_get_displays(d: dict[str, Any]) -> GetDisplaysMessage:
@@ -617,7 +620,8 @@ def _p_app_volume(d: dict[str, Any]) -> SetAppVolumeMessage:
     session = _str(d, "session")
     if not 1 <= len(session) <= MAX_MEDIA_SESSION_ID_LEN:
         raise _invalid("Invalid media session")
-    return SetAppVolumeMessage(session, _percent(d, "app_volume"), _bool(d, "follow_cursor", False))
+    return SetAppVolumeMessage(session, _percent(d, "app_volume"), _bool(d, "follow_cursor", False),
+                               _bool(d, "muted", False) if d.get("muted") is not None else None)
 
 
 def _p_rename_display(d: dict[str, Any]) -> RenameDisplayMessage:
@@ -722,6 +726,7 @@ def _media_session_dict(s: MediaSession) -> dict[str, Any]:
         **({"display_id": s.display_id} if s.display_id is not None else {}),
         **({"display_name": s.display_name} if s.display_name is not None else {}),
         **({"app_volume": s.app_volume} if s.app_volume is not None else {}),
+        **({"app_muted": s.app_muted} if s.app_muted is not None else {}),
         "id": s.id, "app": s.app, "title": s.title, "artist": s.artist,
         "status": s.status, "position": _seconds(s.position), "duration": _seconds(s.duration),
         "can_play_pause": s.can_play_pause, "can_seek": s.can_seek,
@@ -778,6 +783,8 @@ def serialize_server_message(msg: ServerMessage) -> str:
             media["can_target_fullscreen"] = True
         if msg.video_fullscreen is not None:
             media["video_fullscreen"] = msg.video_fullscreen
+        if msg.system_muted is not None:
+            media["system_muted"] = msg.system_muted
         if msg.can_list_tabs:
             media["can_list_tabs"] = True
         return _dumps(media)
@@ -857,7 +864,8 @@ def serialize_client_message(msg: ClientMessage) -> str:
         return _dumps({"type": "set_brightness", "id": msg.id, "brightness": msg.brightness})
     if isinstance(msg, SetAppVolumeMessage):
         return _dumps({"type": "set_app_volume", "session": msg.session, "app_volume": msg.app_volume,
-                       **({"follow_cursor": True} if msg.follow_cursor else {})})
+                       **({"follow_cursor": True} if msg.follow_cursor else {}),
+                       **({"muted": msg.muted} if msg.muted is not None else {})})
     if isinstance(msg, RenameDisplayMessage):
         return _dumps({"type": "rename_display", "id": msg.id, "name": msg.name})
     raise TypeError(f"Not a client message: {type(msg).__name__}")
@@ -900,7 +908,7 @@ def parse_server_message(raw: str) -> ServerMessage:
                 sessions=tuple(MediaSession(**s) for s in d["sessions"]),
                 target=d["target"], result=d["result"],
                 can_target_fullscreen=d.get("can_target_fullscreen", False),
-                video_fullscreen=d.get("video_fullscreen"),
+                video_fullscreen=d.get("video_fullscreen"), system_muted=d.get("system_muted"),
                 can_list_tabs=d.get("can_list_tabs", False),
             )
         if t == "media_tabs":

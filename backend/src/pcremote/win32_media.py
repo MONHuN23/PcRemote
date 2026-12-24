@@ -192,5 +192,15 @@ class WinRtMediaProvider:
 
         return app_volume(session, value)
 
+    def app_muted(self, session: MediaSession, muted: bool | None = None) -> bool | None:
+        from .win32_audio import app_muted
+
+        return app_muted(session, muted)
+
+    def system_muted(self) -> bool | None:
+        from .win32_audio import system_muted
+
+        return system_muted()
+
     def close(self) -> None:
         self._by_id = {}

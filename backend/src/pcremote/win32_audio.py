@@ -5,15 +5,17 @@ import ctypes as ct
 import logging
 import ntpath
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, TypeVar
 from uuid import UUID
 
 from .protocol import MediaSession
 from .win32_video import BROWSER_EXES, _window_api
 
 log = logging.getLogger("pcremote.media")
+
+_T = TypeVar("_T")
 
 
 def audio_executable(session: MediaSession) -> str | None:
@@ -70,41 +72,35 @@ def _matches(pid: int, identity: str, executable: str | None) -> bool:
     return executable is not None and api.executable(pid) == executable
 
 
-def _level(control: Any, identity: str, executable: str | None, value: int | None) -> int | None:
+def _is_target(control: Any, identity: str, executable: str | None) -> bool:
     state = ct.c_int()
     _call(control, 3, ct.pointer(state))  # IAudioSessionControl.GetState
     if state.value != 1:  # AudioSessionStateActive
-        return None
+        return False
     with _interface(control, 0, _guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d")) as control2:
         pid = ct.c_ulong()
         _call(control2, 14, ct.pointer(pid))  # IAudioSessionControl2.GetProcessId
-        if not pid.value or not _matches(pid.value, identity, executable):
-            return None
-    with _interface(control, 0, _guid("87ce5498-68d6-44e5-9215-6da47ef883d8")) as volume:
-        if value is not None:
-            _call(volume, 3, ct.c_float(value / 100), ct.c_void_p())  # ISimpleAudioVolume
-            return value
-        muted = ct.c_int()
-        _call(volume, 6, ct.pointer(muted))  # ISimpleAudioVolume.GetMute
-        if muted.value:
-            return None
-        level = ct.c_float()
-        _call(volume, 4, ct.pointer(level))
-        return round(level.value * 100)
+        return bool(pid.value) and _matches(pid.value, identity, executable)
 
 
-def app_volume(session: MediaSession, value: int | None = None) -> int | None:
+@contextmanager
+def _output_device() -> Iterator[Any]:
+    """The default multimedia output (IMMDeviceEnumerator -> IMMDevice)."""
+    with _interface(None, 0) as devices, _interface(devices, 4, ct.c_int(0), ct.c_int(1)) as device:
+        yield device
+
+
+def _on_app(session: MediaSession, use: Callable[[Any], _T]) -> list[_T]:
+    """Call ``use`` with the ISimpleAudioVolume of each active audio session of the app."""
     executable = audio_executable(session)
     identity = re.sub(r"#\d+$", "", session.id).casefold()
     if not executable and "!" not in identity:
-        return None
-    levels = []
+        return []
+    found: list[_T] = []
     try:
-        # IMMDeviceEnumerator -> default render endpoint -> IAudioSessionManager2
-        manager_id = _guid("77aa99a0-1bd6-484f-8bc7-2c654c9a9b6f")
+        manager_id = _guid("77aa99a0-1bd6-484f-8bc7-2c654c9a9b6f")  # IAudioSessionManager2
         with (
-            _interface(None, 0) as devices,
-            _interface(devices, 4, ct.c_int(0), ct.c_int(1)) as device,
+            _output_device() as device,
             _interface(device, 3, manager_id, ct.c_ulong(23), ct.c_void_p()) as manager,
             _interface(manager, 5) as sessions,
         ):
@@ -113,11 +109,61 @@ def app_volume(session: MediaSession, value: int | None = None) -> int | None:
             for index in range(count.value):
                 try:
                     with _interface(sessions, 4, ct.c_int(index)) as control:
-                        level = _level(control, identity, executable, value)
-                        if level is not None:
-                            levels.append(level)
+                        if _is_target(control, identity, executable):
+                            with _interface(control, 0, _guid("87ce5498-68d6-44e5-9215-6da47ef883d8")) as volume:
+                                found.append(use(volume))
                 except OSError:
                     continue  # session ended or inaccessible
     except Exception:
         log.debug("App volume unavailable", exc_info=True)
-    return max(levels, default=None)
+    return found
+
+
+def _is_muted(volume: Any) -> bool:
+    muted = ct.c_int()
+    _call(volume, 6, ct.pointer(muted))  # ISimpleAudioVolume.GetMute
+    return bool(muted.value)
+
+
+def app_volume(session: MediaSession, value: int | None = None) -> int | None:
+    """The app's level in the volume mixer; with ``value``, set it. None = no active sound."""
+    if value is not None:
+        def write(volume: Any) -> None:
+            _call(volume, 3, ct.c_float(value / 100), ct.c_void_p())  # SetMasterVolume
+
+        return value if _on_app(session, write) else None
+
+    def read(volume: Any) -> tuple[bool, int]:
+        level = ct.c_float()
+        _call(volume, 4, ct.pointer(level))  # GetMasterVolume
+        return not _is_muted(volume), round(level.value * 100)
+
+    # What can be heard counts first; a fully muted app still has a level.
+    return max(_on_app(session, read), default=(False, None))[1]
+
+
+def app_muted(session: MediaSession, muted: bool | None = None) -> bool | None:
+    """Whether the whole app is muted in the volume mixer; with ``muted``, set it."""
+    if muted is not None:
+        def write(volume: Any) -> None:
+            _call(volume, 5, ct.c_int(muted), ct.c_void_p())  # SetMute
+
+        return muted if _on_app(session, write) else None
+    states = _on_app(session, _is_muted)
+    return all(states) if states else None
+
+
+def system_muted() -> bool | None:
+    """Whether the default output is muted, as the volume icon shows. None = no output."""
+    endpoint_id = _guid("5cdf2c82-841e-4546-9722-0cf74078229a")  # IAudioEndpointVolume
+    try:
+        with (
+            _output_device() as device,
+            _interface(device, 3, endpoint_id, ct.c_ulong(23), ct.c_void_p()) as endpoint,
+        ):
+            muted = ct.c_int()
+            _call(endpoint, 15, ct.pointer(muted))  # IAudioEndpointVolume.GetMute
+            return bool(muted.value)
+    except Exception:
+        log.debug("Mute state unavailable", exc_info=True)
+        return None
