@@ -16,7 +16,7 @@
 `build-windows` runs on `windows-latest` with Python 3.12, stamps `__version__` from the tag,
 runs all tests on real Windows (plus a best-effort step that pauses/seeks a real Edge/Chrome tab through
 Windows media sessions and switches to a background tab), builds with PyInstaller (`--onefile --windowed`, icon from
-`packaging/make_icon.py`, `customtkinter` data + `pystray`/`Pillow` bundled; the PyWinRT `[media]` packages are
+`packaging/make_icon.py`, `src/pcremote/icon.png`, `customtkinter` data + `pystray`/`Pillow` bundled; the PyWinRT `[media]` packages are
 collected by the hook PyWinRT ships), then smoke-tests the exe: window mode `--dry-run` must answer
 `GET http://127.0.0.1:9876/health` and log `desktop window ready`, a second launch must hand over to the first and
 exit 0, `--no-gui --dry-run` must answer `/health` too, and a real (non-dry-run) start must load the bundled WinRT
