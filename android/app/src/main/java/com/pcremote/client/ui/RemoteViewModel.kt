@@ -38,13 +38,18 @@ import com.pcremote.client.protocol.MediaSessionAction
 import com.pcremote.client.protocol.MediaSessionInfo
 import com.pcremote.client.protocol.MediaSessionMessage
 import com.pcremote.client.protocol.MediaStateMessage
+import com.pcremote.client.protocol.LockStateMessage
 import com.pcremote.client.protocol.MediaTabsMessage
+import com.pcremote.client.protocol.PowerAction
+import com.pcremote.client.protocol.PowerMessage
+import com.pcremote.client.protocol.PowerResultMessage
 import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.protocol.RenameDisplayMessage
 import com.pcremote.client.protocol.SetAppVolumeMessage
 import com.pcremote.client.protocol.SetBrightnessMessage
 import com.pcremote.client.ui.media.autoJumpPreview
 import com.pcremote.client.ui.media.jumpRows
+import com.pcremote.client.ui.power.PowerStage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -121,6 +126,19 @@ data class DisplayUiState(
     val lockedDisplay: DisplayInfo? get() = displays.firstOrNull { it.id == locked }
 }
 
+/** The Power menu. What it offers comes with [ConnectionState.Connected]. */
+data class PowerUiState(
+    val menuOpen: Boolean = false,
+    /** Restart or shut down, waiting for the user's yes. */
+    val asking: PowerAction? = null,
+    /** Set while the PC is locked, or going off or gone because of a power command. */
+    val stage: PowerStage? = null,
+    /** The PC's name, which the connection no longer knows once the PC is gone. */
+    val hostname: String? = null,
+) {
+    fun closed(): PowerUiState = copy(menuOpen = false, asking = null)
+}
+
 data class UiState(
     val connectionState: ConnectionState = ConnectionState.Disconnected,
     val currentHost: String? = null,
@@ -152,6 +170,7 @@ data class UiState(
     val mediaVolumeTarget: MediaVolumeTarget = MediaVolumeTarget.SYSTEM,
     val isDisplaySheetOpen: Boolean = false,
     val displays: DisplayUiState = DisplayUiState(),
+    val power: PowerUiState = PowerUiState(),
     /** Bumped each time the PC reports a focused text field: re-shows the soft keyboard. */
     val previewEpoch: Int = 0,
     val keyboardFocusRequest: Int = 0,
@@ -288,6 +307,12 @@ class RemoteViewModel(
     /** Until when a sent display change blocks another one; an answer clears it earlier. */
     private var switchInFlightUntilMs = 0L
 
+    /** Ends the wait for a PC that never locks, sleeps or turns off. */
+    private var powerWait: Job? = null
+
+    /** The PC's last word, kept while another power command is under way. */
+    private var pcLocked = false
+
     init {
         observeSettings()
         observeConnectionState()
@@ -364,6 +389,12 @@ class RemoteViewModel(
                     revertCountdown?.cancel()
                     switchInFlightUntilMs = 0L
                     answeringConfirm = false
+                    powerWait?.cancel()
+                    pcLocked = false
+                    _uiState.update {
+                        val stage = it.power.stage?.afterConnectionLost().takeIf { connected == null }
+                        it.copy(power = PowerUiState(stage = stage, hostname = it.power.hostname.takeIf { stage != null }))
+                    }
                 }
                 if (newState is ConnectionState.PinRequired) candidatePin = null
                 previousConnectionState = newState
@@ -375,6 +406,7 @@ class RemoteViewModel(
                             isConnectionSheetOpen = true,
                             isSettingsSheetOpen = false,
                             errorMessage = newState.errorMessage,
+                            power = PowerUiState(),
                         )
 
                         // The saved PIN stays until the user agrees to go on without it.
@@ -383,6 +415,7 @@ class RemoteViewModel(
                             isConnectionSheetOpen = true,
                             isSettingsSheetOpen = false,
                             errorMessage = null,
+                            power = PowerUiState(),
                         )
 
                         is ConnectionState.Connected -> state.copy(
@@ -395,6 +428,7 @@ class RemoteViewModel(
                         is ConnectionState.ReplacedElsewhere -> state.copy(
                             connectionState = newState,
                             errorMessage = "Session replaced by another device",
+                            power = PowerUiState(),
                         )
 
                         is ConnectionState.Connecting,
@@ -512,6 +546,12 @@ class RemoteViewModel(
                 if (msg is DisplayChangePendingMessage) {
                     onDisplayChangePending(msg.seconds)
                 }
+                if (msg is PowerResultMessage) {
+                    onPowerResult(msg)
+                }
+                if (msg is LockStateMessage) {
+                    onLockState(msg.locked)
+                }
             }
         }
     }
@@ -549,7 +589,7 @@ class RemoteViewModel(
         if (state.keyboardPopupMode != KeyboardPopupMode.SMART || msg.intent != FocusIntent.OPEN) return
         if (state.connectionState !is ConnectionState.Connected ||
             state.isConnectionSheetOpen || state.isSettingsSheetOpen ||
-            state.isDisplaySheetOpen
+            state.isDisplaySheetOpen || state.power != PowerUiState()
         ) {
             return
         }
@@ -601,7 +641,7 @@ class RemoteViewModel(
         if (!wasPausedByLifecycle) return
         wasPausedByLifecycle = false
 
-        reconnect()
+        connectAgain()
     }
 
     /** Wi-Fi is back: don't sit out the rest of the reconnect wait. */
@@ -647,7 +687,7 @@ class RemoteViewModel(
             restoreMediaSessionId = null
             reportedDisplays = emptyList()
             _uiState.update {
-                it.copy(media = MediaUiState(), displays = DisplayUiState(), isKeyboardSheetOpen = false,
+                it.copy(media = MediaUiState(), displays = DisplayUiState(), power = PowerUiState(), isKeyboardSheetOpen = false,
                     isMediaSheetOpen = false, isDisplaySheetOpen = false, clipboardAvailable = false)
             }
         }
@@ -684,11 +724,17 @@ class RemoteViewModel(
     fun disconnect() {
         leaveContext()
         wasPausedByLifecycle = false
-        _uiState.update { it.copy(movedHost = null) }
+        _uiState.update { it.copy(movedHost = null, power = PowerUiState()) }
         transport.disconnect()
     }
 
+    /** The user's own wish: from here on the usual connection status counts again. */
     fun reconnect() {
+        _uiState.update { it.copy(power = PowerUiState()) }
+        connectAgain()
+    }
+
+    private fun connectAgain() {
         wasPausedByLifecycle = false
         leaveContext()
         val host = _uiState.value.currentHost ?: latestSettings.lastHost
@@ -702,7 +748,7 @@ class RemoteViewModel(
 
     fun openConnectionSheet() {
         leaveContext()
-        _uiState.update { it.copy(isConnectionSheetOpen = true, isSettingsSheetOpen = false) }
+        _uiState.update { it.copy(isConnectionSheetOpen = true, isSettingsSheetOpen = false, power = it.power.closed()) }
         discoverHosts()
     }
 
@@ -712,7 +758,7 @@ class RemoteViewModel(
 
     fun openSettingsSheet() {
         leaveContext()
-        _uiState.update { it.copy(isSettingsSheetOpen = true, isConnectionSheetOpen = false) }
+        _uiState.update { it.copy(isSettingsSheetOpen = true, isConnectionSheetOpen = false, power = it.power.closed()) }
     }
 
     fun dismissSettingsSheet() {
@@ -736,6 +782,7 @@ class RemoteViewModel(
                 isKeyboardSheetOpen = open,
                 isMediaSheetOpen = if (open) false else (restoreMedia || it.isMediaSheetOpen),
                 isDisplaySheetOpen = it.isDisplaySheetOpen && !open,
+                power = it.power.closed(),
             )
         }
     }
@@ -756,6 +803,7 @@ class RemoteViewModel(
                 isMediaSheetOpen = open,
                 isKeyboardSheetOpen = it.isKeyboardSheetOpen && !open,
                 isDisplaySheetOpen = it.isDisplaySheetOpen && !open,
+                power = it.power.closed(),
                 media = if (open) it.media.copy(loading = it.media.receivedAtMs == 0L, lastResult = null) else it.media,
             )
         }
@@ -1071,6 +1119,7 @@ class RemoteViewModel(
                 isDisplaySheetOpen = open,
                 isKeyboardSheetOpen = it.isKeyboardSheetOpen && !open,
                 isMediaSheetOpen = it.isMediaSheetOpen && !open,
+                power = it.power.closed(),
                 displays = if (open) {
                     it.displays.copy(loading = it.displays.displays.isEmpty(), lastResult = null)
                 } else {
@@ -1187,6 +1236,7 @@ class RemoteViewModel(
                 isSettingsSheetOpen = false, isConnectionSheetOpen = false, // both would cover the buttons
                 isDisplaySheetOpen = true, // the screen may have gone dark: show Keep / Revert
                 isKeyboardSheetOpen = false, isMediaSheetOpen = false,
+                power = it.power.closed(),
                 displays = it.displays.copy(pendingRevertSeconds = total, lastResult = null),
             )
         }
@@ -1255,6 +1305,101 @@ class RemoteViewModel(
                 }
             }
         }
+    }
+
+    // -- power menu ----------------------------------------------------------------------
+
+    fun togglePowerMenu() {
+        val state = _uiState.value
+        if (state.power.menuOpen) {
+            _uiState.update { it.copy(power = it.power.closed()) }
+            return
+        }
+        // Keep / Revert must stay reachable until the PC has answered.
+        if (state.displays.pendingRevertSeconds != null) return
+        closePanels()
+        _uiState.update { it.copy(power = it.power.copy(menuOpen = true)) }
+    }
+
+    private fun closePanels() {
+        leaveContext()
+        restoreMediaSessionId = null
+        keyboardAutoOpened = false
+        noteKeyboardClosedByUser(_uiState.value.isKeyboardSheetOpen, false)
+        _uiState.update { it.copy(isKeyboardSheetOpen = false, isMediaSheetOpen = false, isDisplaySheetOpen = false) }
+    }
+
+    /** Picked in the menu. Restart and shut down can't be undone from the phone, so they ask first. */
+    fun choosePower(action: PowerAction) {
+        if (action == PowerAction.RESTART || action == PowerAction.SHUTDOWN) {
+            _uiState.update { it.copy(power = it.power.copy(menuOpen = false, asking = action)) }
+        } else {
+            sendPower(action)
+        }
+    }
+
+    fun confirmPower(yes: Boolean) {
+        val action = _uiState.value.power.asking ?: return
+        if (yes) sendPower(action) else _uiState.update { it.copy(power = it.power.closed()) }
+    }
+
+    private fun sendPower(action: PowerAction) {
+        closePanels()
+        _uiState.update { it.copy(power = it.power.closed()) }
+        if (!sendTransportMessage(PowerMessage(action))) return
+        _uiState.update { it.copy(power = PowerUiState(stage = action.stage, hostname = it.hostname)) }
+        powerWait?.cancel()
+        powerWait = viewModelScope.launch {
+            delay(if (action == PowerAction.LOCK) LOCK_WAIT_MS else POWER_WAIT_MS)
+            endPower(when (action) {
+                PowerAction.LOCK, PowerAction.SLEEP -> action.failure
+                else -> "The PC is still on. An app may be waiting for you there."
+            })
+        }
+    }
+
+    private fun onPowerResult(msg: PowerResultMessage) {
+        val action = PowerAction.of(msg.action) ?: return
+        if (_uiState.value.power.stage != action.stage) return
+        when (msg.result) {
+            // A locked PC stays connected; the others are done when the connection ends.
+            "ok" -> if (action == PowerAction.LOCK) powerWait?.cancel()
+            "other_users" -> endPower("Someone else is signed in too, so the PC has to be " +
+                "${if (action == PowerAction.RESTART) "restarted" else "turned off"} there.")
+            else -> endPower(action.failure)
+        }
+    }
+
+    private fun onLockState(locked: Boolean) {
+        pcLocked = locked
+        val stage = _uiState.value.power.stage
+        if (locked && stage == null) {
+            leaveContext()
+            _uiState.update { it.copy(power = PowerUiState(stage = PowerStage.LOCKED)) }
+        } else if (!locked && stage == PowerStage.LOCKED) {
+            endPower(null)
+        }
+    }
+
+    /** The PC can be controlled (again), unless it is locked. */
+    private fun endPower(message: String?) {
+        _uiState.update { it.copy(power = PowerUiState(stage = PowerStage.LOCKED.takeIf { pcLocked })) }
+        if (message != null) _videoFeedback.tryEmit(message)
+        powerWait?.cancel()
+    }
+
+    private val PowerAction.stage: PowerStage get() = when (this) {
+        PowerAction.LOCK -> PowerStage.LOCKED
+        PowerAction.SLEEP -> PowerStage.GOING_TO_SLEEP
+        PowerAction.RESTART -> PowerStage.RESTARTING
+        PowerAction.SHUTDOWN -> PowerStage.SHUTTING_DOWN
+    }
+
+    private val PowerAction.failure: String get() = when (this) {
+        PowerAction.LOCK -> "The PC didn’t lock."
+        PowerAction.SLEEP -> "The PC didn’t go to sleep."
+        PowerAction.RESTART -> "The PC didn’t restart."
+        PowerAction.SHUTDOWN -> "The PC didn’t shut down."
     }
 
     private fun showJumped(place: String) {
@@ -1400,6 +1545,10 @@ class RemoteViewModel(
         const val TAB_SESSION_DELAY_MS = 400L
         const val VOLUME_CHECK_DELAY_MS = 400L
         const val JUMP_NOTICE_MS = 1800L
+        /** The PC checks for up to 3 s whether it really locked. */
+        const val LOCK_WAIT_MS = 6000L
+        /** Closing every app can take a while; after this, one of them probably waits for the user. */
+        const val POWER_WAIT_MS = 60_000L
         private val VOLUME_KEYS = setOf(MediaAction.VOLUME_UP, MediaAction.VOLUME_DOWN, MediaAction.VOLUME_MUTE)
         const val TAB_GONE = "That tab is no longer playing. Open the list again."
 

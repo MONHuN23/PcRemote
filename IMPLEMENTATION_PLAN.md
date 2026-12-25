@@ -2,7 +2,7 @@
 
 **Single roadmap · v0.2.0 baseline.** Read [AGENTS.md](AGENTS.md) for engineering constraints and [CONTEXT.md](CONTEXT.md) §6 for the v1 protocol. Update this plan and §10 after each milestone. Earlier plans and audit details remain in Git at `423727b`.
 
-**Next work** — Physical phone, PC and TV acceptance, now including [M7.10](#m710--fullscreen-in-any-web-player), fullscreen in any web player, and [M7.11](#m711--media-controls-v2), the new media controls.
+**Next work** — Physical phone, PC and TV acceptance, now including [M7.10](#m710--fullscreen-in-any-web-player), fullscreen in any web player, [M7.11](#m711--media-controls-v2), the new media controls, and [M7.12](#m712--power-button), the Power button.
 
 ## Completed baseline
 
@@ -137,6 +137,13 @@ The approved HTML mockups, full preview and Main controls close-up specify the p
 - [x] **Android** — Main screen and Media panel after the approved "Media controls v2" mockup: quick row under the pad with playback, fullscreen and Jump, list of places and video card on the pad, timeline with drag to seek, app and PC volume with mute, choice of the last quick button (double click or magnifier zoom). See [keyboard-and-ui.md](docs/frontend/keyboard-and-ui.md#media-controls-v2-m711).
 - [x] **Automated gate** — Backend 899 passed with 15 conditional skips. Android 224 passed, with the no-PIN dry-run loopback on. Screens rendered at 412, 360 and 320 dp and in landscape and compared with the mockup.
 - [ ] **Physical acceptance (user)** — On the phone: the list and a jump with fullscreen from each kind of row, dragging the timeline of a long video, both mute buttons, the zoom button (the PC opens the Windows Magnifier at 200 %), landscape. Checked on the Pixel 9a and the PC on 24 December 2026, with test pages and YouTube on three displays. Still open: Videa and Indavideo.
+
+### M7.12 — Power button
+
+- [x] **Windows** — `auth_ok.power`, `power`, `power_result`, `lock_state` (`CONTEXT.md` §6). Never forces apps to close. See [power.md](docs/backend/power.md).
+- [x] **Android** — Header with icons only, Power menu, question before Restart and Shut down, and a notice on the pad while the PC is locked, asleep or off, after the approved mockup. See [keyboard-and-ui.md](docs/frontend/keyboard-and-ui.md#power-menu-m712).
+- [x] **Automated gate** — Backend 942 passed with 16 conditional skips. Android 242 passed, with the no-PIN dry-run loopback on. Screens rendered at 412 and 320 dp, in landscape and with double text size, and compared with the mockup.
+- [ ] **Physical acceptance (user)** — Each of the four actions on the PC, unlocking it again, a shutdown that an app with unsaved work holds up, waking from sleep, and the reconnect after a restart.
 
 ### M7.10 — Fullscreen in any web player
 

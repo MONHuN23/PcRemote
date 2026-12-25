@@ -32,6 +32,8 @@ val DisabledInk = Color(0xFF8390A8)
 val Selected = Color(0xFF1D3658)
 val OnSelected = TextPrimary
 val OnAccent = Color(0xFF07172B)
+/** Text on a red button. */
+val OnDanger = Color(0xFF2C060B)
 val PressBlue = Color(0xFF4898ED)
 val HintDot = Color(0xFF64D2FF)
 val PanelSurface = Color(0xFF151A24)
@@ -92,7 +94,7 @@ private val PcRemoteDarkColorScheme = darkColorScheme(
     outline = FieldEdge,
     outlineVariant = SlateBorder,
     error = StatusErrorColor,
-    onError = Color(0xFF2C060B),
+    onError = OnDanger,
     errorContainer = SlateSurfaceVariant,
     onErrorContainer = StatusErrorColor,
 )

@@ -149,6 +149,10 @@ class MainActivity : ComponentActivity() {
                                 onVideoKey = { viewModel.sendVideoKey(it, session) },
                                 onToggleMedia = viewModel::toggleMediaSheet,
                                 onToggleDisplays = viewModel::toggleDisplaySheet,
+                                onTogglePower = viewModel::togglePowerMenu,
+                                onPower = viewModel::choosePower,
+                                onConfirmPower = viewModel::confirmPower,
+                                onReconnect = viewModel::reconnect,
                                 mediaPanel = { cards, place ->
                                     MediaSheet(
                                         media = uiState.media,

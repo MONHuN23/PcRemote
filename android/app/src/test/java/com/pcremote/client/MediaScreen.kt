@@ -2,6 +2,7 @@ package com.pcremote.client
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import com.pcremote.client.data.MediaVolumeTarget
@@ -61,8 +62,9 @@ class MediaScreen {
 }
 
 /** Draws the app's window into build/reports/tests/screenshots, which CI uploads. */
-fun ComponentActivity.saveScreenshot(name: String) {
-    val view = window.decorView
+fun ComponentActivity.saveScreenshot(name: String) = saveScreenshot(window.decorView, name)
+
+fun saveScreenshot(view: View, name: String) {
     val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
     view.draw(Canvas(bitmap))
     val out = File("build/reports/tests/screenshots/$name.png")

@@ -117,19 +117,20 @@ internal val UiState.hostname get() = when (val c = connectionState) {
     is ConnectionState.PinRequired -> c.hostname
     is ConnectionState.NoPinConfirmation -> c.hostname
     else -> null
-} ?: currentHost
+} ?: power.hostname ?: currentHost
 
 @Composable
-internal fun ConnectionStatus(state: ConnectionState, label: String = state.status, singleLine: Boolean = false) {
-    val color = when (state) {
+internal fun ConnectionStatus(state: ConnectionState, label: String = state.status, singleLine: Boolean = false,
+    color: Color? = null) {
+    val ink = color ?: when (state) {
         is ConnectionState.Connected -> StatusConnectedColor
         ConnectionState.ReplacedElsewhere -> StatusErrorColor
         ConnectionState.Disconnected -> TextSecondary
         else -> StatusConnectingColor
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(8.dp).background(color, androidx.compose.foundation.shape.CircleShape))
-        Text(label, Modifier.padding(start = 4.dp), color = color, style = Detail,
+        Box(Modifier.size(8.dp).background(ink, androidx.compose.foundation.shape.CircleShape))
+        Text(label, Modifier.padding(start = 4.dp), color = ink, style = Detail,
             maxLines = if (singleLine) 1 else Int.MAX_VALUE,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }

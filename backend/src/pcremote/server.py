@@ -15,6 +15,7 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
@@ -45,6 +46,7 @@ from .input_backend import InputBackend
 from .clipboard import Clipboard, ClipboardWorker
 from .media import MediaController, VideoWindow, fullscreen_reply
 from .net_policy import is_local_peer
+from .power import PowerControl, PowerProvider
 from .protocol import (
     PROTOCOL_VERSION,
     AuthMessage,
@@ -74,6 +76,7 @@ from .protocol import (
     MoveMessage,
     PingMessage,
     PongMessage,
+    PowerMessage,
     ProtocolError,
     RenameDisplayMessage,
     SetDisplayConfigMessage,
@@ -138,7 +141,8 @@ def peer_ip(connection: ServerConnection) -> str:
 
 # Answered by a background task, because Windows may take seconds.
 BACKGROUND_MESSAGES = (ClipboardGetMessage, ClipboardSetMessage, MediaSessionMessage,
-                       GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage)
+                       GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage,
+                       PowerMessage)
 
 
 _Located = TypeVar("_Located", MediaSession, BrowserTab)
@@ -202,6 +206,7 @@ class PcRemoteServer:
         clipboard: Clipboard | None = None,
         media: MediaController | None = None,
         displays: DisplayProvider | None = None,
+        power: PowerProvider | None = None,
         throttle: AuthThrottle | None = None,
     ) -> None:
         if config.auth_enabled and not config.pin:
@@ -234,6 +239,7 @@ class PcRemoteServer:
         self.media = media or MediaController(None)
         # No provider = multi-monitor control not offered ("available": false).
         self.displays = displays
+        self.power = PowerControl(power)
         self._levels: dict[type, dict[str, SetBrightnessMessage | SetAppVolumeMessage]] = {}
         self.locked_display: str | None = None  # id the cursor is locked to (this session)
         self.display_guard = DisplayChangeGuard(displays, on_auto_revert=self._display_auto_reverted)
@@ -479,7 +485,8 @@ class PcRemoteServer:
         session_id = secrets.token_hex(4)
         log.info("authenticated %s (%r) session=%s", conn.remote_address,
                  client_name or "unnamed", session_id)
-        await self._send(conn, AuthOkMessage(session_id, self._clipboard_owner is conn))
+        await self._send(conn, AuthOkMessage(session_id, self._clipboard_owner is conn, self.power.actions))
+        self._spawn(self.power.watch(lambda: self.active is conn, partial(self._send_to_active, conn)))
         if undo_display_change and self.display_guard.pending:
             # The restore can take seconds (TV): never make the new phone wait for it.
             self._spawn(self._undo_display_change(conn))
@@ -530,6 +537,9 @@ class PcRemoteServer:
                 if isinstance(msg, MediaSessionMessage):
                     # Cross-process calls (up to seconds for a hung app): never block input.
                     self._spawn(self._media_request(conn, msg))
+                    continue
+                if isinstance(msg, PowerMessage):
+                    self._spawn(self.power.run(msg.action, partial(self._send_to_active, conn)))
                     continue
                 if isinstance(msg, (SetDisplayConfigMessage, ConfirmDisplayChangeMessage)):
                     self._spawn(self._display_change_request(conn, msg))
@@ -1182,6 +1192,10 @@ class PcRemoteServer:
         task = asyncio.create_task(coro)
         self._bg.add(task)
         task.add_done_callback(self._bg.discard)
+
+    async def _send_to_active(self, conn: ServerConnection, msg: ServerMessage) -> None:
+        if self.active is conn:
+            await self._send_quietly(conn, msg)
 
     async def _send_quietly(self, conn: ServerConnection, msg: ServerMessage) -> None:
         try:

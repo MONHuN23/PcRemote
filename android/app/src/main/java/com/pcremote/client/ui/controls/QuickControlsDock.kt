@@ -36,6 +36,7 @@ fun QuickControlsDock(
     /** A PC text field is focused but the keyboard didn't pop up (Manual / Smart mode): show a dot. */
     keyboardHint: Boolean = false,
     muted: Boolean = false,
+    keyboardEnabled: Boolean = true,
 ) {
     val haptic = LocalHapticFeedback.current
     fun send(message: ClientMessage): Boolean {
@@ -74,7 +75,7 @@ fun QuickControlsDock(
         Box(group) {
             ButtonGroup(Modifier.fillMaxWidth(), height) {
                 GroupButton("Keyboard", Glyphs.Keyboard, Modifier.weight(1f).testTag("btn_keyboard")
-                    .semantics { if (badge) stateDescription = "PC text field focused" }, !blocked,
+                    .semantics { if (badge) stateDescription = "PC text field focused" }, keyboardEnabled && !blocked,
                     chosen = isKeyboardOpen) { onToggleKeyboard(); true }
             }
             if (badge) Box(Modifier.align(Alignment.TopEnd).padding(10.dp).size(8.dp)

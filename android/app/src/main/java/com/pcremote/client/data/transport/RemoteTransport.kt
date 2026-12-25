@@ -1,6 +1,7 @@
 package com.pcremote.client.data.transport
 
 import com.pcremote.client.protocol.ClientMessage
+import com.pcremote.client.protocol.PowerAction
 import com.pcremote.client.protocol.ServerMessage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,6 +15,8 @@ sealed interface ConnectionState {
         val sessionId: String,
         val pinAuthenticated: Boolean = false,
         val clipboardText: Boolean = false,
+        /** What the Power menu can offer; empty = no Power button. */
+        val power: List<PowerAction> = emptyList(),
     ) : ConnectionState
     data class PinRequired(val hostname: String? = null, val errorMessage: String? = null) : ConnectionState
     /** A PC we have a PIN for says it needs none: nothing is sent until the user agrees. */
