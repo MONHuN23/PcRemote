@@ -194,6 +194,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
      "session_id": "f47ac10b"
    }
    ```
+   Optional `power` *(M7.12)*: the power actions this PC offers, e.g. `["lock","sleep","restart","shutdown"]` (§6.4 item 17). Missing on older PCs and when the PC offers none; clients then show no Power button. Ignore unknown names.
    *(On wrong PIN: server delays 500 ms, sends `error` with `"code": "AUTH_FAILED"`, and closes with WebSocket code `4001` after 3 failed attempts or auth timeout. Wrong PINs are also counted across connections: an address that must wait gets the same code, a `message` with the remaining seconds, and `4001`, even for the right PIN.)*
 
 ### 6.4 Client -> Server Input & Control Messages
@@ -402,6 +403,15 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    }
    ```
 
+17. **Power (`power`)** *(M7.12; optional, backward compatible)*
+
+   `{"type":"power","action":"shutdown"}`
+
+   * `action` = `"lock"`, `"sleep"`, `"restart"` or `"shutdown"`. Send only what `auth_ok` offered in `power`. Clients ask the user before `restart` and `shutdown`; the PC does not ask again.
+   * The PC never closes apps by force, so an app with unsaved work can stop a restart or shutdown.
+   * The PC answers with `power_result` (§6.5 item 7). One command runs at a time.
+   * It needs no more than a logged-in session, like all input. With the PIN turned off, any device on the home network can send it.
+
 ### 6.5 Server -> Client Status & Error Messages
 
 **Clipboard results.** Only a successful get includes text. Other results are disabled, empty, not_text, too_large, busy or failed with no payload. Use generic validation errors for malformed frames. UNKNOWN_TYPE disables transfers for this session. Ignore unmatched or late replies. Timeout cannot establish whether a write happened.
@@ -518,6 +528,20 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    }
    ```
 
+7. **Power result (`power_result`)** *(M7.12; reply to `power`)*
+
+   `{"type":"power_result","action":"shutdown","result":"ok"}`
+
+   * `result`: `"ok" | "failed" | "other_users" | "busy" | "unavailable"`. `other_users`: someone else is signed in too, so Windows refused.
+   * `ok` for `restart` and `shutdown` means that Windows accepted it. The PC is only off once the connection ends. If it stays, an app is holding it up.
+   * `ok` for `lock` comes after the PC is really locked. `ok` for `sleep` comes just before the PC goes to sleep, and `failed` may follow.
+
+8. **Lock state (`lock_state`)** *(M7.12)*
+
+   `{"type":"lock_state","locked":true}`
+
+   Sent when the PC gets locked or unlocked, from the phone or at the PC, and right after `auth_ok` if it is already locked. Windows takes no input from PcRemote while it is locked.
+
 ### 6.6 Mock Backend & Independent Testing Strategy
 * **Backend `--dry-run` Mode:** `python -m pcremote --dry-run` runs the full UDP discovery + WebSocket server using `LoggingMockInputController` instead of `Win32InputController`, allowing automated integration tests and Android emulator testing on the developer's PC without hijacking the physical cursor.
 * **Android `LoopbackMockTransport`:** Implements the `RemoteTransport` Kotlin interface entirely in-memory so Compose UI tests and offline UI development can exercise discovery, PIN pairing, gesture dispatch, and reconnection flows before connecting to a live Windows host.
@@ -603,6 +627,8 @@ PcRemote/
 ---
 
 ## 10. Current Project Status
+
+**M7.12 — Power button (25 December 2026).** The phone's header has a Power button with Lock, Sleep, Restart and Shut down, after the approved mockup. Restart and Shut down ask first. The header buttons are icons only, so the PC's full name fits. Additive wire changes (§6): `auth_ok.power`, `power`, `power_result`, `lock_state`. Older PCs show no Power button. Checked with automated tests, rendered screens and the dry-run server. Not yet tried on a real phone and PC.
 
 **M7.11 — Media controls v2 (24 December 2026).** The phone's main screen and Media panel follow the approved "Media controls v2" mockup: one row under the pad with playback, fullscreen and Jump, a list of places and a video card that open on the pad, a draggable timeline, a mute button for one app and mute states that stay visible. Additive wire changes (§6): `fullscreen` also works on `jump`, `set_app_volume.muted`, `app_muted`, `system_muted`, and `seek` accepts up to one day. Older PCs and phones keep working without them. Checked with automated tests, rendered screens and the dry-run server. Not yet tried on a real phone and PC.
 

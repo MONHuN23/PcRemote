@@ -14,6 +14,8 @@
 | `JumpTabsTest.kt`, `JumpListTest.kt` | `M7.9` | `list_tabs` / `jump_tab` / `media_tabs` JSON; asking when the list opens or the players change; 4 s limit; pin and follow-up query after a jump; error texts; an older PC. The list itself in every state, both taps, and pictures of it (`build/reports/tests/screenshots/jump-*.png`) |
 | `MediaControlTest.kt`, `MediaSheetTest.kt`, `MediaPolishTest.kt` | `M7.11` | drag to seek from where the video is now; mute states shown at once and checked on the PC; zoom on / off; the video card; the app volume hidden or shown; targets |
 | `MediaScreenshotTest.kt` (host: `MediaScreen.kt`) | `M7.11` | main screen and Media panel in every state at 412, 360 and 320 dp and in landscape (`build/reports/tests/screenshots/main*.png`, `media*.png`) |
+| `PowerMenuTest.kt` | `M7.12` | asking first; shutting down → off only when the connection ends; an app that stops it; refusals; lock and unlock; sleep and restart; Reconnect; the menu and the other panels; JSON |
+| `PowerScreenTest.kt` | `M7.12` | the menu, question and notices as a user meets them, no input while locked, an older PC; renders at 412 and 320 dp, in landscape and with double text size (`power-*.png`) |
 | `RemoteViewModelTest.kt` | `M3.2`, `M3.6` | Discovery deduplication; saved-server auto-connect on launch; wrong-PIN (`4001`) prompt; session replaced (`4002`) stop-retry; manual IP fallback; sensitivity `config` dispatch |
 | Compose UI Tests | `M3.4`, `M3.5` | Quick controls tap & hold auto-repeat via `LoopbackMockTransport`; Compose-mode batch send + Enter-after-send switch state; Backspace/arrow hold auto-repeat (stops on release or real drag, survives small drift); Live Keystroke sentinel diffing; shortcut pill `key`+`modifiers` payloads |
 

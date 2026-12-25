@@ -9,11 +9,14 @@ import com.pcremote.client.protocol.DisplaysMessage
 import com.pcremote.client.protocol.ErrorMessage
 import com.pcremote.client.protocol.FocusMessage
 import com.pcremote.client.protocol.HelloMessage
+import com.pcremote.client.protocol.LockStateMessage
 import com.pcremote.client.protocol.MediaStateMessage
 import com.pcremote.client.protocol.MediaTabsMessage
 import com.pcremote.client.protocol.MoveMessage
 import com.pcremote.client.protocol.PingMessage
 import com.pcremote.client.protocol.PongMessage
+import com.pcremote.client.protocol.PowerAction
+import com.pcremote.client.protocol.PowerResultMessage
 import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.protocol.ProtocolJson
 import com.pcremote.client.protocol.ScrollMessage
@@ -369,6 +372,7 @@ class OkHttpWebSocketTransport(
                             sessionId = msg.sessionId,
                             pinAuthenticated = requiresPin,
                             clipboardText = requiresPin && msg.clipboardText,
+                            power = msg.power.mapNotNull(PowerAction::of).distinct(),
                         )
                         startPingLocked(webSocket)
                     }
@@ -376,7 +380,7 @@ class OkHttpWebSocketTransport(
                     is PongMessage -> pingSentAtMs = null
 
                     is ClipboardResultMessage, is FocusMessage, is MediaStateMessage,
-                    is MediaTabsMessage, is DisplaysMessage,
+                    is MediaTabsMessage, is DisplaysMessage, is PowerResultMessage, is LockStateMessage,
                     is com.pcremote.client.protocol.DisplayChangePendingMessage -> Unit
                 }
                 _incomingMessages.tryEmit(gen to msg)

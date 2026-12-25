@@ -3,6 +3,7 @@ package com.pcremote.client.ui.touchpad
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -14,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
@@ -23,6 +25,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.ui.*
+import com.pcremote.client.ui.power.PowerStage
 import com.pcremote.client.ui.theme.*
 
 /** 64 dp, or 48 dp where the window is short. */
@@ -40,44 +43,53 @@ internal fun TopStatusBar(
     displays: DisplayUiState,
     isDisplaysOpen: Boolean,
     onToggleDisplays: () -> Unit,
+    powerStage: PowerStage?,
+    isPowerOpen: Boolean,
+    onTogglePower: () -> Unit,
 ) {
-    val connected = connectionState is ConnectionState.Connected
+    val connected = connectionState is ConnectionState.Connected && powerStage == null
     Row(Modifier.height(height).fillMaxWidth().padding(start = 12.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        PcStatus(connectionState, currentHost, onOpenConnectionSheet, Modifier.weight(1f))
+        PcStatus(connectionState, powerStage, currentHost, onOpenConnectionSheet, Modifier.weight(1f))
         if (connected && (displays.hasChoice || displays.locked != null)) {
             DisplaysButton(displays, isDisplaysOpen, onToggleDisplays)
         }
-        val ink = if (isMediaOpen) OnSelectedBlue else TextPrimary
-        Row(
-            Modifier.height(48.dp).widthIn(min = 48.dp).clip(RoundedCornerShape(24.dp))
-                .clickable(role = Role.Button, onClick = onToggleMedia).testTag("btn_media")
-                .semantics { selected = isMediaOpen }.padding(vertical = 2.dp)
-                .background(if (isMediaOpen) Selected else Color.Transparent, RoundedCornerShape(22.dp))
-                .padding(horizontal = 12.dp),
-            Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
-        ) {
-            Icon(Glyphs.Media, null, Modifier.size(22.dp), ink)
-            Text("Media", color = ink, style = Control, maxLines = 1, softWrap = false)
-        }
+        HeaderButton("Media", Glyphs.Media, isMediaOpen, Modifier.testTag("btn_media"), onToggleMedia)
         ActionTile("Settings", Modifier.testTag("btn_settings"), Icons.Outlined.Settings,
             flat = true, click = onOpenSettingsSheet)
+        if (connected && connectionState.power.isNotEmpty()) {
+            HeaderButton("Power", Glyphs.Power, isPowerOpen, Modifier.testTag("btn_power"), onTogglePower)
+        }
+    }
+}
+
+/** Opens and closes a panel. Icons only, so that the PC's name fits. */
+@Composable
+private fun HeaderButton(name: String, icon: ImageVector, open: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.size(48.dp).clip(CircleShape).background(if (open) Selected else Color.Transparent)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = name; selected = open },
+        Alignment.Center,
+    ) {
+        Icon(icon, null, Modifier.size(22.dp), if (open) OnSelectedBlue else TextPrimary)
     }
 }
 
 @Composable
-private fun PcStatus(state: ConnectionState, host: String?, onClick: () -> Unit, modifier: Modifier) {
+private fun PcStatus(state: ConnectionState, power: PowerStage?, host: String?, onClick: () -> Unit, modifier: Modifier) {
     val measure = widths(Detail)
+    val status = power?.status ?: state.status
     BoxWithConstraints(modifier.fillMaxHeight().testTag("connection_status_badge")
         .clickable(role = Role.Button, onClick = onClick)
-        .semantics { contentDescription = listOfNotNull(state.status, host).joinToString(", ") }
+        .semantics { contentDescription = listOfNotNull(status, host).joinToString(", ") }
         .padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
         val showHost = host != null && LocalDensity.current.fontScale <= 1.3f
-        if (showHost || measure(state.status) + 12.dp <= maxWidth) Column {
+        if (showHost || measure(status) + 12.dp <= maxWidth) Column {
             if (showHost) Text(host.orEmpty(), style = Action.copy(lineHeight = Control.lineHeight, fontWeight = FontWeight.SemiBold),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            ConnectionStatus(state, singleLine = true)
-        } else Icon(when (state) {
+            ConnectionStatus(state, status, singleLine = true, color = if (power != null) StatusConnectingColor else null)
+        } else Icon(if (power != null) Glyphs.Power else when (state) {
             is ConnectionState.Connected -> Icons.Default.CheckCircle
             is ConnectionState.PinRequired -> Icons.Default.Lock
             is ConnectionState.NoPinConfirmation -> Icons.Default.LockOpen

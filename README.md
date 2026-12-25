@@ -22,6 +22,7 @@ PcRemote is made for a PC that is connected to a TV. You sit on the couch, and y
 | 🎯 **[Jump to media](#jump-to-media)** | See what is playing on the PC and go there with one tap |
 | 🔊 **[Volume](#volume-and-zoom)** | Change the volume of the whole PC or only the playing app |
 | 🖥️ **[Displays](#displays)** | Move the cursor between monitors, set brightness, turn screens on and off |
+| 🔌 **[Power](#power)** | Lock, sleep, restart or shut down the PC |
 | 🔒 **[Private](#connection-and-security)** | Works only on your local network, protected by a PIN |
 
 ## Features
@@ -82,6 +83,12 @@ The tab list works with Chromium browsers such as Brave, Chrome and Edge.
 * **Switch displays.** Extend to all screens, use only one, change the main display or turn one off. If you do not confirm, the PC goes back to the previous setup after 15 seconds.
 * **Nicknames.** Give monitors names you recognise, such as "Living room TV".
 
+### Power
+
+* **Lock, sleep, restart or shut down.** The Power button is in the top corner. Restart and shut down ask first.
+* **Unsaved work is safer.** PcRemote never forces apps to close. If one still wants to save something, the PC stays on and the phone tells you.
+* **Turning it back on happens at the PC.** The phone cannot unlock, wake or start it. After a restart, sign in to Windows and the phone connects again if PcRemote starts with Windows.
+
 ### Connection and security
 
 * **Finds your PC automatically.** You can also enter the address by hand.
@@ -108,6 +115,7 @@ You need a **Windows 10 or 11** PC and a phone with **Android 8.0 or newer**, bo
 * **Administrator windows.** Windows does not let PcRemote control apps that run as administrator, such as Task Manager, or permission prompts. Start `PcRemote.exe` as administrator only if you need this.
 * **Fullscreen.** Some free video sites open an ad on the first press, so you may need to tap again. A few players do not support it at all.
 * **Jump to media.** Firefox tabs are not listed, and paused videos in background tabs may be missing.
+* **Sleep.** PCs that only have Modern Standby, such as many new laptops, do not offer it. The phone then shows no Sleep.
 * **Brightness.** Many TVs do not support it. The slider is then hidden.
 * **3D games.** Some games ignore the cursor position. Set `"mouse_mode": "relative_raw"` in `config.json` for them.
 

@@ -24,6 +24,7 @@ from .display_backend import DisplayProvider, MockDisplayController
 from .focus import FocusProbe
 from .input_backend import InputBackend, LoggingMockInputController
 from .media import DemoMediaProvider, MediaController, MediaProvider
+from .power import MockPower, PowerProvider
 from .server import PcRemoteServer
 from .tray import start_tray
 
@@ -108,6 +109,21 @@ def build_display_provider(cfg: ServerConfig) -> DisplayProvider | None:
         return None
 
 
+def build_power_provider(cfg: ServerConfig) -> PowerProvider | None:
+    """Lock, sleep, restart, shut down: only logged for ``--dry-run``, else Win32."""
+    if cfg.dry_run:
+        return MockPower()
+    if sys.platform != "win32":
+        return None
+    from .win32_power import Win32Power
+
+    try:
+        return Win32Power()
+    except (AttributeError, OSError) as exc:
+        log.warning("power control unavailable: %s", exc)
+        return None
+
+
 async def run(
     cfg: ServerConfig,
     backend: InputBackend,
@@ -131,7 +147,8 @@ async def run(
         clipboard = WindowsClipboard()
     server = PcRemoteServer(cfg, backend, focus_probe_factory=build_focus_probe_factory(cfg),
                             clipboard=clipboard, media=build_media_controller(cfg),
-                            displays=build_display_provider(cfg), throttle=AUTH_THROTTLE)
+                            displays=build_display_provider(cfg),
+                            power=build_power_provider(cfg), throttle=AUTH_THROTTLE)
     await server.start()
     discovery = None
     tray = None

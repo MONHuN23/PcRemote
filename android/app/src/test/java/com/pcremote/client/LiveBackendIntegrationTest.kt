@@ -22,7 +22,11 @@ import com.pcremote.client.protocol.MediaMessage
 import com.pcremote.client.protocol.MediaSessionAction
 import com.pcremote.client.protocol.MediaSessionMessage
 import com.pcremote.client.protocol.MediaStateMessage
+import com.pcremote.client.protocol.LockStateMessage
 import com.pcremote.client.protocol.MediaTabsMessage
+import com.pcremote.client.protocol.PowerAction
+import com.pcremote.client.protocol.PowerMessage
+import com.pcremote.client.protocol.PowerResultMessage
 import com.pcremote.client.protocol.MouseButton
 import com.pcremote.client.protocol.MoveMessage
 import com.pcremote.client.protocol.PingMessage
@@ -255,6 +259,20 @@ class LiveBackendIntegrationTest {
             val resetTv = reset.displays.single { it.id == tv.id }
             assertNull(resetTv.nickname)
             assertEquals(tv.name, resetTv.label)
+
+            // Power menu: the dry run only notes the command, and says that the PC is locked.
+            assertEquals(PowerAction.entries, connected.power)
+            val lockState = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<LockStateMessage>().first() }
+            }
+            for (action in listOf(PowerAction.LOCK, PowerAction.RESTART)) {
+                val result = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<PowerResultMessage>().first() }
+                }
+                assertTrue(transport.send(PowerMessage(action)))
+                assertEquals(PowerResultMessage(action.name.lowercase(), "ok"), result.await())
+            }
+            assertTrue(lockState.await().locked)
 
             transport.disconnect()
             val disconnected = withTimeout(3_000L) {

@@ -346,6 +346,32 @@ data class SetAppVolumeMessage(
 ) : ClientMessage
 
 @Serializable
+enum class PowerAction {
+    @SerialName("lock")
+    LOCK,
+
+    @SerialName("sleep")
+    SLEEP,
+
+    @SerialName("restart")
+    RESTART,
+
+    @SerialName("shutdown")
+    SHUTDOWN,
+    ;
+
+    companion object {
+        /** The action with this name on the wire; null = one a newer PC knows. */
+        fun of(name: String): PowerAction? = entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+    }
+}
+
+/** Only for the actions in [AuthOkMessage.power]; answered with [PowerResultMessage]. */
+@Serializable
+@SerialName("power")
+data class PowerMessage(val action: PowerAction) : ClientMessage
+
+@Serializable
 sealed interface ServerMessage
 
 @Serializable
@@ -365,6 +391,9 @@ data class AuthOkMessage(
     val sessionId: String,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("clipboard_text") val clipboardText: Boolean = false,
+    /** The power actions the PC offers, by wire name; empty on an older PC. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val power: List<String> = emptyList(),
 ) : ServerMessage
 
 @Serializable
@@ -539,6 +568,19 @@ data class DisplayInfo(
 ) {
     val label: String get() = nickname ?: name
 }
+
+/**
+ * Windows accepted a power command ("ok") or not ("failed", "other_users", "busy", "unavailable").
+ * An app with unsaved work can still stop an accepted restart or shutdown.
+ */
+@Serializable
+@SerialName("power_result")
+data class PowerResultMessage(val action: String, val result: String) : ServerMessage
+
+/** The PC was locked or unlocked, from the phone or at the PC. */
+@Serializable
+@SerialName("lock_state")
+data class LockStateMessage(val locked: Boolean) : ServerMessage
 
 /** A display change was applied; the PC reverts it in [seconds] unless it is confirmed. */
 @Serializable

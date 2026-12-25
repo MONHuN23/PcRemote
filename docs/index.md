@@ -28,6 +28,7 @@
 | [backend/focus.md](backend/focus.md) | `focus_rules.py`, `focus.py`, `win32_focus.py` | Text-field focus detection (UI Automation + caret) and the M5.1 smart rules (click inside the field / address-bar shortcut = `"open"`, script focus = `"hint"`; Off / Manual / Smart modes) behind the `focus` message |
 | [backend/media.md](backend/media.md) | `media.py`, `win32_media.py`, `browser_tabs.py`, `win32_tab_list.py`, `fullscreen_button.py`, `fullscreen_flow.py`, `win32_page.py` | Browser/app video control (play/pause, ±15 s, next/previous) through Windows media sessions (`media_session` / `media_state`); Jump to a browser tab with sound (`media_tabs`) |
 | [backend/display.md](backend/display.md) | `display_backend.py`, `win32_display.py` | M5.2 multi-monitor: display list by name (CCD + `GetMonitorInfoW`), cursor jump to a display, cursor lock (software clamp) behind `get_displays` / `focus_display` / `displays` |
+| [backend/power.md](backend/power.md) | `power.py`, `win32_power.py` | M7.12 lock, sleep, restart and shut down, and whether the PC is locked (`power` / `power_result` / `lock_state`) |
 | [backend/testing.md](backend/testing.md) | `backend/tests/test_*.py` | Mock-first test strategy, required test files and coverage checklist per milestone |
 | [backend/release.md](backend/release.md) | `.github/workflows/backend.yml`, `backend/packaging/pcremote_exe.py`, `backend/packaging/make_icon.py` | CI tests, PyInstaller `PcRemote.exe` build (windowed), and how to cut a GitHub Release (`v*` tag) |
 

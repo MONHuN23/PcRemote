@@ -64,6 +64,15 @@ While connected in the foreground, the app polls the PC for media state: every 1
 * **Jump to this tab** (or player) moves the cursor there. **Video** opens the video card on the pad (`VideoCard`): fullscreen and Windows Magnifier.
 * `VolumeSection`: **Whole PC** (the volume keys) or only the playing app (a slider). The app's mute button needs `app_muted`, the PC's mute state needs `system_muted`. A tap shows the new state at once, and the PC is asked 0.4 s later.
 
+### Power menu (M7.12)
+
+`ui/power/PowerMenu.kt`, `PowerUiState` in `RemoteViewModel.kt`. The header (`TopStatusBar.kt`) shows only icons, so the PC's name has room. **Power** is at the right end while the PC offers at least one action in `auth_ok`.
+
+* The menu lists what the PC offers: **Lock**, **Sleep**, **Restart**, **Shut down**. The last two ask first. A tap beside it, Back, or another panel closes it.
+* After a command a notice (`PowerStage`) takes the place of the touchpad's content, and the dock is off. "Shutting down" becomes "Off", and "Going to sleep" becomes "Asleep", only when the connection really ends. If the PC is still there after 60 s, the remote comes back with a message that an app may be waiting.
+* **Locked** also appears when the PC gets locked in another way (`lock_state`), and goes away when someone signs in.
+* The app keeps trying to connect in the background, and a new connection clears the notice. **Reconnect** clears it and tries at once.
+
 ### Jump list (`ui/media/JumpList.kt`)
 
 The same list opens on the pad and in the Media panel. Tapping a row makes it the controlled player and moves the cursor there. The frame button at its end also makes the video fullscreen, for tabs and since M7.11 for players too. `MediaUiState.jumpRows()` puts both kinds in one list.

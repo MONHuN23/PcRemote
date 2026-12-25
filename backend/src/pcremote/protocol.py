@@ -48,6 +48,8 @@ DISPLAY_RESULTS = frozenset({
 DISPLAY_CHANGE_ACTIONS = frozenset({"only", "extend_all", "set_primary", "disable"})
 DISPLAY_CHANGE_ID_ACTIONS = frozenset({"only", "set_primary", "disable"})  # need a display id
 DISPLAY_REVERT_SECONDS = 15
+POWER_ACTIONS = frozenset({"lock", "sleep", "restart", "shutdown"})
+POWER_RESULTS = frozenset({"ok", "failed", "other_users", "busy", "unavailable"})
 JUMP_DETAILS = frozenset({"tab_activated", "focused", "window_only", "focus_denied", "cursor_only"})
 # Phone keyboard popup modes, least to most automatic (order matters: see focus_rules).
 KEYBOARD_POPUP_MODES = ("disabled", "manual", "smart")
@@ -229,13 +231,18 @@ class ClipboardSetMessage:
     text: str = field(repr=False)
 
 
+@dataclass(frozen=True)
+class PowerMessage:
+    action: str
+
+
 ClientMessage = Union[
     ClipboardGetMessage, ClipboardSetMessage,
     AuthMessage, MoveMessage, ClickMessage, MouseButtonMessage, ScrollMessage,
     TextMessage, KeyMessage, MediaMessage, ConfigMessage, PingMessage,
     MediaSessionMessage, GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage,
     SetBrightnessMessage, SetAppVolumeMessage, SetDisplayConfigMessage,
-    ConfirmDisplayChangeMessage,
+    ConfirmDisplayChangeMessage, PowerMessage,
 ]
 
 # ---- server -> client ----------------------------------------------------
@@ -251,6 +258,7 @@ class HelloMessage:
 class AuthOkMessage:
     session_id: str
     clipboard_text: bool = False
+    power: tuple[str, ...] = ()  # the power actions this PC offers
 
 
 @dataclass(frozen=True)
@@ -389,8 +397,23 @@ class DisplayChangePendingMessage:
     seconds: int
 
 
+@dataclass(frozen=True)
+class PowerResultMessage:
+    """``"ok"`` for restart and shut down only means that Windows accepted it: an app can still stop it."""
+
+    action: str
+    result: str
+
+
+@dataclass(frozen=True)
+class LockStateMessage:
+    """The PC was locked or unlocked. Nobody can control it from the phone while it is locked."""
+
+    locked: bool
+
+
 ServerMessage = Union[
-    DisplayChangePendingMessage,
+    DisplayChangePendingMessage, PowerResultMessage, LockStateMessage,
     ClipboardResultMessage,
     HelloMessage, AuthOkMessage, PongMessage, ErrorMessage, FocusMessage, MediaStateMessage,
     MediaTabsMessage, DisplaysMessage,
@@ -678,6 +701,7 @@ _PARSERS: dict[str, Callable[[dict[str, Any]], ClientMessage]] = {
     "set_display_config": _p_set_display_config,
     "confirm_display_change": lambda d: ConfirmDisplayChangeMessage(_bool(d, "keep", True)),
     "focus_display": _p_focus_display, "rename_display": _p_rename_display,
+    "power": lambda d: PowerMessage(_choice(d, "action", POWER_ACTIONS, "power action")),
 }
 
 
@@ -760,7 +784,8 @@ def serialize_server_message(msg: ServerMessage) -> str:
                        "hostname": msg.hostname, "auth_required": msg.auth_required})
     if isinstance(msg, AuthOkMessage):
         return _dumps({"type": "auth_ok", "session_id": msg.session_id,
-                       **({"clipboard_text": True} if msg.clipboard_text else {})})
+                       **({"clipboard_text": True} if msg.clipboard_text else {}),
+                       **({"power": list(msg.power)} if msg.power else {})})
     if isinstance(msg, ClipboardResultMessage):
         payload = {"type": "clipboard_result", "request_id": msg.request_id, "result": msg.result}
         if msg.result == "ok" and msg.text is not None:
@@ -793,6 +818,10 @@ def serialize_server_message(msg: ServerMessage) -> str:
                        "tabs": [_browser_tab_dict(t) for t in msg.tabs]})
     if isinstance(msg, DisplayChangePendingMessage):
         return _dumps({"type": "display_change_pending", "seconds": msg.seconds})
+    if isinstance(msg, PowerResultMessage):
+        return _dumps({"type": "power_result", "action": msg.action, "result": msg.result})
+    if isinstance(msg, LockStateMessage):
+        return _dumps({"type": "lock_state", "locked": msg.locked})
     if isinstance(msg, DisplaysMessage):
         out = {"type": "displays", "available": msg.available,
                "displays": [_display_dict(d) for d in msg.displays],
@@ -868,6 +897,8 @@ def serialize_client_message(msg: ClientMessage) -> str:
                        **({"muted": msg.muted} if msg.muted is not None else {})})
     if isinstance(msg, RenameDisplayMessage):
         return _dumps({"type": "rename_display", "id": msg.id, "name": msg.name})
+    if isinstance(msg, PowerMessage):
+        return _dumps({"type": "power", "action": msg.action})
     raise TypeError(f"Not a client message: {type(msg).__name__}")
 
 
@@ -884,7 +915,7 @@ def parse_server_message(raw: str) -> ServerMessage:
         if t == "hello":
             return HelloMessage(hostname=d["hostname"], auth_required=d["auth_required"], version=d["version"])
         if t == "auth_ok":
-            return AuthOkMessage(d["session_id"], d.get("clipboard_text") is True)
+            return AuthOkMessage(d["session_id"], d.get("clipboard_text") is True, tuple(d.get("power", ())))
         if t == "clipboard_result":
             result = d["result"]
             if result not in ("ok", "disabled", "empty", "not_text", "too_large", "busy", "failed"):
@@ -916,6 +947,10 @@ def parse_server_message(raw: str) -> ServerMessage:
                                     tabs=tuple(BrowserTab(**x) for x in d["tabs"]))
         if t == "display_change_pending":
             return DisplayChangePendingMessage(seconds=d["seconds"])
+        if t == "power_result":
+            return PowerResultMessage(d["action"], d["result"])
+        if t == "lock_state":
+            return LockStateMessage(d["locked"])
         if t == "displays":
             jump_detail = d.get("jump_detail")
             if jump_detail is not None and jump_detail not in JUMP_DETAILS:
