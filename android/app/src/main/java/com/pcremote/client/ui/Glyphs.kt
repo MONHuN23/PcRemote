@@ -52,6 +52,7 @@ internal object Glyphs {
     val Lock = glyph("Lock", "M7 10.5h10a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-5.5a2 2 0 0 1 2-2z" +
         "M8 10.5V7.5a4 4 0 0 1 8 0v3")
     val Sleep = glyph("Sleep", "M20 14.2A8.3 8.3 0 0 1 9.8 4a8.3 8.3 0 1 0 10.2 10.2z")
+    val Timer = glyph("Timer", circle(12f, 13.4f, 7.8f) + "M9.6 2.6h4.8M12 9.2v4.2l2.6 2")
     val Restart = glyph("Restart", "M19.5 12.5a7.5 7.5 0 1 1-2.2-5.8L19.5 9M19.5 4.5V9H15")
 
     private fun circle(x: Float, y: Float, r: Float) =

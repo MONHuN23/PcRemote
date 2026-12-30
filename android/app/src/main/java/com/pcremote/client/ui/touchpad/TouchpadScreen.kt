@@ -38,6 +38,7 @@ import com.pcremote.client.ui.controls.QuickControlsDock
 import com.pcremote.client.ui.media.*
 import com.pcremote.client.ui.power.*
 import com.pcremote.client.ui.theme.*
+import com.pcremote.client.ui.timer.timerDetail
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -63,6 +64,8 @@ fun TouchpadScreen(
     onTogglePower: () -> Unit = {},
     onPower: (PowerAction) -> Unit = {},
     onConfirmPower: (Boolean) -> Unit = {},
+    onOpenTimer: () -> Unit = {},
+    timerClock: () -> Long = { 0L },
     onReconnect: () -> Unit = {},
     registerReset: (((Boolean) -> Unit)?) -> Unit = {},
     onDragLockChange: (Boolean) -> Unit = {},
@@ -382,7 +385,12 @@ fun TouchpadScreen(
             }
         }
         val power = (uiState.connectionState as? ConnectionState.Connected)?.power.orEmpty()
-        if (uiState.power.menuOpen && power.isNotEmpty()) PowerMenu(power, barHeight, onPower, onTogglePower)
+        if (uiState.power.menuOpen && power.isNotEmpty()) {
+            val timer = uiState.timer
+            PowerMenu(power, barHeight, onPower, onTogglePower, if (timer.actions.isNullOrEmpty()) null else ({
+                MenuRow("Sleep timer", timerDetail(timer, timerClock), Glyphs.Timer, "power_timer", onOpenTimer)
+            }))
+        }
     }
     uiState.power.asking?.let { action ->
         PowerDialog(action, onCancel = { onConfirmPower(false) }, onConfirm = { onConfirmPower(true) })

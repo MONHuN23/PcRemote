@@ -74,14 +74,27 @@ While connected in the foreground, the app polls the PC for media state: every 1
 |---|---|---|
 | **Displays** | the PC lists its screens (also one) or the cursor is locked | the Displays card |
 | **Windows** | the PC can be controlled | a page with Previous app and Move window left / right (the M8.1 `key` messages). The moves are off with one screen |
-| **Power** | `auth_ok` offered power actions (never over Tailscale) | the same rows as the header's Power menu. Restart and Shut down ask first |
+| **Active timer** | the PC's sleep timer runs, also on a locked PC. Offline it is what was last seen | countdown, Edit and Cancel timer |
+| **Power** (**Power & timer** when the PC has a timer) | `auth_ok` offered power actions (never over Tailscale) | the same rows as the header's Power menu, and the way to the sleep timer. Restart and Shut down ask first |
 | **Connect to PC** | the PC can't be controlled: offline, locked or going off | the connection sheet |
 | **Settings** | always | Settings |
 
 * Displays and Settings opened from here have a Back arrow that returns. System Back does the same, then closes the panel. Close leaves everything.
 * Opening it releases a held or locked drag once, like every panel. A `focus` hint does not open the keyboard over it.
 * A display trial closes it, and Controls can't be opened until Keep / Revert is answered. The Power button, Media and Keyboard replace it.
-* It stays open over a rotation and a lost connection. Favorites, the sleep timer and a TV entry come with their own milestones (M8.5, M8.6); no empty sections are shown before.
+* It stays open over a rotation and a lost connection. Favorites and a TV entry come with their own milestones; no empty sections are shown before.
+
+### Sleep timer (M8.5)
+
+`ui/timer/`: `TimerLink` (`PcTimer.kt`) talks to the PC, `TimerPanel.kt` is the page in Controls, `TimerText.kt` has the words and the limits. The header's Power menu leads there, too, while the PC allows the timer.
+
+* **The PC owns the timer.** The phone shows only what `timer_state` says and never runs one of its own. The countdown uses `SystemClock.elapsedRealtime()`, which goes on while the phone sleeps. The time of day is an estimate.
+* Sleep, Shut down or Hibernate (what the PC offers), 15 / 30 / 45 / 60 min or a custom number of seconds, minutes or hours up to 24 h. **Review timer** asks with the finish time and a warning about unsaved work. Edit replaces the running one after the same question.
+* **Lost answer:** after 5 s the phone asks for the state (`timer_get`). It never sends the command again.
+* **Offline** the card says "Last seen" and has no buttons. A new connection asks the PC first.
+* In the last minute a short message appears. When the PC begins, the Power notice takes over (`PowerStage`, with **Hibernating** as its own). If the PC is still there, the remote comes back and says why.
+* While a timer runs, Sleep, Restart and Shut down answer "Cancel it first". Lock works.
+* A PC that has the timer turned off gets a page that says where to turn it on. A PC from before M8.5 shows nothing new.
 
 ### Power menu (M7.12)
 

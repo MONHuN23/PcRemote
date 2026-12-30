@@ -32,6 +32,7 @@
 | `test_desktop.py`, `test_gui_window.py` | desktop app | `ServerThread` (health, connected client, port in use, restart), settings saving without CLI overrides, `main()` window/console routing, single-instance hand-off, Run-key fake (+ real registry on Windows CI), IPs, icon; the window itself only with customtkinter + a display (`xvfb-run` in CI) |
 | `test_remote_route.py` | remote route (M8.3) | the address table (mapped IPv4, CGNAT outside the allowlist, tailnet IPv6, tunnels, wrong PC address), `/health` and `/ws` alike, `Origin`, PIN off, wrong-PIN limits, permission withdrawn before, during and after login, refused actions and message types, config validation. Addresses are faked; no network change |
 | `test_power.py` | power (M7.12) | wire format, each action and its failures over a real WebSocket, one at a time, lock state changes, the Win32 calls against fake DLLs (never the real PC) |
+| `test_sleep_timer.py` | sleep timer (M8.5) | fake clock: sleep before and across the end, late, clock changes; failed saves, crash on either side of the action, competing edits, duplicate and stale requests, permission withdrawn, takeover, PIN off, display trial, Power conflict, wire limits over a real WebSocket. `test_gui_window.py`, `test_tray_ui.py` and `test_desktop.py` cover the PC side |
 | `test_auth_throttle.py` | pairing | PIN attempt limits, local-network check |
 | `test_discovery.py` | `M2.7` | UDP `discover` probe -> unicast `announce` reply (`< 50 ms`); resilience to non-UTF8, malformed JSON, and wrong `"app"` packets |
 

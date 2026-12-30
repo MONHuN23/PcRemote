@@ -39,12 +39,12 @@ import com.pcremote.client.protocol.MediaMessage
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.connection.ConnectionSheet
 import com.pcremote.client.ui.connection.SettingsSheet
-import com.pcremote.client.ui.controls.ControlsPage
 import com.pcremote.client.ui.controls.ControlsSheet
 import com.pcremote.client.ui.display.DisplaySheet
 import com.pcremote.client.ui.display.DisplayTrialDialog
 import com.pcremote.client.ui.keyboard.KeyboardSheet
 import com.pcremote.client.ui.media.MediaSheet
+import com.pcremote.client.ui.power.PowerStage
 import com.pcremote.client.ui.theme.PcRemoteTheme
 import com.pcremote.client.ui.touchpad.TouchpadScreen
 import kotlinx.coroutines.CoroutineScope
@@ -149,10 +149,7 @@ class MainActivity : ComponentActivity() {
                                 if (uiState.fromControls) viewModel.openControls()
                                 else viewModel.setDisplaySheetOpen(false)
                             },
-                            onControlsBack = {
-                                if (uiState.controlsPage == ControlsPage.HOME) viewModel.closeControls()
-                                else viewModel.showControlsPage(ControlsPage.HOME)
-                            },
+                            onControlsBack = viewModel::controlsBack,
                         )
                         key(session) {
                             TouchpadScreen(
@@ -177,6 +174,8 @@ class MainActivity : ComponentActivity() {
                                 onTogglePower = viewModel::togglePowerMenu,
                                 onPower = viewModel::choosePower,
                                 onConfirmPower = viewModel::confirmPower,
+                                onOpenTimer = viewModel::openTimer,
+                                timerClock = { viewModel.timerClockMs() },
                                 onReconnect = viewModel::reconnect,
                                 mediaPanel = { cards, place ->
                                     MediaSheet(
@@ -231,6 +230,7 @@ class MainActivity : ComponentActivity() {
                                     power = (uiState.connectionState as? ConnectionState.Connected)?.power.orEmpty(),
                                     hapticsEnabled = uiState.hapticsEnabled,
                                     onPage = viewModel::showControlsPage,
+                                    onBack = viewModel::controlsBack,
                                     onOpenDisplays = viewModel::openDisplaysFromControls,
                                     onOpenSettings = viewModel::openSettingsFromControls,
                                     onConnect = viewModel::openConnectionSheet,
@@ -241,6 +241,12 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onClose = viewModel::closeControls,
                                     modifier = Modifier.align(Alignment.BottomCenter),
+                                    timer = uiState.timer,
+                                    timerReachable = session != null && (stage == null || stage == PowerStage.LOCKED),
+                                    timerClock = { viewModel.timerClockMs() },
+                                    onSetTimer = viewModel::setTimer,
+                                    onCancelTimer = viewModel::cancelTimer,
+                                    onRefreshTimer = viewModel::refreshTimer,
                                 )
                             }
                         }

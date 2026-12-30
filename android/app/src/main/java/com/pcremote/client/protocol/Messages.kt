@@ -371,6 +371,50 @@ enum class PowerAction {
 @SerialName("power")
 data class PowerMessage(val action: PowerAction) : ClientMessage
 
+/** What the PC's sleep timer can do when it ends. */
+@Serializable
+enum class TimerAction {
+    @SerialName("sleep")
+    SLEEP,
+
+    @SerialName("shutdown")
+    SHUTDOWN,
+
+    @SerialName("hibernate")
+    HIBERNATE,
+    ;
+
+    companion object {
+        /** null = one a newer PC knows. */
+        fun of(name: String): TimerAction? = entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+    }
+}
+
+/** Only for a PC that sent [AuthOkMessage.timer], like the two below; answered with [TimerStateMessage]. */
+@Serializable
+@SerialName("timer_get")
+data class TimerGetMessage(@SerialName("request_id") val requestId: String) : ClientMessage
+
+/** Starts the PC's timer. With [id] and [revision] it replaces exactly that one. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@SerialName("timer_set")
+data class TimerSetMessage(
+    @SerialName("request_id") val requestId: String,
+    val action: TimerAction,
+    val seconds: Int,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val id: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val revision: Long? = null,
+) : ClientMessage
+
+@Serializable
+@SerialName("timer_cancel")
+data class TimerCancelMessage(
+    @SerialName("request_id") val requestId: String,
+    val id: String,
+    val revision: Long,
+) : ClientMessage
+
 @Serializable
 sealed interface ServerMessage
 
@@ -394,6 +438,9 @@ data class AuthOkMessage(
     /** The power actions the PC offers, by wire name; empty on an older PC. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val power: List<String> = emptyList(),
+    /** What the PC's sleep timer offers; empty: not allowed now, null: this PC has none for us. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val timer: List<String>? = null,
 ) : ServerMessage
 
 @Serializable
@@ -570,12 +617,41 @@ data class DisplayInfo(
 }
 
 /**
- * Windows accepted a power command ("ok") or not ("failed", "other_users", "busy", "unavailable").
+ * Windows accepted a power command ("ok") or not ("failed", "other_users", "busy", "unavailable",
+ * "timer_active").
  * An app with unsaved work can still stop an accepted restart or shutdown.
  */
 @Serializable
 @SerialName("power_result")
 data class PowerResultMessage(val action: String, val result: String) : ServerMessage
+
+/** The PC's active timer. [state] is "running" or "executing". */
+@Serializable
+data class TimerInfo(
+    val id: String,
+    val revision: Long,
+    val state: String,
+    val action: String,
+    val seconds: Int,
+    @SerialName("remaining_ms") val remainingMs: Long,
+)
+
+/** How the timer before ended. [at] is the PC's time of day. */
+@Serializable
+data class TimerOutcome(val action: String, val result: String, val at: Long)
+
+/** The PC's sleep timer now. Without [requestId] the PC reports a change by itself. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@SerialName("timer_state")
+data class TimerStateMessage(
+    val actions: List<String>,
+    val timer: TimerInfo? = null,
+    val last: TimerOutcome? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("request_id") val requestId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val result: String? = null,
+) : ServerMessage
 
 /** The PC was locked or unlocked, from the phone or at the PC. */
 @Serializable

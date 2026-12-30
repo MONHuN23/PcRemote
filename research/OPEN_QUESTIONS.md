@@ -70,7 +70,7 @@
 | D3 · False success after rollback or save errors | `DisplayChangeGuard._restore` and `_commit` log exceptions without propagating a failed outcome. `confirm` can still return `reverted` or `confirmed`. [Server](../backend/src/pcremote/server.py) timeout and takeover paths can also report a rollback after an error. On failed apply the pre-change listing can be reused. | M8.2. Fail each call or delay it beyond its timeout, then compare the real model state with the reported state for manual undo, auto-revert and takeover. A saved layout, temporary layout and unknown layout need different feedback. **Fixed in M8.2** with fakes; hardware open. |
 | D4 · Deadline drift and possible late mutation | The guard arms its timer before the post-apply listing. The server sends a fresh full interval after that listing. [RemoteViewModel](../android/app/src/main/java/com/pcremote/client/ui/RemoteViewModel.kt) counts from receipt. Cancellation before a native call cannot stop an already running call. | M8.2. Delay the listing and the native operation separately. Verify expired Keep is refused, no stale pending message overtakes rollback, and restoration runs after the final native mutation. Timing risk, no field incident established. **Fixed in M8.2** with fakes; hardware open. |
 | N1 · LAN boundary is broader than home Wi-Fi | [net_policy.py](../backend/src/pcremote/net_policy.py) accepts the shared IPv4 range and private peers. [The test](../backend/tests/test_auth_throttle.py) explicitly accepts `100.64.1.1`. No interface or tailnet ownership check exists. An allowed route plus disabled PIN can grant control. | M8.3. Test the address matrix with mocks. Check firewall and actual permissions with a PIN-enabled isolated dry run. Never expose a no-PIN listener to test this. **M8.3:** the shared range is refused until the owner allows one phone on the PC, always with the PIN. Tested with fakes and with real sockets in an isolated network namespace; the real network is open ([steps](#r8-n-m83)). |
-| P1 · New action dispatch hazard in an open PR | [M7.12 PowerControl.run](https://github.com/MONHuN23/PcRemote/blob/960ee2966623c6f45355f50212b5fdd29a865363/backend/src/pcremote/power.py) uses a final branch calling `end(action == "restart")`. Today the provider limits the action list. Simply adding hibernate or screen sleep to it could trigger shutdown. | M8.5. Future extension hazard only. Test exhaustive dispatch and unknown actions with a fake before expanding the list. |
+| P1 · New action dispatch hazard (fixed in M8.5) | [M7.12 PowerControl.run](https://github.com/MONHuN23/PcRemote/blob/960ee2966623c6f45355f50212b5fdd29a865363/backend/src/pcremote/power.py) uses a final branch calling `end(action == "restart")`. Today the provider limits the action list. Simply adding hibernate or screen sleep to it could trigger shutdown. | Fixed in M8.5: every action has its own branch and an unknown one is refused as `unavailable` (`test_power.py`). |
 
 ### Device evidence sheets
 
@@ -127,6 +127,43 @@ Needs the new PcRemote.exe and the new phone app.
 5. **Power.** **Lock** from Controls, then sign in at the PC. **Restart** and **Shut down** ask first: try **Cancel**, and each one for real when nothing is unsaved.
 6. **Quick button.** Settings > Quick buttons > **Controls**. It opens the panel and does nothing on the PC.
 7. **TalkBack.** Turn it on and walk through Controls. Every entry says what it is.
+
+<a id="r8-p-m85"></a>
+
+### R8-P: what to try for M8.5, the sleep timer (not yet run)
+
+These steps really put the PC to sleep or shut it down. Close everything first and use only a throwaway document. Needs the new PcRemote.exe and the new phone app. Note pass, fail or not tried for each step.
+
+**Prepare**
+
+1. In the PcRemote window keep **Require PIN** on and turn on **Sleep timer**. On the phone open Controls > Power & timer > Sleep timer. Which of Sleep, Shut down and Hibernate are there?
+2. Before turning it on, the same page should say how to allow it.
+
+**Phone and PC show the same**
+
+3. Start Sleep in 15 min, then compare the countdown on the phone, in the PC window and in the tray menu. Change it to 30 min on the phone. Cancel it in the PC window: the phone says so.
+4. Start 15 min and close the phone app. The PC goes on counting. Open the app again: the same timer is there. If you have a second phone, connect it with the PIN and cancel from there.
+5. While a timer runs, try **Sleep** in the Power menu (refused, "Cancel it first"), then **Lock** (works). Cancel the timer while the PC is locked.
+6. While a timer runs, try **New PIN**, turning off **Require PIN**, and **Quit** in the window and in the tray. Each one asks first.
+
+**The end of the time**
+
+7. **Sleep** in 2 minutes. In the last minute the phone and the PC warn. Then the PC sleeps. Wake it: the phone connects again, and the window says that the PC went to sleep.
+8. The same with a video in fullscreen. Did you see the PC's notification? Windows may hide it.
+9. **Shut down** in 1 minute with nothing open. The PC turns off and the phone says "Off".
+10. **Shut down** in 1 minute with unsaved text in Notepad. Windows waits. About a minute later the phone gives the remote back and says that an app may be waiting. Nothing is lost.
+11. **Hibernate** in 1 minute, if it is offered. All lights off? Turn it on with the power button: are the windows still open, and does the PC say that it hibernated?
+12. **Shut down** in 1 minute, then lock the PC. Does it shut down, or is it refused? Both are fine, but the phone and the PC have to say what happened.
+13. If someone else is signed in to Windows too: Shut down is refused, and it says why.
+
+**Sleep in between**
+
+14. Start 10 min, put the PC to sleep by hand and wake it after 2 min. The timer goes on and still ends at the first time.
+15. Start 5 min, put the PC to sleep by hand and wake it after 7 min. It must **not** act now. It says that the timer was skipped.
+
+**Not part of it**
+
+16. A TV's own sleep timer stays as it is. PcRemote doesn't turn the TV off.
 
 <a id="r8-n-m83"></a>
 

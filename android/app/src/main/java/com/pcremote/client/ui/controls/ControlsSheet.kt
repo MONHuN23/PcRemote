@@ -10,6 +10,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,12 +25,16 @@ import androidx.compose.ui.unit.dp
 import com.pcremote.client.data.KeyboardShortcut
 import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.PowerAction
+import com.pcremote.client.protocol.TimerAction
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.power.PowerRows
 import com.pcremote.client.ui.theme.*
+import com.pcremote.client.ui.timer.*
 
 /** Where the Controls panel is. Displays and Settings are panels of their own. */
-enum class ControlsPage(val title: String) { HOME("Controls"), POWER("Power"), WINDOWS("Windows") }
+enum class ControlsPage(val title: String) {
+    HOME("Controls"), POWER("Power"), WINDOWS("Windows"), TIMER("Sleep timer")
+}
 
 /**
  * One place for what isn't a touchpad or keyboard action. A section is shown only when this PC
@@ -46,6 +51,7 @@ internal fun ControlsSheet(
     power: List<PowerAction>,
     hapticsEnabled: Boolean,
     onPage: (ControlsPage) -> Unit,
+    onBack: () -> Unit,
     onOpenDisplays: () -> Unit,
     onOpenSettings: () -> Unit,
     onConnect: () -> Unit,
@@ -53,28 +59,54 @@ internal fun ControlsSheet(
     onKey: (KeyMessage) -> Boolean,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    timer: TimerUiState = TimerUiState(),
+    /** The timer can be managed: like [connected], but a locked PC is fine. */
+    timerReachable: Boolean = false,
+    timerClock: () -> Long = { 0L },
+    onSetTimer: (TimerAction, Int, PcTimer?) -> Unit = { _, _, _ -> },
+    onCancelTimer: (PcTimer) -> Unit = {},
+    onRefreshTimer: () -> Unit = {},
 ) {
     // A page that the PC no longer offers falls back to the list.
     val shown = when (page) {
         ControlsPage.POWER -> page.takeIf { connected && power.isNotEmpty() }
         ControlsPage.WINDOWS -> page.takeIf { connected }
+        ControlsPage.TIMER -> page.takeIf { timerReachable && timer.actions != null }
         ControlsPage.HOME -> page
     } ?: ControlsPage.HOME
+
+    // Ends with the timer it belongs to: a new revision shows the new countdown.
+    var editTimer by rememberSaveable(timer.running?.id, timer.running?.revision) { mutableStateOf(false) }
+    fun openTimer(edit: Boolean) {
+        editTimer = edit
+        onPage(ControlsPage.TIMER)
+    }
 
     // Keyed, so that a new page starts at its top and not where the last one was scrolled to.
     key(shown) { WorkPanel(modifier.testTag("controls_sheet"), header = {
         if (shown != ControlsPage.HOME) {
-            ActionTile("Back", Modifier.testTag("controls_back"), Icons.AutoMirrored.Filled.ArrowBack, flat = true) {
-                onPage(ControlsPage.HOME)
-            }
+            ActionTile("Back", Modifier.testTag("controls_back"), Icons.AutoMirrored.Filled.ArrowBack, flat = true,
+                click = onBack)
         }
-        Text(shown.title, Modifier.weight(1f).semantics { heading() }, style = Title)
+        Text(if (shown == ControlsPage.POWER && timer.actions != null) "Power & timer" else shown.title,
+            Modifier.weight(1f).semantics { heading() }, style = Title)
         Close("controls_close", onClose)
     }) {
         when (shown) {
-            ControlsPage.HOME -> Home(connected, status, displays, power, onPage, onOpenDisplays,
-                onOpenSettings, onConnect)
-            ControlsPage.POWER -> PowerRows(power, onPower)
+            ControlsPage.HOME -> {
+                // Offline it is what was known last. While the PC is being asked, nothing.
+                if (timer.running != null && timer.stale != timerReachable) {
+                    TimerCard(timer, timerClock, onEdit = { openTimer(true) }, onCancelTimer)
+                }
+                Home(connected, status, displays, power, timer, onPage, onOpenDisplays, onOpenSettings, onConnect)
+            }
+            ControlsPage.POWER -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PowerRows(power, onPower)
+                if (timer.actions != null) {
+                    Entry("Sleep timer", timerDetail(timer, timerClock), Glyphs.Timer, "controls_timer") { openTimer(false) }
+                }
+            }
+            ControlsPage.TIMER -> TimerPanel(timer, timerClock, editTimer, { editTimer = it }, onSetTimer, onCancelTimer, onRefreshTimer)
             ControlsPage.WINDOWS -> WindowActions(displays, hapticsEnabled, onKey)
         }
     } }
@@ -86,6 +118,7 @@ private fun Home(
     status: String,
     displays: DisplayUiState,
     power: List<PowerAction>,
+    timer: TimerUiState,
     onPage: (ControlsPage) -> Unit,
     onOpenDisplays: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -101,7 +134,9 @@ private fun Home(
             }
             Pairs(tiles)
             if (power.isNotEmpty()) {
-                Entry("Power", "Lock, sleep, restart, shut down", Glyphs.Power, "controls_power") {
+                Entry(if (timer.actions != null) "Power & timer" else "Power",
+                    if (timer.actions != null) "Now or later" else "Lock, sleep, restart, shut down",
+                    Glyphs.Power, "controls_power") {
                     onPage(ControlsPage.POWER)
                 }
             }

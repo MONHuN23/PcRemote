@@ -56,7 +56,7 @@ Built on `websockets >= 14.0` using the modern `websockets.asyncio.server.serve`
 | Everything else | refused |
 
 * **When:** in `process_request`, again after the login, and in `settings_changed()`, so a permission that ends during the login or the session counts at once (`1001 REMOTE_ACCESS_OFF`).
-* **What it may do:** `REMOTE_MESSAGES` in `server.py` is an allowlist. A new message type is refused over the remote route until someone adds it there on purpose. Clipboard (`remote_clipboard_enabled` and `clipboard_enabled`) and nicknames (`remote_rename_enabled`) are checked when they run. Display changes are always `not_allowed`: nobody may be there to see a wrong picture. Power commands are not on the list, and the PC does not offer them there.
+* **What it may do:** `REMOTE_MESSAGES` in `server.py` is an allowlist. A new message type is refused over the remote route until someone adds it there on purpose. Clipboard (`remote_clipboard_enabled` and `clipboard_enabled`) and nicknames (`remote_rename_enabled`) are checked when they run. Display changes are always `not_allowed`: nobody may be there to see a wrong picture. Power commands and the sleep timer are not on the list, and the PC does not offer them there.
 * **Trust:** the client can't declare its route. An address does not identify a person or a VPN. Tailscale's access rules and the firewall have to do that ([limits](../../research/OPEN_QUESTIONS.md#r8-n-m83)).
 * `refused_remote` keeps the last refused shared address, so the window can show which address asked.
 

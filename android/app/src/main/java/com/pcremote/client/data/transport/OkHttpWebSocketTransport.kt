@@ -21,6 +21,8 @@ import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.protocol.ProtocolJson
 import com.pcremote.client.protocol.ScrollMessage
 import com.pcremote.client.protocol.ServerMessage
+import com.pcremote.client.protocol.TimerAction
+import com.pcremote.client.protocol.TimerStateMessage
 import com.pcremote.client.protocol.bounded
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -442,6 +444,7 @@ class OkHttpWebSocketTransport(
                             clipboardText = requiresPin && msg.clipboardText,
                             remoteIp = targetRemote?.ip,
                             power = msg.power.mapNotNull(PowerAction::of).distinct(),
+                            timer = msg.timer?.mapNotNull(TimerAction::of)?.distinct(),
                         )
                         startPingLocked(webSocket)
                     }
@@ -450,6 +453,7 @@ class OkHttpWebSocketTransport(
 
                     is ClipboardResultMessage, is FocusMessage, is MediaStateMessage,
                     is MediaTabsMessage, is DisplaysMessage, is PowerResultMessage, is LockStateMessage,
+                    is TimerStateMessage,
                     is com.pcremote.client.protocol.DisplayChangePendingMessage -> Unit
                 }
                 _incomingMessages.tryEmit(gen to msg)

@@ -2,6 +2,7 @@ package com.pcremote.client.data.transport
 
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.PowerAction
+import com.pcremote.client.protocol.TimerAction
 import com.pcremote.client.protocol.ServerMessage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +20,8 @@ sealed interface ConnectionState {
         val remoteIp: String? = null,
         /** What the Power menu can offer; empty = no Power button. */
         val power: List<PowerAction> = emptyList(),
+        /** What the PC's sleep timer can offer; empty = not allowed now, null = no timer. */
+        val timer: List<TimerAction>? = null,
     ) : ConnectionState
     data class PinRequired(
         val hostname: String? = null,

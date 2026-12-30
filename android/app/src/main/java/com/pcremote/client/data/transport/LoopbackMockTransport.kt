@@ -8,6 +8,7 @@ import com.pcremote.client.protocol.HelloMessage
 import com.pcremote.client.protocol.PowerAction
 import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.protocol.ServerMessage
+import com.pcremote.client.protocol.TimerAction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,6 +23,7 @@ class LoopbackMockTransport(
     var mockHostname: String = "MOCK-PC",
     var mockSessionId: String = "mock-session-1",
     var mockPower: List<PowerAction> = emptyList(),
+    var mockTimer: List<TimerAction>? = null,
 ) : RemoteTransport {
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
@@ -85,7 +87,7 @@ class LoopbackMockTransport(
 
         if (!mockAuthRequired) {
             _incomingMessages.tryEmit(AuthOkMessage(mockSessionId, mockClipboard && mockAuthRequired))
-            _connectionState.value = ConnectionState.Connected(mockHostname, mockSessionId, mockAuthRequired, mockClipboard && mockAuthRequired, remoteIp, mockPower)
+            _connectionState.value = ConnectionState.Connected(mockHostname, mockSessionId, mockAuthRequired, mockClipboard && mockAuthRequired, remoteIp, mockPower, mockTimer)
             return
         }
 
@@ -93,7 +95,7 @@ class LoopbackMockTransport(
             _connectionState.value = ConnectionState.PinRequired(mockHostname, null, remoteIp)
         } else if (pin == mockExpectedPin) {
             _incomingMessages.tryEmit(AuthOkMessage(mockSessionId, mockClipboard && mockAuthRequired))
-            _connectionState.value = ConnectionState.Connected(mockHostname, mockSessionId, mockAuthRequired, mockClipboard && mockAuthRequired, remoteIp, mockPower)
+            _connectionState.value = ConnectionState.Connected(mockHostname, mockSessionId, mockAuthRequired, mockClipboard && mockAuthRequired, remoteIp, mockPower, mockTimer)
         } else {
             val err = ErrorMessage(code = "AUTH_FAILED", message = "Wrong PIN")
             _incomingMessages.tryEmit(err)
@@ -105,7 +107,7 @@ class LoopbackMockTransport(
         lastConnectedPin = pin
         if (!mockAuthRequired || pin == mockExpectedPin) {
             _incomingMessages.tryEmit(AuthOkMessage(mockSessionId, mockClipboard && mockAuthRequired))
-            _connectionState.value = ConnectionState.Connected(mockHostname, mockSessionId, mockAuthRequired, mockClipboard && mockAuthRequired, remoteIp, mockPower)
+            _connectionState.value = ConnectionState.Connected(mockHostname, mockSessionId, mockAuthRequired, mockClipboard && mockAuthRequired, remoteIp, mockPower, mockTimer)
         } else {
             val err = ErrorMessage(code = "AUTH_FAILED", message = "Wrong PIN")
             _incomingMessages.tryEmit(err)

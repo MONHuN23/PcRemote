@@ -177,11 +177,14 @@ async def run(
                 if info is not None:
                     server.cancel_timer(info.id, info.revision)
 
+            def request_cancel() -> None:
+                loop.call_soon_threadsafe(cancel_timer)
+
             tray = start_tray(
                 server.hostname, cfg.pin if cfg.auth_enabled else None,
                 lambda: server.active is not None, request_quit,
                 timer_text=lambda: timer.tray if (timer := timer_status(server.timer.info())) else None,
-                on_cancel_timer=lambda: loop.call_soon_threadsafe(cancel_timer),
+                on_cancel_timer=request_cancel,
             )
         await stop.wait()
     finally:

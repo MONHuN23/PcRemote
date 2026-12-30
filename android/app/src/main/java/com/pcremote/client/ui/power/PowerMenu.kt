@@ -24,8 +24,6 @@ import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.pcremote.client.protocol.PowerAction
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.theme.*
@@ -37,6 +35,7 @@ enum class PowerStage(internal val status: String, internal val title: String, i
     LOCKED("Locked", "The PC is locked", "Sign in at the PC to use the remote again."),
     GOING_TO_SLEEP("Going to sleep", "The PC is going to sleep", WAKE),
     ASLEEP("Asleep", "The PC is asleep", WAKE),
+    HIBERNATING("Hibernating", "The PC is hibernating", "Turn it on with its power button."),
     RESTARTING("Restarting", "The PC is restarting", "PcRemote connects again after you sign in to Windows."),
     SHUTTING_DOWN("Shutting down", "The PC is shutting down", "If it doesn’t turn off, an app may be waiting for you at the PC."),
     OFF("Off", "The PC is off", "Turn it on with its own power button. PcRemote connects again after you sign in."),
@@ -64,7 +63,11 @@ private val ASK_FIRST = listOf(
 
 /** The menu under the Power button at [top]. Anywhere else closes it, and doesn't reach the PC. */
 @Composable
-internal fun PowerMenu(actions: List<PowerAction>, top: Dp, onPick: (PowerAction) -> Unit, onClose: () -> Unit) {
+internal fun PowerMenu(
+    actions: List<PowerAction>, top: Dp, onPick: (PowerAction) -> Unit, onClose: () -> Unit,
+    /** The way to the sleep timer, where the PC has one. */
+    timer: (@Composable () -> Unit)? = null,
+) {
     BackHandler(onBack = onClose)
     Box(Modifier.fillMaxSize().padding(top = top)) {
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .48f))
@@ -78,9 +81,17 @@ internal fun PowerMenu(actions: List<PowerAction>, top: Dp, onPick: (PowerAction
                 .verticalScroll(rememberScrollState()).padding(6.dp).testTag("power_menu"),
         ) {
             PowerRows(actions, onPick)
+            if (timer != null) {
+                Divider()
+                timer()
+            }
         }
     }
 }
+
+@Composable
+private fun Divider() =
+    Box(Modifier.padding(horizontal = 14.dp, vertical = 6.dp).fillMaxWidth().height(1.dp).background(CardEdge))
 
 /** The offered actions, the two that ask first under a line. Also the Power page of Controls. */
 @Composable
@@ -88,16 +99,18 @@ internal fun PowerRows(actions: List<PowerAction>, onPick: (PowerAction) -> Unit
     val quick = QUICK.filter { it.action in actions }
     val askFirst = ASK_FIRST.filter { it.action in actions }
     Column {
-        quick.forEach { MenuRow(it, onPick) }
-        if (quick.isNotEmpty() && askFirst.isNotEmpty()) {
-            Box(Modifier.padding(horizontal = 14.dp, vertical = 6.dp).fillMaxWidth().height(1.dp).background(CardEdge))
-        }
-        askFirst.forEach { MenuRow(it, onPick) }
+        quick.forEach { ActionRow(it, onPick) }
+        if (quick.isNotEmpty() && askFirst.isNotEmpty()) Divider()
+        askFirst.forEach { ActionRow(it, onPick) }
     }
 }
 
 @Composable
-private fun MenuRow(item: PowerItem, onPick: (PowerAction) -> Unit) {
+private fun ActionRow(item: PowerItem, onPick: (PowerAction) -> Unit) =
+    MenuRow(item.label, item.detail, item.icon, "power_${item.action.name.lowercase()}") { onPick(item.action) }
+
+@Composable
+internal fun MenuRow(label: String, detail: String, icon: ImageVector, tag: String, click: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
@@ -106,15 +119,15 @@ private fun MenuRow(item: PowerItem, onPick: (PowerAction) -> Unit) {
         Modifier.fillMaxWidth().heightIn(min = 56.dp)
             .background(if (pressed) Selected else Color.Transparent, shape)
             .then(if (focused) Modifier.border(2.dp, AccentBlue, shape) else Modifier)
-            .clickable(source, indication = null, role = Role.Button) { onPick(item.action) }
-            .testTag("power_${item.action.name.lowercase()}")
+            .clickable(source, indication = null, role = Role.Button, onClick = click)
+            .testTag(tag)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
     ) {
-        Icon(item.icon, null, Modifier.size(22.dp), TextPrimary)
+        Icon(icon, null, Modifier.size(22.dp), TextPrimary)
         Column {
-            Text(item.label, style = Action.copy(fontWeight = FontWeight.Medium))
-            Text(item.detail, color = TextSecondary, style = Detail)
+            Text(label, style = Action.copy(fontWeight = FontWeight.Medium))
+            Text(detail, color = TextSecondary, style = Detail)
         }
     }
 }
@@ -124,32 +137,9 @@ private fun MenuRow(item: PowerItem, onPick: (PowerAction) -> Unit) {
 internal fun PowerDialog(action: PowerAction, onCancel: () -> Unit, onConfirm: () -> Unit) {
     val restart = action == PowerAction.RESTART
     val yes = if (restart) "Restart" else "Shut down"
-    val shape = RoundedCornerShape(20.dp)
-    Dialog(onCancel, DialogProperties(usePlatformDefaultWidth = false)) {
-        BoxWithConstraints(Modifier.padding(16.dp).widthIn(max = 340.dp).background(CardSurface, shape)
-            .border(1.dp, CardEdge, shape).padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 20.dp)
-            .testTag("power_dialog")) {
-            val strong = Action.copy(fontWeight = FontWeight.SemiBold)
-            val stack = widths(strong)(yes) + 24.dp > (maxWidth - 8.dp) / 2
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-                Text("$yes the PC?", Modifier.semantics { heading() }, style = Headline)
-                Text(if (restart) "Unsaved work may be lost. You sign in at the PC afterwards."
-                    else "Unsaved work may be lost. You can’t turn it back on from the phone.",
-                    color = TextSecondary, style = Body)
-                val buttons: @Composable (Modifier) -> Unit = { place ->
-                    val button = place.heightIn(min = 52.dp)
-                    val round = RoundedCornerShape(18.dp)
-                    ActionTile("Cancel", button.testTag("power_cancel"), shape = round,
-                        style = Action.copy(fontWeight = FontWeight.Medium), click = onCancel)
-                    ActionTile(yes, button.testTag("power_confirm"), fill = StatusErrorColor, ink = OnDanger,
-                        shape = round, style = strong, click = onConfirm)
-                }
-                Spacer(Modifier.height(4.dp))
-                if (stack) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { buttons(Modifier.fillMaxWidth()) }
-                else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { buttons(Modifier.weight(1f)) }
-            }
-        }
-    }
+    ConfirmDialog("$yes the PC?", if (restart) "Unsaved work may be lost. You sign in at the PC afterwards."
+        else "Unsaved work may be lost. You can’t turn it back on from the phone.", yes, "power",
+        onCancel = onCancel, onConfirm = onConfirm)
 }
 
 /** Covers the pad, so touches don't reach a PC that can't use them. */

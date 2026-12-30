@@ -52,10 +52,15 @@ import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.protocol.RenameDisplayMessage
 import com.pcremote.client.protocol.SetAppVolumeMessage
 import com.pcremote.client.protocol.SetBrightnessMessage
+import com.pcremote.client.protocol.TimerAction
+import com.pcremote.client.protocol.TimerStateMessage
 import com.pcremote.client.ui.media.autoJumpPreview
 import com.pcremote.client.ui.media.jumpRows
 import com.pcremote.client.ui.controls.ControlsPage
 import com.pcremote.client.ui.power.PowerStage
+import com.pcremote.client.ui.timer.PcTimer
+import com.pcremote.client.ui.timer.TimerLink
+import com.pcremote.client.ui.timer.TimerUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -208,6 +213,7 @@ data class UiState(
     val fromControls: Boolean = false,
     val displays: DisplayUiState = DisplayUiState(),
     val power: PowerUiState = PowerUiState(),
+    val timer: TimerUiState = TimerUiState(),
     /** Bumped each time the PC reports a focused text field: re-shows the soft keyboard. */
     val previewEpoch: Int = 0,
     val keyboardFocusRequest: Int = 0,
@@ -241,6 +247,9 @@ class RemoteViewModel(
         discoverHostsFn = { discoveryClient.discover() },
     )
 
+    /** For the PC's timer: goes on while the phone sleeps, unlike [clockMs]. */
+    internal var timerClockMs: () -> Long = { android.os.SystemClock.elapsedRealtime() }
+
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
     private val _videoFeedback = MutableSharedFlow<String>(extraBufferCapacity = 1)
@@ -258,6 +267,12 @@ class RemoteViewModel(
     private val transfers = ClipboardTransfers(viewModelScope, transport) { busy, feedback ->
         _uiState.update { it.copy(transferBusy = busy, transferFeedback = feedback) }
     }
+
+    private val timerLink = TimerLink(
+        viewModelScope, { timerClockMs() }, { sendTransportMessage(it) }, { _uiState.value.timer },
+        update = { timer -> _uiState.update { it.copy(timer = timer) } },
+        notify = { _videoFeedback.tryEmit(it) }, begins = ::onTimerBegins, ended = ::onTimerEnded,
+    )
 
     fun dragLockChanged(active: Boolean) {
         if (locked && !active) droppedAt = clockMs()
@@ -533,6 +548,7 @@ class RemoteViewModel(
                     _uiState.update { it.copy(displays = DisplayUiState(loading = true)) }
                     sendTransportMessage(GetDisplaysMessage)
                 }
+                if (changed) timerLink.sessionChanged(connected)
                 updateMediaPolling()
                 if (newState == ConnectionState.Reconnecting(FIND_MOVED_PC_ATTEMPT)) findMovedPc()
             }
@@ -622,6 +638,9 @@ class RemoteViewModel(
                 }
                 if (msg is LockStateMessage) {
                     onLockState(msg.locked)
+                }
+                if (msg is TimerStateMessage) {
+                    timerLink.onState(msg)
                 }
             }
         }
@@ -773,7 +792,8 @@ class RemoteViewModel(
             restoreMediaSessionId = null
             reportedDisplays = emptyList()
             _uiState.update {
-                it.copy(media = MediaUiState(), displays = DisplayUiState(), power = PowerUiState(), isKeyboardSheetOpen = false,
+                it.copy(media = MediaUiState(), displays = DisplayUiState(), power = PowerUiState(), timer = TimerUiState(),
+                    isKeyboardSheetOpen = false,
                     isMediaSheetOpen = false, isDisplaySheetOpen = false, isControlsSheetOpen = false, fromControls = false,
                     clipboardAvailable = false)
             }
@@ -809,7 +829,7 @@ class RemoteViewModel(
             candidatePin = latestSettings.savedPin.takeIf { _uiState.value.localHost != null }
             _uiState.update {
                 it.copy(currentHost = it.localHost, currentPort = it.localPort, onRemote = false, remoteIp = null,
-                    errorMessage = null, media = MediaUiState(), displays = DisplayUiState())
+                    errorMessage = null, media = MediaUiState(), displays = DisplayUiState(), timer = TimerUiState())
             }
         }
         viewModelScope.launch { settingsStore.forgetRemote() }
@@ -907,6 +927,56 @@ class RemoteViewModel(
     fun showControlsPage(page: ControlsPage) {
         leaveContext()
         _uiState.update { it.copy(controlsPage = page) }
+        if (page == ControlsPage.TIMER) timerLink.opened()
+    }
+
+    /** One page up; from the first one out of the panel. */
+    fun controlsBack() {
+        val state = _uiState.value
+        val power = (state.connectionState as? ConnectionState.Connected)?.power.orEmpty()
+        when {
+            state.controlsPage == ControlsPage.HOME -> closeControls()
+            state.controlsPage == ControlsPage.TIMER && power.isNotEmpty() && state.power.stage == null ->
+                showControlsPage(ControlsPage.POWER)
+            else -> showControlsPage(ControlsPage.HOME)
+        }
+    }
+
+    // -- sleep timer ---------------------------------------------------------------------
+
+    /** From the Power menu. */
+    fun openTimer() {
+        openControls()
+        if (_uiState.value.isControlsSheetOpen) showControlsPage(ControlsPage.TIMER)
+    }
+
+    fun refreshTimer() = timerLink.opened()
+
+    fun setTimer(action: TimerAction, seconds: Int, replaces: PcTimer?) = timerLink.set(action, seconds, replaces)
+
+    fun cancelTimer(timer: PcTimer) = timerLink.cancel(timer)
+
+    private fun onTimerBegins(action: TimerAction?) {
+        val stage = when (action) {
+            TimerAction.SLEEP -> PowerStage.GOING_TO_SLEEP
+            TimerAction.SHUTDOWN -> PowerStage.SHUTTING_DOWN
+            TimerAction.HIBERNATE -> PowerStage.HIBERNATING
+            null -> return
+        }
+        closePanels()
+        _uiState.update { it.copy(power = PowerUiState(stage = stage, hostname = it.hostname)) }
+        waitForPower(POWER_WAIT_MS) {
+            if (action == TimerAction.SHUTDOWN) STILL_ON else "The PC didn’t go to sleep."
+        }
+    }
+
+    private fun onTimerEnded(text: String?, stillGoing: Boolean) {
+        val stage = _uiState.value.power.stage
+        when {
+            stillGoing -> Unit // off once the connection ends
+            stage != null && stage != PowerStage.LOCKED -> endPower(text)
+            text != null -> _videoFeedback.tryEmit(text)
+        }
     }
 
     fun openDisplaysFromControls() {
@@ -1547,7 +1617,10 @@ class RemoteViewModel(
 
     /** Picked in the menu. Restart and shut down can't be undone from the phone, so they ask first. */
     fun choosePower(action: PowerAction) {
-        if (action == PowerAction.RESTART || action == PowerAction.SHUTDOWN) {
+        if (action != PowerAction.LOCK && _uiState.value.timer.active) { // the PC would refuse it
+            _uiState.update { it.copy(power = it.power.closed()) }
+            _videoFeedback.tryEmit(TIMER_FIRST)
+        } else if (action == PowerAction.RESTART || action == PowerAction.SHUTDOWN) {
             _uiState.update { it.copy(power = it.power.copy(menuOpen = false, asking = action)) }
         } else {
             sendPower(action)
@@ -1564,13 +1637,19 @@ class RemoteViewModel(
         _uiState.update { it.copy(power = it.power.closed()) }
         if (!sendTransportMessage(PowerMessage(action))) return
         _uiState.update { it.copy(power = PowerUiState(stage = action.stage, hostname = it.hostname)) }
+        waitForPower(if (action == PowerAction.LOCK) LOCK_WAIT_MS else POWER_WAIT_MS) {
+            when (action) {
+                PowerAction.LOCK, PowerAction.SLEEP -> action.failure
+                else -> STILL_ON
+            }
+        }
+    }
+
+    private fun waitForPower(ms: Long, failure: () -> String) {
         powerWait?.cancel()
         powerWait = viewModelScope.launch {
-            delay(if (action == PowerAction.LOCK) LOCK_WAIT_MS else POWER_WAIT_MS)
-            endPower(when (action) {
-                PowerAction.LOCK, PowerAction.SLEEP -> action.failure
-                else -> "The PC is still on. An app may be waiting for you there."
-            })
+            delay(ms)
+            endPower(failure())
         }
     }
 
@@ -1582,6 +1661,10 @@ class RemoteViewModel(
             "ok" -> if (action == PowerAction.LOCK) powerWait?.cancel()
             "other_users" -> endPower("Someone else is signed in too, so the PC has to be " +
                 "${if (action == PowerAction.RESTART) "restarted" else "turned off"} there.")
+            "timer_active" -> {
+                endPower(TIMER_FIRST)
+                timerLink.refresh()
+            }
             else -> endPower(action.failure)
         }
     }
@@ -1765,6 +1848,8 @@ class RemoteViewModel(
         const val LOCK_WAIT_MS = 6000L
         /** Closing every app can take a while; after this, one of them probably waits for the user. */
         const val POWER_WAIT_MS = 60_000L
+        private const val STILL_ON = "The PC is still on. An app may be waiting for you there."
+        private const val TIMER_FIRST = "The sleep timer is running. Cancel it first."
 
         // Longer than the PC waits for Windows before it says that it doesn't know.
         const val DISPLAY_CHANGE_TIMEOUT_MS = 45_000L

@@ -46,6 +46,11 @@ import com.pcremote.client.protocol.SetBrightnessMessage
 import com.pcremote.client.protocol.SetDisplayConfigMessage
 import com.pcremote.client.protocol.ScrollMessage
 import com.pcremote.client.protocol.TextMessage
+import com.pcremote.client.protocol.TimerAction
+import com.pcremote.client.protocol.TimerCancelMessage
+import com.pcremote.client.protocol.TimerGetMessage
+import com.pcremote.client.protocol.TimerSetMessage
+import com.pcremote.client.protocol.TimerStateMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -286,6 +291,47 @@ class LiveBackendIntegrationTest {
                 assertEquals(if (keep) "confirmed" else "reverted", outcome.result)
                 assertNull(outcome.changeDetail)
                 assertEquals(left, outcome.displays.size)
+            }
+            // Sleep timer: needs a PIN and "timer_enabled": true in the server's config.
+            suspend fun timerReply(id: String, command: ClientMessage): TimerStateMessage {
+                val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(5_000L) {
+                        transport.incomingMessages.filterIsInstance<TimerStateMessage>().first { it.requestId == id }
+                    }
+                }
+                assertTrue(transport.send(command))
+                return reply.await()
+            }
+            if (pin == null) {
+                assertEquals(emptyList<TimerAction>(), connected.timer)
+                assertEquals("disabled", timerReply("t1", TimerSetMessage("t1", TimerAction.SLEEP, 60)).result)
+            } else {
+                assertEquals(TimerAction.entries, connected.timer)
+                val set = timerReply("t1", TimerSetMessage("t1", TimerAction.SLEEP, 1800))
+                assertEquals("ok", set.result)
+                val running = set.timer!!
+                assertTrue("${running.remainingMs} ms left", running.remainingMs in 1_790_000L..1_800_000L)
+                val refused = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<PowerResultMessage>().first() }
+                }
+                assertTrue(transport.send(PowerMessage(PowerAction.SLEEP)))
+                assertEquals(PowerResultMessage("sleep", "timer_active"), refused.await())
+                val replaced = timerReply("t2", TimerSetMessage("t2", TimerAction.HIBERNATE, 86_400, running.id, running.revision))
+                assertEquals("ok", replaced.result)
+                assertEquals("hibernate", replaced.timer!!.action)
+                assertEquals("stale", timerReply("t3", TimerCancelMessage("t3", running.id, running.revision)).result)
+                assertEquals(replaced.timer!!.revision, timerReply("t4", TimerGetMessage("t4")).timer!!.revision)
+                val ended = timerReply("t5", TimerCancelMessage("t5", replaced.timer!!.id, replaced.timer!!.revision))
+                assertEquals("ok" to "canceled", ended.result to ended.last!!.result)
+                assertNull(ended.timer)
+                // The whole way to the action, which the dry run only notes.
+                val done = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(20_000L) {
+                        transport.incomingMessages.filterIsInstance<TimerStateMessage>().first { it.last?.result != "canceled" && it.timer == null }
+                    }
+                }
+                assertEquals("ok", timerReply("t6", TimerSetMessage("t6", TimerAction.SLEEP, 1)).result)
+                assertEquals("sleep", done.await().last!!.action)
             }
             // Power menu: the dry run only notes the command, and says that the PC is locked.
             assertEquals(PowerAction.entries, connected.power)
