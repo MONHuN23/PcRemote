@@ -20,6 +20,7 @@ MAX_MEDIA_SESSION_ID_LEN = 256
 MAX_TAB_ID_LEN = 64
 MAX_DISPLAY_ID_LEN = 128
 MAX_DISPLAY_NICKNAME_LEN = 32
+MAX_PROFILE_NAME_LEN = 30
 MAX_REVISION = 2**53 - 1  # exact in every JSON reader
 
 ERROR_CODES = frozenset(
@@ -45,14 +46,20 @@ DISPLAY_RESULTS = frozenset({
     # M5.3 display switching:
     "pending",  # change applied, waiting for confirm_display_change (auto-revert armed)
     "confirmed", "reverted", "last_display", "no_change", "busy", "rejected",
+    "stale",  # enable, profile: something changed since the phone's display_setup
 })
-DISPLAY_CHANGE_ACTIONS = frozenset({"only", "extend_all", "set_primary", "disable"})
-DISPLAY_CHANGE_ID_ACTIONS = frozenset({"only", "set_primary", "disable"})  # need a display id
+DISPLAY_CHANGE_ACTIONS = frozenset({"only", "extend_all", "set_primary", "disable", "enable", "profile"})
+DISPLAY_SETUP_ACTIONS = frozenset({"enable", "profile"})  # M8.7: id and revision from display_setup
+DISPLAY_CHANGE_ID_ACTIONS = DISPLAY_CHANGE_ACTIONS - {"extend_all"}
 DISPLAY_REVERT_SECONDS = 15
-# What the result of a display change can't say (M8.2). The first two explain "reverted" once,
-# the others describe the PC and stay until they are no longer true.
+# What the result of a display change can't say (M8.2). The first two explain "reverted" and
+# "adjusted" explains "pending", once; the others describe the PC and stay until they are no
+# longer true.
 DISPLAY_CHANGE_DETAILS = frozenset({
-    "expired", "screens_changed", "temporary", "not_restored", "unverified",
+    "expired", "screens_changed", "adjusted", "temporary", "not_restored", "unverified",
+})
+DISPLAY_SETUP_RESULTS = frozenset({  # CONTEXT.md §6.5 item 11
+    "ok", "stale", "not_found", "name_taken", "limit", "ambiguous", "busy", "failed", "unavailable",
 })
 POWER_ACTIONS = frozenset({"lock", "sleep", "restart", "shutdown"})
 POWER_RESULTS = frozenset({"ok", "failed", "other_users", "busy", "unavailable", "timer_active"})
@@ -185,12 +192,42 @@ class SetDisplayConfigMessage:
 
     ``action``: ``only`` (just ``id`` stays active), ``extend_all`` (every connected
     display active, extended desktop), ``set_primary`` (``id`` becomes primary at
-    0,0), ``disable`` (``id`` is switched off). ``id`` is required except for
-    ``extend_all``.
+    0,0), ``disable`` (``id`` is switched off), ``enable`` (one display that is off
+    comes on), ``profile`` (exactly the displays of profile ``id``, optionally with
+    another ``primary``). ``id`` is required except for ``extend_all``, ``revision``
+    for the last two.
     """
 
     action: str
     id: str | None = None
+    revision: str | None = None
+    primary: str | None = None
+
+
+@dataclass(frozen=True)
+class DisplaySetupGetMessage:
+    """Ask for connected displays that are off and for the profiles (M8.7)."""
+
+    request_id: str
+
+
+@dataclass(frozen=True)
+class DisplayProfileSaveMessage:
+    request_id: str
+    revision: str  # of the display_setup the user looked at
+    name: str
+    id: str | None = None  # None: a new profile
+    primary: str | None = None  # id of a display; None: as it is
+    capture: bool = False  # save the layout that is on now
+
+
+@dataclass(frozen=True)
+class DisplayProfileDeleteMessage:
+    request_id: str
+    id: str
+
+
+DisplaySetupRequest = DisplaySetupGetMessage | DisplayProfileSaveMessage | DisplayProfileDeleteMessage
 
 
 @dataclass(frozen=True)
@@ -300,6 +337,7 @@ ClientMessage = Union[
     SetBrightnessMessage, SetAppVolumeMessage, SetDisplayConfigMessage,
     ConfirmDisplayChangeMessage, PowerMessage,
     TimerGetMessage, TimerSetMessage, TimerCancelMessage, AppsGetMessage, AppLaunchMessage,
+    DisplaySetupGetMessage, DisplayProfileSaveMessage, DisplayProfileDeleteMessage,
 ]
 
 # ---- server -> client ----------------------------------------------------
@@ -318,6 +356,7 @@ class AuthOkMessage:
     power: tuple[str, ...] = ()  # the power actions this PC offers
     timer: tuple[str, ...] | None = None  # what the sleep timer offers; None: no timer here
     apps: bool | None = None  # may this phone open the approved apps; None: not here
+    display_setup: bool = False  # displays that are off and profiles are offered (M8.7)
 
 
 @dataclass(frozen=True)
@@ -460,6 +499,56 @@ class DisplayChangePendingMessage:
 
 
 @dataclass(frozen=True)
+class DisplayTarget:
+    """One connected display, on or off (M8.7)."""
+
+    id: str
+    name: str
+    state: str  # active | available | busy | ambiguous
+    primary: bool = False
+    x: int | None = None  # None while it is off
+    y: int | None = None
+    width: int | None = None  # its preferred size while it is off
+    height: int | None = None
+    nickname: str | None = None
+    stable_key: str | None = field(default=None, repr=False, compare=False)  # backend only
+    # Backend only: the outputs of the graphics card that can drive it, the one in use first.
+    sources: tuple[tuple[int, int], ...] = field(default=(), repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class ProfilePlace:
+    """Where a profile puts one display."""
+
+    id: str
+    x: int
+    y: int
+    width: int
+    height: int
+
+
+@dataclass(frozen=True)
+class ProfileInfo:
+    id: str
+    name: str
+    state: str  # ready | missing | ambiguous | busy
+    active: bool = False
+    primary: str | None = None
+    displays: tuple[ProfilePlace, ...] = ()
+    missing: tuple[str, ...] = ()  # names of displays it can't use
+
+
+@dataclass(frozen=True)
+class DisplaySetupMessage:
+    request_id: str
+    available: bool
+    result: str | None = None  # one of DISPLAY_SETUP_RESULTS; None for display_setup_get
+    revision: str = ""
+    targets: tuple[DisplayTarget, ...] = ()
+    profiles: tuple[ProfileInfo, ...] = ()
+
+
+@dataclass(frozen=True)
 class PowerResultMessage:
     """``"ok"`` for restart and shut down only means that Windows accepted it: an app can still stop it."""
 
@@ -530,7 +619,7 @@ class AppResultMessage:
 
 
 ServerMessage = Union[
-    AppsStateMessage, AppResultMessage,
+    AppsStateMessage, AppResultMessage, DisplaySetupMessage,
     DisplayChangePendingMessage, PowerResultMessage, LockStateMessage, TimerStateMessage,
     ClipboardResultMessage,
     HelloMessage, AuthOkMessage, PongMessage, ErrorMessage, FocusMessage, MediaStateMessage,
@@ -713,15 +802,26 @@ def _p_get_displays(d: dict[str, Any]) -> GetDisplaysMessage:
     return GetDisplaysMessage()
 
 
-def _display_id(d: dict[str, Any]) -> str:
-    display_id = _str(d, "id")
+def _display_id(d: dict[str, Any], name: str = "id") -> str:
+    display_id = _str(d, name)
     if not 1 <= len(display_id) <= MAX_DISPLAY_ID_LEN:
-        raise _invalid(f"Field 'id' must be 1..{MAX_DISPLAY_ID_LEN} characters")
+        raise _invalid(f"Field '{name}' must be 1..{MAX_DISPLAY_ID_LEN} characters")
     return display_id
+
+
+def _short_id(d: dict[str, Any], name: str) -> str:
+    value = d.get(name)
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9-]{1,64}", value):
+        raise _invalid(f"Invalid field '{name}'")
+    return value
 
 
 def _p_set_display_config(d: dict[str, Any]) -> SetDisplayConfigMessage:
     action = _choice(d, "action", DISPLAY_CHANGE_ACTIONS, "display action")
+    if action in DISPLAY_SETUP_ACTIONS:
+        primary = action == "profile" and d.get("primary") is not None
+        return SetDisplayConfigMessage(action, _display_id(d), _short_id(d, "revision"),
+                                       _display_id(d, "primary") if primary else None)
     if action in DISPLAY_CHANGE_ID_ACTIONS:
         return SetDisplayConfigMessage(action, _display_id(d))
     return SetDisplayConfigMessage(action)
@@ -738,16 +838,50 @@ def _p_focus_display(d: dict[str, Any]) -> FocusDisplayMessage:
     return FocusDisplayMessage(id=display_id, lock=lock, jump=jump)
 
 
-def normalize_display_nickname(name: str) -> str | None:
-    """Trim a nickname and validate its character count and Unicode encoding."""
+def _display_setup(d: dict[str, Any]) -> DisplaySetupRequest:
+    """Exact field sets: a misspelled ``capture`` must not save something else."""
+    rid = _request_id(d)
+    extra = set(d) - {"type", "request_id"}
+    if d["type"] == "display_setup_get" and not extra:
+        return DisplaySetupGetMessage(rid)
+    if d["type"] == "display_profile_delete" and extra == {"id"}:
+        return DisplayProfileDeleteMessage(rid, _short_id(d, "id"))
+    if (d["type"] == "display_profile_save" and {"revision", "name"} <= extra
+            and extra <= {"revision", "name", "id", "primary", "capture"}):
+        try:
+            name = profile_name(_str(d, "name"))
+        except ValueError as exc:
+            raise _invalid(str(exc)) from exc
+        msg = DisplayProfileSaveMessage(
+            rid, _short_id(d, "revision"), name, _short_id(d, "id") if "id" in d else None,
+            _display_id(d, "primary") if "primary" in d else None, _bool(d, "capture", False))
+        if msg.id is not None or msg.capture:
+            return msg
+    raise _invalid("Invalid display profile payload")
+
+
+def _trimmed(name: str, limit: int, what: str) -> str:
     name = name.strip()
-    if len(name) > MAX_DISPLAY_NICKNAME_LEN:
-        raise ValueError(f"Display nickname must be at most {MAX_DISPLAY_NICKNAME_LEN} characters")
+    if len(name) > limit:
+        raise ValueError(f"{what} must be at most {limit} characters")
     try:
         name.encode("utf-8")
     except UnicodeEncodeError as exc:
-        raise ValueError("Display nickname must be valid Unicode") from exc
-    return name or None
+        raise ValueError(f"{what} must be valid Unicode") from exc
+    return name
+
+
+def normalize_display_nickname(name: str) -> str | None:
+    """Trim a nickname and validate its character count and Unicode encoding."""
+    return _trimmed(name, MAX_DISPLAY_NICKNAME_LEN, "Display nickname") or None
+
+
+def profile_name(name: str) -> str:
+    """Trim the name of a display profile; ValueError if it can't be one."""
+    name = _trimmed(name, MAX_PROFILE_NAME_LEN, "Profile name")
+    if not name.isprintable() or not name:
+        raise ValueError("Profile name must have at least one character and no line breaks")
+    return name
 
 
 def _percent(d: dict[str, Any], name: str) -> int:
@@ -863,6 +997,8 @@ _PARSERS: dict[str, Callable[[dict[str, Any]], ClientMessage]] = {
     "focus_display": _p_focus_display, "rename_display": _p_rename_display,
     "timer_get": _timer, "timer_set": _timer, "timer_cancel": _timer,
     "apps_get": _app, "app_launch": _app,
+    "display_setup_get": _display_setup, "display_profile_save": _display_setup,
+    "display_profile_delete": _display_setup,
     "power": lambda d: PowerMessage(_choice(d, "action", POWER_ACTIONS, "power action")),
 }
 
@@ -949,7 +1085,8 @@ def serialize_server_message(msg: ServerMessage) -> str:
                        **({"clipboard_text": True} if msg.clipboard_text else {}),
                        **({"power": list(msg.power)} if msg.power else {}),
                        **({"timer": list(msg.timer)} if msg.timer is not None else {}),
-                       **({"apps": msg.apps} if msg.apps is not None else {})})
+                       **({"apps": msg.apps} if msg.apps is not None else {}),
+                       **({"display_setup": True} if msg.display_setup else {})})
     if isinstance(msg, ClipboardResultMessage):
         payload = {"type": "clipboard_result", "request_id": msg.request_id, "result": msg.result}
         if msg.result == "ok" and msg.text is not None:
@@ -1002,6 +1139,14 @@ def serialize_server_message(msg: ServerMessage) -> str:
                       **({"running": a.running} if a.running is not None else {})} for a in msg.apps]})
     if isinstance(msg, AppResultMessage):
         return _dumps({"type": "app_result", **asdict(msg)})
+    if isinstance(msg, DisplaySetupMessage):
+        return _dumps({
+            "type": "display_setup", "request_id": msg.request_id, "available": msg.available,
+            "result": msg.result, "revision": msg.revision,
+            "targets": [{"id": t.id, "name": t.name, "nickname": t.nickname, "state": t.state,
+                         "primary": t.primary, "x": t.x, "y": t.y, "width": t.width,
+                         "height": t.height} for t in msg.targets],
+            "profiles": [asdict(p) for p in msg.profiles]})
     if isinstance(msg, PowerResultMessage):
         return _dumps({"type": "power_result", "action": msg.action, "result": msg.result})
     if isinstance(msg, LockStateMessage):
@@ -1056,6 +1201,10 @@ def serialize_client_message(msg: ClientMessage) -> str:
         cfg2: dict[str, Any] = {"type": "set_display_config", "action": msg.action}
         if msg.id is not None:
             cfg2["id"] = msg.id
+        if msg.revision is not None:
+            cfg2["revision"] = msg.revision
+        if msg.primary is not None:
+            cfg2["primary"] = msg.primary
         return _dumps(cfg2)
     if isinstance(msg, ConfirmDisplayChangeMessage):
         return _dumps({"type": "confirm_display_change", "keep": msg.keep})
@@ -1098,6 +1247,13 @@ def serialize_client_message(msg: ClientMessage) -> str:
     if isinstance(msg, (AppsGetMessage, AppLaunchMessage)):
         return _dumps({"type": "apps_get" if isinstance(msg, AppsGetMessage) else "app_launch",
                        **asdict(msg)})
+    if isinstance(msg, DisplaySetupGetMessage):
+        return _dumps({"type": "display_setup_get", **asdict(msg)})
+    if isinstance(msg, DisplayProfileDeleteMessage):
+        return _dumps({"type": "display_profile_delete", **asdict(msg)})
+    if isinstance(msg, DisplayProfileSaveMessage):
+        return _dumps({"type": "display_profile_save",
+                       **{k: v for k, v in asdict(msg).items() if v is not None}})
     raise TypeError(f"Not a client message: {type(msg).__name__}")
 
 
@@ -1115,7 +1271,8 @@ def parse_server_message(raw: str) -> ServerMessage:
             return HelloMessage(hostname=d["hostname"], auth_required=d["auth_required"], version=d["version"])
         if t == "auth_ok":
             return AuthOkMessage(d["session_id"], d.get("clipboard_text") is True, tuple(d.get("power", ())),
-                                 tuple(d["timer"]) if "timer" in d else None, d.get("apps"))
+                                 tuple(d["timer"]) if "timer" in d else None, d.get("apps"),
+                                 d.get("display_setup") is True)
         if t == "clipboard_result":
             result = d["result"]
             if result not in ("ok", "disabled", "empty", "not_text", "too_large", "busy", "failed"):
@@ -1161,6 +1318,14 @@ def parse_server_message(raw: str) -> ServerMessage:
             if d["result"] not in APP_RESULTS:
                 raise _invalid("Invalid result")
             return AppResultMessage(_request_id(d), d["id"], d["result"])
+        if t == "display_setup":
+            if d["result"] is not None and d["result"] not in DISPLAY_SETUP_RESULTS:
+                raise _invalid("Invalid result")
+            return DisplaySetupMessage(
+                _request_id(d), d["available"], d["result"], d["revision"],
+                tuple(DisplayTarget(**x) for x in d["targets"]),
+                tuple(ProfileInfo(**{**p, "displays": tuple(ProfilePlace(**x) for x in p["displays"]),
+                                     "missing": tuple(p["missing"])}) for p in d["profiles"]))
         if t == "lock_state":
             return LockStateMessage(d["locked"])
         if t == "displays":

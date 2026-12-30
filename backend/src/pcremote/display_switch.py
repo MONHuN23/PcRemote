@@ -24,6 +24,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from .display_backend import DisplayProvider, Layout, layout_of
+from .display_profiles import Arrangement
 from .display_trial import Outcome, Trial, look
 from .protocol import DISPLAY_REVERT_SECONDS
 
@@ -60,7 +61,9 @@ class _Asked(Trial):
 
     def __init__(self, *args: Any, owner: object) -> None:
         super().__init__(*args)
-        self.owner = owner  # the connection that made the change: only it (or the PC) may answer
+        # The connection that made the change: only it (or the PC) may answer, and the change is
+        # undone when it is gone. None: made in the PC's own window.
+        self.owner = owner
         self.answer: bool | None = None
         self.wake = asyncio.Event()  # there is an answer, or the phone is gone
         self.abandoned = False  # its phone is gone
@@ -119,28 +122,34 @@ class DisplayChangeGuard:
 
     # -- requests (event-loop thread) ----------------------------------------------
 
-    def start(self, action: str, display_id: str | None, owner: object = None) -> bool:
-        """Try a change; ``on_outcome`` tells how it goes. False if another one isn't over."""
+    def start(self, action: str, display_id: str | None, owner: object = None,
+              arrangement: Arrangement | None = None) -> bool:
+        """Try a change; ``on_outcome`` tells how it goes. False if another one isn't over.
+
+        ``arrangement`` says what should be on for ``enable`` and ``profile`` (M8.7)."""
         if self._trial is not None or self.provider is None:
             return False
-        self._trial = trial = _Asked(self.provider, action, display_id, lambda: self.clock(), owner=owner)
+        self._trial = trial = _Asked(self.provider, action, display_id, lambda: self.clock(),
+                                     arrangement, owner=owner)
         self._task = asyncio.create_task(self._run(trial))
         return True
 
     def confirm(self, keep: bool, owner: object = None) -> bool:
         """Answer the countdown (``owner=None``: the PC itself). False if there is none;
-        otherwise ``on_outcome`` tells what came of it."""
+        otherwise ``on_outcome`` tells what came of it. Any phone may answer for the PC."""
         trial = self._trial
-        if trial is None or trial.deadline is None or (owner is not None and owner is not trial.owner):
+        if trial is None or trial.deadline is None:
+            return False
+        if owner is not None and trial.owner is not None and owner is not trial.owner:
             return False
         if trial.answer is None:
             trial.answer = keep
             trial.wake.set()
         return True
 
-    def abort(self) -> None:
-        """The phone is gone: go back as soon as Windows lets us."""
-        if self._trial is not None:
+    def abort(self, owner: object = None) -> None:
+        """This phone is gone (None: the server stops): go back as soon as Windows lets us."""
+        if self._trial is not None and (owner is None or owner is self._trial.owner):
             self._trial.abandoned = True
             self._trial.cancel.set()
             self._trial.wake.set()
@@ -171,7 +180,7 @@ class DisplayChangeGuard:
         try:
             outcome = await self._call(trial, trial.change, APPLY_TIMEOUT_S)
             if outcome.result == "pending":
-                await self._countdown(trial)
+                await self._countdown(trial, outcome)
                 keep = trial.answer is True and not trial.cancel.is_set()
                 outcome = await self._call(trial, trial.keep if keep else trial.go_back, REPORT_TIMEOUT_S)
                 if outcome == Outcome("reverted") and trial.answer and not trial.cancel.is_set():
@@ -203,10 +212,10 @@ class DisplayChangeGuard:
             self._tell(Outcome("failed", "unverified"))
         return await call
 
-    async def _countdown(self, trial: _Asked) -> None:
+    async def _countdown(self, trial: _Asked, pending: Outcome) -> None:
         trial.deadline = self.clock() + self.revert_after
         if not trial.cancel.is_set():
-            self._tell(Outcome("pending"))
+            self._tell(pending)
         while (trial.answer is None and not trial.cancel.is_set()
                and (left := trial.deadline - self.clock()) > 0):
             try:

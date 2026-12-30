@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .display_backend import DisplayChangeError, DisplayProvider, Layout, layout_of, same_displays
+from .display_profiles import Arrangement
 
 log = logging.getLogger("pcremote.display")
 
@@ -29,9 +30,10 @@ class Outcome:
 
 class Trial:
     def __init__(self, provider: DisplayProvider, action: str, display_id: str | None,
-                 clock: Callable[[], float]) -> None:
+                 clock: Callable[[], float], arrangement: Arrangement | None = None) -> None:
         self.provider, self.clock = provider, clock
         self.action, self.display_id = action, display_id
+        self.arrangement = arrangement  # ``enable`` and ``profile``: all that should be on (M8.7)
         self.cancel = threading.Event()  # go back, whatever is running
         self.deadline: float | None = None  # on ``clock``; set once the user is asked
         self.touched = False  # the displays may have changed
@@ -51,7 +53,10 @@ class Trial:
             return Outcome("reverted")
         self.touched = True
         try:
-            self.provider.apply_change(self.action, self.display_id, self.cancel)
+            if self.arrangement is not None:
+                self.provider.apply_layout(self.arrangement.layout, self.arrangement.exact, self.cancel)
+            else:
+                self.provider.apply_change(self.action, self.display_id, self.cancel)
         except DisplayChangeError as exc:
             if exc.result != "failed":  # refused before anything changed
                 self.touched = False
@@ -64,7 +69,7 @@ class Trial:
             if self.seen is not None and self._carried_out(self.seen):
                 self.wanted = self.seen
                 if not self.cancel.is_set():
-                    return Outcome("pending")
+                    return Outcome("pending", self._adjusted())
             elif self.action == "extend_all" and self.seen == self.before:
                 self.touched = False
                 return Outcome("no_change")
@@ -109,8 +114,15 @@ class Trial:
             return Outcome("reverted", why)
         return Outcome("failed", "unverified" if self.seen is None else "not_restored")
 
+    def _adjusted(self) -> str | None:
+        """Did Windows choose other sizes or positions than the profile has?"""
+        wanted = self.arrangement
+        return "adjusted" if wanted is not None and wanted.exact and self.wanted != wanted.layout else None
+
     def _carried_out(self, now: Layout) -> bool:
         """Do the displays show what was asked for? Windows may adjust positions and modes."""
+        if self.arrangement is not None:
+            return same_displays(now, self.arrangement.layout)
         if self.action == "extend_all":
             return now != self.before
         before, after = {d[0] for d in self.before}, {d[0] for d in now}

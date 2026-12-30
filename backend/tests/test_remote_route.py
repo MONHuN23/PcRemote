@@ -25,6 +25,7 @@ from pcremote.discovery import DiscoveryProtocol
 from pcremote.input_backend import LoggingMockInputController
 from pcremote.net_policy import client_route
 from pcremote.power import MockPower
+from pcremote.protocol import SetDisplayConfigMessage
 from pcremote.server import PcRemoteServer
 from test_server import PIN, login, mock, recv_json, send_json, sync
 
@@ -362,6 +363,40 @@ async def test_display_setup_is_for_home_only(serve: Factory, tmp_path: Any) -> 
         assert "can_switch" not in await recv_json(phone)
         await send_json(phone, type="set_display_config", action="only", id=target)
         assert (await recv_json(phone))["type"] == "display_change_pending"
+
+
+async def test_display_profiles_are_for_home_only(serve: Factory, tmp_path: Any) -> None:
+    displays = MockDisplayController()
+    displays.displays = displays.displays[:2]
+    path = tmp_path / "config.json"
+    path.write_text("{}")
+    srv = await serve(allowed(config_path=path), displays=displays)
+    async with ws(srv) as phone:
+        assert "display_setup" not in await login(phone)  # so the phone shows none of it
+        for msg in ({"type": "display_setup_get", "request_id": "r1"},
+                    {"type": "display_profile_save", "request_id": "r2", "revision": "0", "name": "X",
+                     "capture": True},
+                    {"type": "display_profile_delete", "request_id": "r3", "id": "desktop"}):
+            await send_json(phone, **msg)
+            assert (await recv_json(phone))["code"] == "UNAUTHORIZED"
+        for action, item in (("enable", "mock-tv"), ("profile", "all")):
+            await send_json(phone, type="set_display_config", action=action, id=item, revision="0")
+            assert (await recv_json(phone))["result"] == "not_allowed"
+        assert displays.target_reads == 0 and json.loads(path.read_text()) == {}
+
+        # Started at the PC: this phone isn't asked, and only gets the new list in the end.
+        setup = await srv.display_setup.look()
+        assert setup is not None and await srv.try_on_pc(
+            SetDisplayConfigMessage("profile", "all", setup.revision)) == "pending"
+        await send_json(phone, type="confirm_display_change", keep=True)
+        assert (await recv_json(phone))["result"] == "not_allowed"
+        assert srv.display_guard.confirm(True)
+        listing = await recv_json(phone)
+        assert listing["result"] is None and len(listing["displays"]) == 3
+    async with ws(srv, HOME) as phone:
+        assert (await login(phone))["display_setup"] is True
+        await send_json(phone, type="display_setup_get", request_id="r1")
+        assert (await recv_json(phone))["available"] is True
 
 
 async def test_power_is_for_home_only(serve: Factory) -> None:

@@ -28,6 +28,7 @@ from .auth_throttle import AuthThrottle
 from .browser_tabs import TabJump
 from .ballistics import PointerBallistics
 from .config import ConfigError, ServerConfig, update_display_name
+from .display_setup import Change, DisplaySetup
 from .display_switch import DisplayChangeGuard
 from .display_trial import Outcome
 from .display_backend import (
@@ -53,6 +54,7 @@ from .power import PowerControl, PowerProvider
 from .sleep_clock import Clock
 from .sleep_timer import SleepTimer
 from .protocol import (
+    DISPLAY_SETUP_ACTIONS,
     PROTOCOL_VERSION,
     AppLaunchMessage,
     AppResultMessage,
@@ -69,6 +71,10 @@ from .protocol import (
     ConfirmDisplayChangeMessage,
     DisplayChangePendingMessage,
     DisplayInfo,
+    DisplayProfileDeleteMessage,
+    DisplayProfileSaveMessage,
+    DisplaySetupGetMessage,
+    DisplaySetupRequest,
     DisplaysMessage,
     ErrorMessage,
     FocusDisplayMessage,
@@ -162,7 +168,8 @@ def local_ip(connection: ServerConnection) -> str:
 # refused for a full queue, so ConfirmDisplayChangeMessage isn't here.)
 BACKGROUND_MESSAGES = (ClipboardGetMessage, ClipboardSetMessage, MediaSessionMessage,
                        GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage,
-                       SetDisplayConfigMessage, PowerMessage,
+                       SetDisplayConfigMessage, DisplaySetupGetMessage, DisplayProfileSaveMessage,
+                       DisplayProfileDeleteMessage, PowerMessage,
                        TimerGetMessage, TimerSetMessage, TimerCancelMessage,
                        AppsGetMessage, AppLaunchMessage)
 
@@ -289,6 +296,9 @@ class PcRemoteServer:
         self._levels: dict[type, dict[str, SetBrightnessMessage | SetAppVolumeMessage]] = {}
         self.locked_display: str | None = None  # id the cursor is locked to (this session)
         self.display_guard = DisplayChangeGuard(displays, on_outcome=self._display_outcome)
+        self.display_setup = DisplaySetup(displays, config, self.display_guard)
+        self._trying: Change | None = None  # the profile or display that is being tried
+        self._pc_waits: asyncio.Future[str] | None = None  # the PC's window, for the first news
         self.apps = AppService(
             launcher, config,
             route=lambda: None if not self._pin_verified else "remote" if self.remote else "lan",
@@ -371,6 +381,7 @@ class PcRemoteServer:
         self.apps.close()
         self.media.close()
         self._end_session()
+        self.display_setup.close()
         self._display_pool.shutdown(wait=False, cancel_futures=True)
 
     # -- HTTP layer ------------------------------------------------------------
@@ -442,7 +453,7 @@ class PcRemoteServer:
         finally:
             if self.active is conn:
                 self.active = None
-                self._end_session()
+                self._end_session(conn)
                 log.info("session ended: %s", peer)
             else:
                 log.info("client disconnected: %s", peer)
@@ -548,7 +559,7 @@ class PcRemoteServer:
             return
         log.info("disconnecting %s: %s", conn.remote_address, reason)
         self.active = None  # frames still buffered are dropped
-        self._end_session()
+        self._end_session(conn)
         self._spawn(conn.close(code, reason))
 
     async def _promote(self, conn: ServerConnection, client_name: str, verified: bool) -> None:
@@ -557,7 +568,7 @@ class PcRemoteServer:
         self.active = conn
         if old is not None and old is not conn:
             log.info("session %s replaced by %s", old.remote_address, conn.remote_address)
-            self._end_session()
+            self._end_session(old)
             # Don't await: a dead old socket could stall the new client for close_timeout.
             self._spawn(old.close(CLOSE_REPLACED, "REPLACED_BY_NEW_SESSION"))
         self._pin_verified = verified
@@ -576,12 +587,12 @@ class PcRemoteServer:
         apps = self.apps.offered()
         if apps is not None:
             self._apps_told = conn
-        # No Power menu and no timer over the remote route: it gets no actions and no lock state.
+        # No Power menu, timer or display setup over the remote route: it doesn't hear of them.
         await self._send(conn, AuthOkMessage(session_id, self._clipboard_owner is conn,
                                              () if self.remote else self.power.actions,
                                              None if self.remote or not self.timer.supported
                                              else self._timer_actions(),
-                                             apps))
+                                             apps, self.display_setup.offered and not self.remote))
         if not self.remote:
             self._spawn(self.power.watch(lambda: self.active is conn, partial(self._send_to_active, conn)))
 
@@ -683,6 +694,7 @@ class PcRemoteServer:
 
     async def _serve_session(self, conn: ServerConnection) -> None:
         requests: dict[str, None] = {}  # recent clipboard request ids, oldest first
+        setup_requests: dict[str, None] = {}  # the same for the display setup
         timer_calls: dict[str, tuple[TimerMessage, asyncio.Task[str | None]]] = {}
         while True:
             raw = await conn.recv()
@@ -702,6 +714,15 @@ class PcRemoteServer:
                         if len(requests) > MAX_REMEMBERED_REQUESTS:
                             del requests[next(iter(requests))]
                     self._spawn(self._clipboard_request(conn, msg))
+                    continue
+                if isinstance(msg, (DisplaySetupGetMessage, DisplayProfileSaveMessage,
+                                    DisplayProfileDeleteMessage)):
+                    if msg.request_id in setup_requests:
+                        raise ProtocolError("INVALID_PAYLOAD", "Duplicate request ID")
+                    setup_requests[msg.request_id] = None
+                    if len(setup_requests) > MAX_REMEMBERED_REQUESTS:
+                        del setup_requests[next(iter(setup_requests))]
+                    self._spawn(self._display_setup_request(conn, msg))
                     continue
                 if isinstance(msg, (SetBrightnessMessage, SetAppVolumeMessage)):
                     self._queue_level(conn, msg)
@@ -825,10 +846,12 @@ class PcRemoteServer:
             if self.focus is not None and self.keyboard_popup_mode == "disabled":
                 self.focus.reset()  # drop pending samples: no UI Automation from here on
 
-    def _end_session(self) -> None:
+    def _end_session(self, conn: ServerConnection | None = None) -> None:
         """Release held input, clear pointer state and undo a display change that nobody can
-        confirm any more (in the background, it can take seconds). Never raises."""
-        self.display_guard.abort()
+        confirm any more (in the background, it can take seconds). Never raises.
+
+        ``conn`` is the phone that is gone; None: everyone is."""
+        self.display_guard.abort(conn)
         self._clipboard_owner = self._timer_listener = None
         self._apps_listener = self._apps_told = None
         self._levels.clear()
@@ -1253,7 +1276,7 @@ class PcRemoteServer:
         layout = self.display_guard.asking
         if layout is None:
             return None
-        names = dict(self._display_label_cache.values())
+        names = {**self.display_setup.labels, **dict(self._display_label_cache.values())}
         return tuple(sort_displays([
             DisplayInfo(d[0], names.get(d[0], "Display"), d[1] or 0, d[2] or 0, d[3] or 1, d[4] or 1,
                         primary=d[1:3] == (0, 0))
@@ -1284,14 +1307,67 @@ class PcRemoteServer:
                 return None
             return await self._display_listing(conn, "no_change")
         await guard.settled()  # the undo of the previous session comes first
+        if msg.action in DISPLAY_SETUP_ACTIONS:
+            refused = await self._try_setup(msg, conn)
+            return None if refused is None else await self._display_listing(conn, refused)
         listing = await self._display_listing(conn, "failed")
         if listing is None or not listing.available or self.active is not conn:
             return listing
         reason = "busy" if guard.pending else check_change(listing.displays, msg.action, msg.id)
         if reason is None:
+            self._trying = None
             guard.start(msg.action, msg.id, conn)  # no await since the check: never refused
             return None
         return replace(listing, result=reason)
+
+    async def _try_setup(self, msg: SetDisplayConfigMessage, conn: ServerConnection | None) -> str | None:
+        """Start ``enable`` or ``profile``. The result if nothing starts; None: news will follow."""
+        if self.display_guard.pending:
+            return "busy"
+        change = await self.display_setup.plan(msg.action, msg.id or "", msg.revision, msg.primary)
+        if isinstance(change, str):
+            return change
+        if conn is not None and self.active is not conn:
+            return "failed"  # nobody would see the question
+        if not self.display_guard.start(msg.action, msg.id, conn, change.arrangement):
+            return "busy"
+        self._trying = change
+        return None
+
+    async def try_on_pc(self, msg: SetDisplayConfigMessage) -> str:
+        """A change started in the PC's own window: ``pending``, or what came of it instead."""
+        await self.display_guard.settled()
+        if msg.action in DISPLAY_SETUP_ACTIONS:
+            refused = await self._try_setup(msg, None)
+        else:
+            refused = await self._try_active(msg)
+        if refused is not None:
+            return refused
+        self._pc_waits = asyncio.get_running_loop().create_future()
+        return await self._pc_waits
+
+    async def _try_active(self, msg: SetDisplayConfigMessage) -> str | None:
+        if self.displays is None or not self.display_guard.supported:
+            return "unavailable"
+        try:
+            displays = await self._display_call(self.displays.list_displays, refresh_brightness=False)
+        except Exception as exc:
+            log.warning("listing displays failed: %r", exc)
+            return "failed"
+        reason = check_change(displays, msg.action, msg.id)
+        if reason is not None:
+            return reason
+        self._trying = None
+        return None if self.display_guard.start(msg.action, msg.id, None) else "busy"
+
+    async def _display_setup_request(self, conn: ServerConnection, msg: DisplaySetupRequest) -> None:
+        if not isinstance(msg, DisplaySetupGetMessage):
+            await self.display_guard.settled()
+        if self.active is not conn:
+            return
+        reply = await self.display_setup.answer(msg)
+        if self.active is conn:
+            await self._send_quietly(conn, reply)
 
     async def _display_listing(self, conn: ServerConnection, result: str,
                                *, brightness: bool = False) -> DisplaysMessage | None:
@@ -1304,11 +1380,19 @@ class PcRemoteServer:
         if outcome.result not in ("no_change", "rejected"):
             self._set_lock(None, None)  # its rectangle may be off every screen now
             self.ballistics.reset()
+        if self._pc_waits is not None and not self._pc_waits.done():
+            self._pc_waits.set_result(outcome.result)
+        if outcome.result == "confirmed" and self._trying is not None:
+            self._spawn(self.display_setup.remember(self._trying))
         if self.active is not None:
             self._spawn(self._send_display_outcome(self.active, outcome))
 
     async def _send_display_outcome(self, conn: ServerConnection, outcome: Outcome) -> None:
         trying = outcome.result == "pending"
+        if self.remote:  # started at the PC: away from home there is nothing to answer or to check
+            if not trying:
+                await self._display_request(conn, GetDisplaysMessage())
+            return
         if trying:  # first of all: the list can take seconds, and the time is running
             left = self.display_guard.remaining
             if left is None:

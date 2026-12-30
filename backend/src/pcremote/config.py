@@ -7,7 +7,7 @@ import logging
 import os
 import secrets
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -16,6 +16,7 @@ from threading import Lock
 from typing import Any, Sequence
 
 from .apps import AppEntry, apps_to_json, read_apps
+from .display_profiles import DisplayProfile, profiles_to_json, read_profiles
 from .net_policy import is_shared_address
 from .protocol import KEYBOARD_POPUP_MODES, normalize_display_nickname
 
@@ -55,6 +56,7 @@ class ServerConfig:
     keyboard_popup_mode: str = "smart"
     media_control_enabled: bool = True
     display_names: dict[str, str] = field(default_factory=dict)
+    display_profiles: tuple[DisplayProfile, ...] = ()  # M8.7
     # Approved apps (M8.6): off, needs the PIN; each entry has its own permissions, too.
     launcher_enabled: bool = False
     apps: tuple[AppEntry, ...] = ()
@@ -216,6 +218,8 @@ def config_from_dict(data: dict[str, Any]) -> ServerConfig:
         cfg.apps = read_apps(data["apps"])
     if "display_names" in data:
         cfg.display_names = _read_display_names(data["display_names"])
+    if "display_profiles" in data:
+        cfg.display_profiles = read_profiles(data["display_profiles"])
     for name in REMOTE_SWITCHES:
         if name in data:
             if not isinstance(data[name], bool):
@@ -233,6 +237,7 @@ def config_to_dict(cfg: ServerConfig) -> dict[str, Any]:
         d.pop(k, None)
     d["apps"] = apps_to_json(cfg.apps)
     d["display_names"] = _read_display_names(d["display_names"])
+    d["display_profiles"] = profiles_to_json(cfg.display_profiles)
     return d
 
 
@@ -337,6 +342,16 @@ def update_display_name(path: Path, key: str, name: str | None) -> dict[str, str
             names[key] = name
         data["display_names"] = names
     return names
+
+
+def update_display_profiles(
+    path: Path, change: Callable[[tuple[DisplayProfile, ...]], tuple[DisplayProfile, ...]],
+) -> tuple[DisplayProfile, ...]:
+    """Change the saved profiles and return all of them."""
+    with _edit_config_file(path) as data:
+        profiles = change(read_profiles(data.get("display_profiles", [])))
+        data["display_profiles"] = profiles_to_json(profiles)
+    return profiles
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
