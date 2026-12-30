@@ -348,6 +348,32 @@ def test_focus_and_pin_switches_save_and_apply(tmp_path: Path) -> None:
     assert saved["ws_port"] == 9876
 
 
+def test_remote_access_settings_save_and_apply(tmp_path: Path) -> None:
+    cfg, path, fake, actions = make_actions(tmp_path)
+    actions.set_remote_enabled(True)
+    actions.set_remote_phone("100.84.0.17", "100.84.0.10")
+    actions.set_remote_clipboard(True)
+    actions.set_remote_rename(True)
+    assert fake.calls == ["settings"] * 4
+    saved = json.loads(path.read_text("utf-8"))
+    names = ("remote_enabled", "remote_phone", "remote_address", "remote_clipboard_enabled",
+             "remote_rename_enabled")
+    assert [saved[n] for n in names] == [getattr(cfg, n) for n in names] == [
+        True, "100.84.0.17", "100.84.0.10", True, True]
+    for phone, address in (("192.168.1.5", "100.84.0.10"), ("100.84.0.17", ""), ("", "100.84.0.10"),
+                           ("100.84.0.10", "100.84.0.10"), ("phone", "100.84.0.10")):
+        with pytest.raises(ValueError):
+            actions.set_remote_phone(phone, address)
+    assert json.loads(path.read_text("utf-8")) == saved and cfg.remote_phone == "100.84.0.17"
+    actions.set_remote_phone("", "")
+    assert cfg.remote_phone == cfg.remote_address == ""
+
+
+def test_split_addresses() -> None:
+    assert desktop.split_addresses(["192.168.1.2", "100.84.0.10", "10.0.0.3"]) == (
+        ["192.168.1.2", "10.0.0.3"], ["100.84.0.10"])
+
+
 def test_autostart_switch_without_windows_raises(tmp_path: Path) -> None:
     *_, actions = make_actions(tmp_path)
     with pytest.raises(OSError):

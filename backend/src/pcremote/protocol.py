@@ -40,7 +40,7 @@ MEDIA_RESULTS = frozenset({
     "fullscreen_failed", "fullscreen_busy", "fullscreen_unavailable",
 })
 DISPLAY_RESULTS = frozenset({
-    "ok", "not_found", "failed", "unavailable", "unsupported",
+    "ok", "not_allowed", "not_found", "failed", "unavailable", "unsupported",
     # M5.3 display switching:
     "pending",  # change applied, waiting for confirm_display_change (auto-revert armed)
     "confirmed", "reverted", "last_display", "no_change", "busy", "rejected",
@@ -386,6 +386,7 @@ class DisplaysMessage:
     result: str | None = None  # command outcome; None for get_displays
     jump_detail: str | None = None  # media jump outcome detail when result == "ok"
     change_detail: str | None = None  # one of DISPLAY_CHANGE_DETAILS
+    can_switch: bool = True  # False: this session may not change the setup (remote route)
 
 
 @dataclass(frozen=True)
@@ -811,6 +812,8 @@ def serialize_server_message(msg: ServerMessage) -> str:
             out["jump_detail"] = msg.jump_detail
         if msg.change_detail is not None:
             out["change_detail"] = msg.change_detail
+        if not msg.can_switch:
+            out["can_switch"] = False
         return _dumps(out)
     raise TypeError(f"Not a server message: {type(msg).__name__}")
 
@@ -940,6 +943,7 @@ def parse_server_message(raw: str) -> ServerMessage:
                 displays=tuple(DisplayInfo(**x) for x in d["displays"]),
                 locked=d["locked"], result=d["result"],
                 jump_detail=jump_detail, change_detail=change_detail,
+                can_switch=d.get("can_switch") is not False,
             )
     except (KeyError, TypeError) as exc:
         raise _invalid(f"Bad server message: {exc}") from exc

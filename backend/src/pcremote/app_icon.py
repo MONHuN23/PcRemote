@@ -55,6 +55,8 @@ UI_ICON_NAMES = (
     "paste",
     "info",
     "chevdown",
+    "route",
+    "back",
 )
 
 
@@ -203,6 +205,16 @@ def make_ui_icon(name: str, color: str | tuple[int, int, int] | tuple[int, int, 
         d.ellipse((*pt(3.0, 3.0), *pt(21.0, 21.0)), outline=ink, width=w)
         poly([(12.0, 11.0), (12.0, 16.3)])
         dot(12.0, 7.6, 1.05)
+    elif name == "route":
+        d.ellipse((*pt(2.8, 15.2), *pt(8.8, 21.2)), outline=ink, width=w)
+        d.ellipse((*pt(15.2, 2.8), *pt(21.2, 8.8)), outline=ink, width=w)
+        poly([(8.8, 18.2), (17.0, 18.2)])
+        arc(17.0, 15.1, 3.1, 3.1, 270, 90)
+        poly([(17.0, 12.0), (7.0, 12.0)])
+        arc(7.0, 8.9, 3.1, 3.1, 90, 270)
+        poly([(7.0, 5.8), (15.2, 5.8)])
+    elif name == "back":
+        poly([(14.8, 6.0), (8.8, 12.0), (14.8, 18.0)])
     elif name == "chevdown":
         poly([(6.0, 9.2), (12.0, 15.2), (18.0, 9.2)])
 

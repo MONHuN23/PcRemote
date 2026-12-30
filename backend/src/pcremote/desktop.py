@@ -17,8 +17,9 @@ from pathlib import Path
 from typing import Any
 
 from .autostart import Autostart
-from .config import ServerConfig, generate_pin, update_config_file
+from .config import ServerConfig, generate_pin, shared_ipv4, update_config_file
 from .input_backend import InputBackend
+from .net_policy import is_shared_address
 from .protocol import DisplayInfo
 from .server import PcRemoteServer
 
@@ -57,6 +58,8 @@ class ServerStatus:
     discovery: bool = True   # False: phones can't find this PC by themselves
     trial: DisplayTrial | None = None
     display_note: str | None = None  # "temporary" | "not_restored" | "unverified"
+    remote: bool = False  # the phone is connected over the remote route (Tailscale)
+    refused: str | None = None  # a phone on that route that was turned away
 
     @property
     def headline(self) -> str:
@@ -221,7 +224,8 @@ class ServerThread:
         server = self.server
         port = client = None
         discovery = True
-        trial = note = None
+        trial = note = refused = None
+        remote = False
         if server is not None and self._state == "running":
             try:
                 port = server.port
@@ -232,22 +236,28 @@ class ServerThread:
             if conn is not None:
                 addr = conn.remote_address
                 client = str(addr[0]) if addr else "phone"
+                remote = server.remote
+            refused = server.refused_remote
             guard = server.display_guard
             displays, note = server.trial_displays(), guard.detail
             if displays is not None:
                 trial = DisplayTrial(math.ceil(guard.remaining or 0), displays)
-        return ServerStatus(self._state, port, client, self._error, discovery, trial, note)
+        return ServerStatus(self._state, port, client, self._error, discovery, trial, note,
+                            remote, refused)
 
 
 def local_ipv4_addresses(hostname: str | None = None) -> list[str]:
-    """LAN IPv4 addresses the phone can use, the default-route one first."""
+    """This PC's IPv4 addresses, the default-route one first (``split_addresses`` sorts them)."""
     found: list[str] = []
-    try:  # no packet is sent: connect() on UDP only picks the outgoing interface
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("192.0.2.1", 9))
-            found.append(s.getsockname()[0])
-    except OSError:
-        pass
+    # No packet is sent: connect() on UDP only picks the outgoing interface. The second
+    # address is Tailscale's own DNS service, so it picks the Tailscale adapter if it is on.
+    for target in ("192.0.2.1", "100.100.100.100"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect((target, 9))
+                found.append(s.getsockname()[0])
+        except OSError:
+            pass
     try:
         infos = socket.getaddrinfo(hostname or socket.gethostname(), None, socket.AF_INET)
         found += [str(info[4][0]) for info in infos]
@@ -263,6 +273,12 @@ def local_ipv4_addresses(hostname: str | None = None) -> list[str]:
             continue
         result.append(ip)
     return result
+
+
+def split_addresses(ips: list[str]) -> tuple[list[str], list[str]]:
+    """(home network, remote route) addresses of this PC."""
+    shared = [ip for ip in ips if is_shared_address(ip)]
+    return [ip for ip in ips if ip not in shared], shared
 
 
 class SettingsActions:
@@ -292,6 +308,33 @@ class SettingsActions:
     def set_clipboard_enabled(self, enabled: bool) -> None:
         update_config_file(self.config_path, {"clipboard_enabled": enabled})
         self.cfg.clipboard_enabled = enabled
+        self.server.settings_changed()
+
+    def set_remote_enabled(self, enabled: bool) -> None:
+        self._set_switch("remote_enabled", enabled)
+
+    def set_remote_clipboard(self, enabled: bool) -> None:
+        self._set_switch("remote_clipboard_enabled", enabled)
+
+    def set_remote_rename(self, enabled: bool) -> None:
+        self._set_switch("remote_rename_enabled", enabled)
+
+    def _set_switch(self, name: str, enabled: bool) -> None:
+        update_config_file(self.config_path, {name: enabled})
+        setattr(self.cfg, name, enabled)
+        self.server.settings_changed()
+
+    def set_remote_phone(self, phone: str, address: str) -> None:
+        """Allow ``phone`` to connect to this PC's ``address``; both empty = nobody.
+
+        A phone that is no longer allowed is disconnected.
+        """
+        if bool(phone) != bool(address) or (phone and phone == address):
+            raise ValueError("Enter the phone's own address, not this PC's.")
+        changes = {"remote_phone": shared_ipv4("The phone's address", phone),
+                   "remote_address": shared_ipv4("This PC's address", address)}
+        update_config_file(self.config_path, changes)
+        self.cfg.remote_phone, self.cfg.remote_address = phone, address
         self.server.settings_changed()
 
     def set_focus_detection(self, enabled: bool) -> None:

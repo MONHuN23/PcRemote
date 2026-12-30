@@ -45,7 +45,7 @@ from .fullscreen_flow import enter_fullscreen
 from .input_backend import InputBackend
 from .clipboard import Clipboard, ClipboardWorker
 from .media import MediaController, VideoWindow, fullscreen_reply
-from .net_policy import is_local_peer
+from .net_policy import Route, client_route, is_shared_address
 from .protocol import (
     PROTOCOL_VERSION,
     AuthMessage,
@@ -137,11 +137,28 @@ def peer_ip(connection: ServerConnection) -> str:
     return str(addr[0]) if addr else "?"
 
 
+def local_ip(connection: ServerConnection) -> str:
+    """This PC's address that the client connected to."""
+    addr = connection.local_address
+    return str(addr[0]) if addr else "?"
+
+
 # Answered by a background task, because Windows may take seconds. (Keep / Revert is never
 # refused for a full queue, so ConfirmDisplayChangeMessage isn't here.)
 BACKGROUND_MESSAGES = (ClipboardGetMessage, ClipboardSetMessage, MediaSessionMessage,
                        GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage,
                        SetDisplayConfigMessage)
+
+
+# All that a phone on the remote route may send. Whatever is added to the protocol later is
+# refused there until it gets its own permission. The last three rows check theirs.
+REMOTE_MESSAGES = (MoveMessage, ScrollMessage, ClickMessage, MouseButtonMessage, TextMessage,
+                   KeyMessage, MediaMessage, ConfigMessage, PingMessage, AuthMessage,
+                   MediaSessionMessage, SetAppVolumeMessage, SetBrightnessMessage,
+                   GetDisplaysMessage, FocusDisplayMessage,
+                   ClipboardGetMessage, ClipboardSetMessage,
+                   RenameDisplayMessage,
+                   SetDisplayConfigMessage, ConfirmDisplayChangeMessage)
 
 
 _Located = TypeVar("_Located", MediaSession, BrowserTab)
@@ -224,6 +241,8 @@ class PcRemoteServer:
         self.client_popup_mode: str | None = None  # the phone's choice (config message)
         self.active: ServerConnection | None = None
         self._pin_verified = False  # the active phone logged in with the PIN
+        self.remote = False  # the active phone uses the remote route
+        self.refused_remote: str | None = None  # shared-range address turned away last
         self._holding: set[str] = set()  # mouse buttons the phone holds down
         self._hold_task: asyncio.Task[None] | None = None
         self._drag_px = 0  # distance moved since a button went down
@@ -268,7 +287,10 @@ class PcRemoteServer:
         sockets = self._server.sockets if self._server is not None else ()
         if not sockets:  # not started, or closing (websockets returns () then)
             raise RuntimeError("server not listening")
-        return int(sockets[0].getsockname()[1])
+        try:
+            return int(sockets[0].getsockname()[1])
+        except OSError as exc:  # another thread asked just while the socket was closing
+            raise RuntimeError("server not listening") from exc
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -283,6 +305,11 @@ class PcRemoteServer:
         log.info("WebSocket server listening on ws://%s:%d%s (auth %s)",
                  self.config.host, self.port, WS_PATH,
                  "PIN" if self.auth_required else "disabled")
+        if self.config.remote_enabled:
+            ready = self.config.auth_enabled and self.config.remote_phone and self.config.remote_address
+            log.info("remote route: %s", f"{self.config.remote_phone} may connect to "
+                     f"{self.config.remote_address}, PIN required" if ready else
+                     "closed until a PIN, the phone's address and this PC's address are set")
         if self.focus is not None:
             self.focus.start()
         self.media.warm_up()
@@ -310,9 +337,15 @@ class PcRemoteServer:
     # -- HTTP layer ------------------------------------------------------------
 
     def process_request(self, connection: ServerConnection, request: Request) -> Response | None:
-        if not is_local_peer(peer_ip(connection)):
-            self._warn("foreign", "rejected a client outside the local network: %s",
-                       connection.remote_address)
+        if self._route(connection) is None:
+            ip = peer_ip(connection)
+            if is_shared_address(ip):
+                self.refused_remote = ip
+                self._warn("remote", "refused %s: remote access is off or not allowed for this "
+                           "phone and address", ip)
+            else:
+                self._warn("foreign", "rejected a client outside the local network: %s",
+                           connection.remote_address)
             return connection.respond(403, "Forbidden\n")
         if "Origin" in request.headers:  # browsers always send it; our app never does
             self._warn("origin", "rejected request with Origin %.200r", request.headers["Origin"])
@@ -329,6 +362,10 @@ class PcRemoteServer:
             return None
         return connection.respond(404, "Not Found\n")
 
+    def _route(self, conn: ServerConnection) -> Route | None:
+        """Checked again whenever it matters: the owner can change the permission any time."""
+        return client_route(peer_ip(conn), local_ip(conn), self.config)
+
     # -- WebSocket session -----------------------------------------------------
 
     async def handle_connection(self, conn: ServerConnection) -> None:
@@ -344,6 +381,11 @@ class PcRemoteServer:
         login = None
         try:
             login = await self._login(conn, ip)
+            if login is not None:
+                route = self._route(conn)
+                if route is None or (route == "remote" and not login[1]):
+                    login = None  # the permission ended while the phone was logging in
+                    await conn.close(CLOSE_GOING_AWAY, "REMOTE_ACCESS_OFF")
         except ConnectionClosed:
             pass
         finally:
@@ -440,11 +482,14 @@ class PcRemoteServer:
 
     def settings_changed(self) -> None:
         """A switch changed ``config`` (event-loop thread); most settings are read live."""
+        self.refused_remote = None
         if self.focus is not None and self.keyboard_popup_mode == "disabled":
             self.focus.reset()  # drop pending samples: no UI Automation from here on
-        if self.auth_required and not self._pin_verified:
+        if self.active is not None and self._route(self.active) is None:
+            self._disconnect(CLOSE_GOING_AWAY, "REMOTE_ACCESS_OFF")
+        elif self.auth_required and not self._pin_verified:
             self._disconnect(CLOSE_GOING_AWAY, "PIN_REQUIRED")
-        elif (self.auth_required and self.config.clipboard_enabled and self.clipboard
+        elif (self.clipboard and self._clipboard_allowed()
               and self._clipboard_owner is not self.active):
             # The app learns about text transfer only while it connects.
             self._disconnect(CLOSE_GOING_AWAY, "SETTINGS_CHANGED")
@@ -469,25 +514,32 @@ class PcRemoteServer:
             # Don't await: a dead old socket could stall the new client for close_timeout.
             self._spawn(old.close(CLOSE_REPLACED, "REPLACED_BY_NEW_SESSION"))
         self._pin_verified = verified
+        self.remote = self._route(conn) == "remote"
         self.sensitivity = 1.0
         self.client_popup_mode = None
         if self.focus is not None:
             self.focus.reset()
         # A previous teardown may have encountered a partial SendInput batch.
         self.input.release_all()
-        if verified and self.auth_required and self.config.clipboard_enabled and self.clipboard:
+        if verified and self.clipboard and self._clipboard_allowed():
             self._clipboard_owner = conn
         session_id = secrets.token_hex(4)
-        log.info("authenticated %s (%r) session=%s", conn.remote_address,
-                 client_name or "unnamed", session_id)
+        log.info("authenticated %s (%r) session=%s%s", conn.remote_address,
+                 client_name or "unnamed", session_id, " (remote route)" if self.remote else "")
         await self._send(conn, AuthOkMessage(session_id, self._clipboard_owner is conn))
+
+    def _clipboard_allowed(self) -> bool:
+        """May the phone that is connected now transfer text? (It also needs the PIN.)"""
+        cfg = self.config
+        return (cfg.auth_enabled and cfg.clipboard_enabled
+                and (not self.remote or cfg.remote_clipboard_enabled))
 
     async def _clipboard_request(
         self, conn: ServerConnection, msg: ClipboardGetMessage | ClipboardSetMessage
     ) -> None:
         def allowed() -> bool:
             return (self.active is conn and self._clipboard_owner is conn
-                    and self.config.clipboard_enabled and self.auth_required)
+                    and self._clipboard_allowed())
 
         reply = ClipboardResultMessage(msg.request_id, "disabled")
         if self.clipboard and allowed():
@@ -505,6 +557,8 @@ class PcRemoteServer:
                 continue  # replaced: drop buffered frames until our 4002 close lands
             try:
                 msg = parse_client_message(raw)
+                if self.remote and not isinstance(msg, REMOTE_MESSAGES):
+                    raise ProtocolError("UNAUTHORIZED", "Not allowed over the remote route")
                 if len(self._bg) >= MAX_BACKGROUND and isinstance(msg, BACKGROUND_MESSAGES):
                     raise ProtocolError("INVALID_PAYLOAD", "Too many requests are waiting")
                 if isinstance(msg, (ClipboardGetMessage, ClipboardSetMessage)):
@@ -635,7 +689,7 @@ class PcRemoteServer:
         self.ballistics.reset()
         self.sensitivity = 1.0
         self.client_popup_mode = None
-        self._pin_verified = False
+        self._pin_verified = self.remote = False
         self._holding.clear()
         if self._hold_task is not None:
             self._hold_task.cancel()
@@ -1034,12 +1088,13 @@ class PcRemoteServer:
             replace(
                 d, cursor=d is here,
                 nickname=self.config.display_names.get(d.stable_key) if d.stable_key else None,
-                can_rename=d.stable_key is not None and self.config.config_path is not None,
+                can_rename=d.stable_key is not None and self.config.config_path is not None
+                and (not self.remote or self.config.remote_rename_enabled),
             )
             for d in displays
         )
         return DisplaysMessage(True, shown, self.locked_display, result,
-                               change_detail=self.display_guard.detail)
+                               change_detail=self.display_guard.detail, can_switch=not self.remote)
 
     # -- display switching with auto-revert (M5.3) ----------------------------------
 
@@ -1071,6 +1126,9 @@ class PcRemoteServer:
         guard = self.display_guard
         if not guard.supported:
             return DisplaysMessage(False, result="unavailable")
+        if self.active is conn and self.remote:
+            # Nobody there may see the screens: a wrong setup could not be put right.
+            return await self._display_listing(conn, "not_allowed")
         if isinstance(msg, ConfirmDisplayChangeMessage):
             if self.active is not conn or guard.confirm(msg.keep, conn):
                 return None
@@ -1119,6 +1177,8 @@ class PcRemoteServer:
         target = find_display(displays, msg.id)
         if target is None:
             return "not_found"
+        if self.remote and not self.config.remote_rename_enabled:
+            return "not_allowed"
         path, key = self.config.config_path, target.stable_key
         if path is None or key is None:
             return "unsupported"

@@ -14,8 +14,9 @@ import customtkinter as ctk  # type: ignore[import-not-found, import-untyped, un
 from . import __version__
 from .app_icon import make_ui_icon
 from .config import ServerConfig
-from .desktop import ServerStatus, SettingsActions
+from .desktop import ServerStatus, SettingsActions, split_addresses
 from .gui_display import DisplayNote, DisplayQuestion
+from .gui_remote import RemotePage
 
 # Palette aligned with PcRemote UI Design Reference.html
 BG = "#090B10"
@@ -162,6 +163,7 @@ class PcRemoteWindow:
         self._settings()
         self.display_note = DisplayNote(self)
         self.question = DisplayQuestion(self, actions.answer_display_change)
+        self.remote.bind_escape(root)
         self._copy_labels = {self.copy_addr: "Copy", self.copy_pin: "Copy"}
         self._render_pin()
         self.show_status(ServerStatus("starting"))
@@ -421,6 +423,8 @@ class PcRemoteWindow:
             side="left", anchor="n", padx=(0, 7), pady=(1, 0))
         self.transfer_warning_label = self._line(
             warn_row, TRANSFER, self.f_small, inset=42, color=WARN_TEXT)
+
+        self.remote = RemotePage(self, settings)
 
         # Info note: what a switch does to the current connection
         self.restart_note = _frame(settings)
@@ -756,6 +760,7 @@ class PcRemoteWindow:
         self.sw_clipboard.detail.configure(
             text="Enable clipboard transfers between devices." if on else
             "Require PIN is off. Transfers are unavailable.")
+        self.remote.render()
         if self._compact is not None:
             self._resize_idle_if_needed()
 
@@ -765,8 +770,10 @@ class PcRemoteWindow:
 
     def refresh_addresses(self, ips: list[str]) -> None:
         """Show the PC's addresses, found by a thread in ``gui.py``."""
-        if ips != self._ips:
-            self._ips = list(ips)
+        home, shared = split_addresses(ips)
+        self.remote.update(shared=shared)
+        if home != self._ips:
+            self._ips = home
             self._render_addresses()
 
     def _render_addresses(self) -> None:
@@ -796,6 +803,7 @@ class PcRemoteWindow:
         if self._status is None or status.display_note != self._status.display_note:
             self.display_note.show(status.display_note)
         self.question.show(status.trial)
+        self.remote.update(status=status)
         self._status = status
         if status.state == "error":
             detail = ("Close other copies of PcRemote. This one tries again by itself."
@@ -806,7 +814,8 @@ class PcRemoteWindow:
         elif status.state == "starting":
             detail = "Starting the server…"
         elif status.client:
-            detail = f"Connected from {status.client}."
+            detail = (f"Connected from {status.client}, the approved remote phone address."
+                      if status.remote else f"Connected from {status.client}.")
             if self.cfg.dry_run:
                 detail += " Input is simulated."
         elif not status.discovery:

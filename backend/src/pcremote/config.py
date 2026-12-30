@@ -15,6 +15,7 @@ from tempfile import NamedTemporaryFile
 from threading import Lock
 from typing import Any, Sequence
 
+from .net_policy import is_shared_address
 from .protocol import KEYBOARD_POPUP_MODES, normalize_display_nickname
 
 log = logging.getLogger("pcremote.config")
@@ -53,6 +54,12 @@ class ServerConfig:
     keyboard_popup_mode: str = "smart"
     media_control_enabled: bool = True
     display_names: dict[str, str] = field(default_factory=dict)
+    # Remote route (Tailscale, M8.3): off until the owner allows one phone, PIN only.
+    remote_enabled: bool = False
+    remote_phone: str = ""  # the phone's address, 100.64.0.0/10
+    remote_address: str = ""  # this PC's own address on that network
+    remote_clipboard_enabled: bool = False
+    remote_rename_enabled: bool = False
     # Runtime fields (never persisted)
     dry_run: bool = False
     verbose: bool = False
@@ -91,6 +98,18 @@ def candidate_paths() -> list[Path]:
 def _check_port(name: str, value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
         raise ConfigError(f"{name} must be an integer in 1..65535")
+    return value
+
+
+REMOTE_SWITCHES = ("remote_enabled", "remote_clipboard_enabled", "remote_rename_enabled")
+
+
+def shared_ipv4(name: str, value: Any) -> str:
+    """``value`` if it is empty or a plain ``100.64.0.0/10`` address, else ConfigError."""
+    if value == "":
+        return ""
+    if not isinstance(value, str) or ":" in value or "%" in value or not is_shared_address(value):
+        raise ConfigError(f"{name} must be an IPv4 address from 100.64.0.0 to 100.127.255.255")
     return value
 
 
@@ -180,6 +199,14 @@ def config_from_dict(data: dict[str, Any]) -> ServerConfig:
         cfg.media_control_enabled = data["media_control_enabled"]
     if "display_names" in data:
         cfg.display_names = _read_display_names(data["display_names"])
+    for name in REMOTE_SWITCHES:
+        if name in data:
+            if not isinstance(data[name], bool):
+                raise ConfigError(f"{name} must be a boolean")
+            setattr(cfg, name, data[name])
+    for name in ("remote_phone", "remote_address"):
+        if name in data:
+            setattr(cfg, name, shared_ipv4(name, data[name]))
     return cfg
 
 

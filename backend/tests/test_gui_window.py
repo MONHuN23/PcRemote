@@ -49,6 +49,20 @@ class FakeActions:
     def answer_display_change(self, keep: bool) -> None:
         self.calls.append(("display", keep))
 
+    def set_remote_enabled(self, enabled: bool) -> None:
+        self.cfg.remote_enabled = enabled
+        self.calls.append(("remote", enabled))
+
+    def set_remote_clipboard(self, enabled: bool) -> None:
+        self.cfg.remote_clipboard_enabled = enabled
+
+    def set_remote_rename(self, enabled: bool) -> None:
+        self.cfg.remote_rename_enabled = enabled
+
+    def set_remote_phone(self, phone: str, address: str) -> None:
+        self.cfg.remote_phone, self.cfg.remote_address = phone, address
+        self.calls.append(("phone", (phone, address)))
+
     def set_autostart(self, enabled: bool) -> None:
         raise OSError("registry says no")
 
@@ -595,3 +609,51 @@ def test_layout_rects_keep_the_shape_inside_the_box() -> None:
     assert all(x >= 0 and y >= 0 and x + w <= 284 and y + h <= 88 for x, y, w, h in rects)
     assert rects[2][2] > rects[0][2]  # the 4K TV is wider
     assert layout_rects([], 284, 88) == []
+
+
+def test_tailscale_page_allows_one_phone(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pcremote import gui_window
+
+    errors: list[str] = []
+    monkeypatch.setattr(gui_window.messagebox, "showerror", lambda *a, **k: errors.append(a[1]))
+    win = window(root)
+    page, cfg, calls = win.remote, win.cfg, win.actions.calls
+    assert page.summary.cget("text").startswith("Off.")
+    win.refresh_addresses(["192.168.1.20", "100.84.0.10"])
+    assert win.address.cget("text") == "192.168.1.20:9876"  # the remote address isn't offered at home
+    assert "100.84" not in win.more_ips.cget("text")
+
+    win.show_status(ServerStatus("running", 9876, refused="100.84.0.17"))
+    assert "100.84.0.17 was refused" in page.summary.cget("text")
+    assert not cfg.remote_enabled and not cfg.remote_phone and page.phone.get() == ""
+
+    page.open()
+    root.update_idletasks()
+    assert page.visible and not win.body.grid_info() and page.frame.grid_info()
+    page.sw_remote.toggle()
+    assert cfg.remote_enabled and page.sw_clipboard.cget("state") == "normal"
+    page.phone.insert(0, " 100.84.0.17 ")
+    page.approve.invoke()
+    assert ("phone", ("100.84.0.17", "100.84.0.10")) in calls and errors == []
+    assert "may connect with the PIN" in page.state.cget("text")
+
+    win.refresh_addresses(["192.168.1.20", "100.84.0.99"])
+    assert "not this PC's address now" in page.state.cget("text")
+    win.refresh_addresses(["192.168.1.20", "100.84.0.99", "100.70.0.1"])
+    page.approve.invoke()
+    assert "several addresses" in errors[-1] and cfg.remote_address == "100.84.0.10"
+
+    page.phone.delete(0, "end")  # empty = nobody
+    page.approve.invoke()
+    assert cfg.remote_phone == cfg.remote_address == ""
+
+    win.sw_pin.toggle()
+    assert page.sw_remote.cget("state") == "disabled" and "Require PIN is off" in page.state.cget("text")
+    page.close()
+    assert win.body.grid_info() and not page.frame.grid_info()
+
+
+def test_status_names_the_remote_phone(root: Any) -> None:
+    win = window(root)
+    win.show_status(ServerStatus("running", 9876, client="100.84.0.17", remote=True))
+    assert "approved remote phone" in win.subline.cget("text")

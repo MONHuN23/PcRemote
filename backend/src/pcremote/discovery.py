@@ -64,6 +64,7 @@ class DiscoveryProtocol(asyncio.DatagramProtocol):
         return True
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+        # Home network only: a phone on the remote route has the PC's address already.
         if self.transport is None or not is_local_peer(addr[0]) or not self.is_probe(data):
             return
         if not self._may_reply(addr[0]):
