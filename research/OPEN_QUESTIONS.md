@@ -65,8 +65,8 @@
 
 | ID | Evidence and impact | Verification and owner task |
 |---|---|---|
-| D1 · Misleading action and missing return path | [DisplaySheet](../android/app/src/main/java/com/pcremote/client/ui/display/DisplaySheet.kt) labels `disable` “Turn off”. The [provider](../backend/src/pcremote/win32_display.py) lists active targets only. Once only one remains the normal [header](../android/app/src/main/java/com/pcremote/client/ui/touchpad/TopStatusBar.kt) shortcut can vanish. Settings still opens Displays. | M8.1 and 7a. Disconnect one of two screens. Check both entry points, the inactive target and how to get it back. This is a verified UI limitation. A failed physical wake has not been reproduced. |
-| D2 · Extend is not an all-target guarantee | [apply_change](../backend/src/pcremote/win32_display_switch.py) passes `SDC_APPLY + SDC_TOPOLOGY_EXTEND` directly. Windows requests the [last extended configuration](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setdisplayconfig). [The guard](../backend/src/pcremote/display_switch.py) compares before/after signatures, not the available target set. The mock models every target returning. | M8.2 and 7c. Start from two desk monitors extended, TV connected but inactive. Simulate unchanged, partial and full driver results. Capture actual target sets before claiming the cause on hardware. **M8.2:** an unchanged Extend is `no_change`, and the phone says that a connected screen can still be off. Which screens Windows leaves out is still a 7c question. |
+| D1 · Misleading action and missing return path | [DisplaySheet](../android/app/src/main/java/com/pcremote/client/ui/display/DisplaySheet.kt) labels `disable` “Turn off”. The [provider](../backend/src/pcremote/win32_display.py) lists active targets only. Once only one remains the normal [header](../android/app/src/main/java/com/pcremote/client/ui/touchpad/TopStatusBar.kt) shortcut can vanish. Settings still opens Displays. | M8.1 and 7a. Disconnect one of two screens. Check both entry points, the inactive target and how to get it back. This is a verified UI limitation. A failed physical wake has not been reproduced. **M8.7:** displays that are off are listed with **Enable**, tested with a fake of the Windows calls; the real desk is open ([steps](#r8-d-m87)). |
+| D2 · Extend is not an all-target guarantee | [apply_change](../backend/src/pcremote/win32_display_switch.py) passes `SDC_APPLY + SDC_TOPOLOGY_EXTEND` directly. Windows requests the [last extended configuration](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setdisplayconfig). [The guard](../backend/src/pcremote/display_switch.py) compares before/after signatures, not the available target set. The mock models every target returning. | M8.2 and 7c. Start from two desk monitors extended, TV connected but inactive. Simulate unchanged, partial and full driver results. Capture actual target sets before claiming the cause on hardware. **M8.2:** an unchanged Extend is `no_change`, and the phone says that a connected screen can still be off. Which screens Windows leaves out is still a 7c question. **M8.7:** **All displays** and **Enable** name the exact displays, and anything else is undone. Extend all stays as it was. Hardware open ([steps](#r8-d-m87)). |
 | D3 · False success after rollback or save errors | `DisplayChangeGuard._restore` and `_commit` log exceptions without propagating a failed outcome. `confirm` can still return `reverted` or `confirmed`. [Server](../backend/src/pcremote/server.py) timeout and takeover paths can also report a rollback after an error. On failed apply the pre-change listing can be reused. | M8.2. Fail each call or delay it beyond its timeout, then compare the real model state with the reported state for manual undo, auto-revert and takeover. A saved layout, temporary layout and unknown layout need different feedback. **Fixed in M8.2** with fakes; hardware open. |
 | D4 · Deadline drift and possible late mutation | The guard arms its timer before the post-apply listing. The server sends a fresh full interval after that listing. [RemoteViewModel](../android/app/src/main/java/com/pcremote/client/ui/RemoteViewModel.kt) counts from receipt. Cancellation before a native call cannot stop an already running call. | M8.2. Delay the listing and the native operation separately. Verify expired Keep is refused, no stale pending message overtakes rollback, and restoration runs after the final native mutation. Timing risk, no field incident established. **Fixed in M8.2** with fakes; hardware open. |
 | N1 · LAN boundary is broader than home Wi-Fi | [net_policy.py](../backend/src/pcremote/net_policy.py) accepts the shared IPv4 range and private peers. [The test](../backend/tests/test_auth_throttle.py) explicitly accepts `100.64.1.1`. No interface or tailnet ownership check exists. An allowed route plus disabled PIN can grant control. | M8.3. Test the address matrix with mocks. Check firewall and actual permissions with a PIN-enabled isolated dry run. Never expose a no-PIN listener to test this. **M8.3:** the shared range is refused until the owner allows one phone on the PC, always with the PIN. Tested with fakes and with real sockets in an isolated network namespace; the real network is open ([steps](#r8-n-m83)). |
@@ -113,6 +113,45 @@ Do steps 1 and 2 above first. Before and after each try, note which screens are 
 6. **Extend with a screen that stays off.** Two desk screens on and the TV connected but off the desktop: **Extend all**. If Windows changes nothing, the phone must not say that every screen is on.
 7. **PcRemote ended.** Start a change and end PcRemote in Task Manager during the countdown. Nobody goes back now. Check that Win+P brings the old layout back.
 8. **On the phone:** with the keyboard open, start a change. The question is above the keyboard, turning the phone keeps the countdown, and Back means Revert.
+
+<a id="r8-d-m87"></a>
+
+### R8-D: what to try for M8.7, display profiles (not yet run)
+
+Needs the new PcRemote.exe and the new phone app. No real display was changed in any test so far. Sit at the PC, and check first that Win+P or Windows Settings > System > Display brings a missing screen back. Note pass, fail or not tried for each step.
+
+**The list**
+
+1. Both desk monitors on, TV connected but off the desktop. Open Controls > Displays on the phone. Is the TV under **Connected · outside desktop**? Compare all names with Windows Settings > System > Display.
+2. Put the TV in standby, then on another input, then unplug it. Note for each whether it is still listed.
+
+**Save**
+
+3. Set up your desk as you like it: positions, primary, 144 Hz. **Display profiles > Save current layout**, name it Desktop. Nothing may change on the screens.
+4. Tap **Enable** on the TV, **Keep**. Then choose the TV, **Only**, **Keep**. Save this as Cinema.
+
+**Try**
+
+5. **Desktop > Try layout.** Try **Revert**, waiting for zero, and **Keep** once each. After Keep: are the positions, the primary display and 144 Hz the same as in step 3?
+6. **All displays**, Keep. Is every screen on, with the desk monitors where they were? If the question says that Windows chose other sizes or positions, note them.
+7. From Cinema, with no other screen on, go back with **Controls > Desktop**. Write down how long it takes until you see a picture.
+8. In Desktop's preview choose the other monitor as primary, try and keep it. Desktop now has it as its default.
+9. The same from the PC window: **Settings > Display profiles**, Try, and answer once in the window and once on the phone.
+
+**Around it**
+
+10. HDMI sound: play something, switch to Cinema and back. Which device plays the sound each time?
+11. Windows and apps: note where open windows end up after Cinema and after Desktop. Close an app on the TV and start it again after Desktop. Does it open on a screen that is on?
+12. Restart the PC. All profiles are still usable and marked right.
+13. Plug one monitor into another port. Its profile says that the display is missing or on another port, and nothing else is offered in its place. **Edit > Use the current layout** repairs it. Plug it back.
+14. Unplug the TV and open Cinema: it can't be tried, and the phone names the TV.
+15. End PcRemote in Task Manager during a countdown for **Desktop**. Nobody goes back now. Note whether Win+P brings the old layout back, and what is on after a restart. Windows may remember a set of displays by itself.
+
+**What must not happen**
+
+16. No screen turns on that the preview didn't list. Nothing stays changed without Keep.
+17. Over Tailscale the phone shows no profiles, no Enable and no Desktop shortcut.
+18. The old phone app with the new PC, and the new app with the old PC, still show and switch displays as before.
 
 <a id="r8-d-m84"></a>
 

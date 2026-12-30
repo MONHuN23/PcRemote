@@ -307,4 +307,20 @@ class DisplaySetupTest {
         assertEquals("The graphics card can’t show all of its displays together.", profileProblem(lost.copy(state = "from_the_future")))
         assertNull(profileProblem(DisplayDesk.all.copy(missing = listOf("LG 2"))))
     }
+
+    @Test
+    fun aBrokenPcCannotOverloadThePanel() {
+        val real = DisplayDesk.setup("d1", desk)
+        assertEquals(real, real.bounded())
+        val wild = DisplayDesk.desktop.copy(displays = listOf(ProfilePlace("main", 0, 0, Int.MAX_VALUE, 1)))
+        val shown = real.copy(
+            targets = List(100) { real.targets[0].copy(id = "t$it", name = "n".repeat(9999)) },
+            profiles = listOf(wild) + List(100) { DisplayDesk.cinema.copy(id = "p$it", missing = List(100) { "m".repeat(9999) }) } + wild,
+        ).bounded() as DisplaySetupMessage
+        assertEquals(16, shown.targets.size)
+        assertEquals(256, shown.targets[0].name.length)
+        assertEquals(13, shown.profiles.size)
+        assertFalse(shown.profiles[0].ready)
+        assertEquals(16 to 256, shown.profiles[1].missing.size to shown.profiles[1].missing[0].length)
+    }
 }

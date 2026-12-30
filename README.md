@@ -83,7 +83,9 @@ The tab list works with Chromium browsers such as Brave, Chrome and Edge.
 * **Brightness.** Adjust each monitor from the phone, if the monitor supports it (DDC/CI).
 * **Switch displays.** Use one screen, change the main display or remove a screen from the Windows desktop (“Disconnect from desktop”). This leaves the panel's power controls alone. The PC goes back to the previous layout after 15 seconds unless you choose **Keep** on the phone or in the PC window. If that doesn't work, both say so.
 * **Bring a window back.** With more than one screen, Displays can move the front window left or right. “Previous app”, “Move window left” and “Move window right” can also be pinned as keyboard shortcuts.
-* **Bring a display back.** Open Controls → Displays → Extend all. Windows may recall an earlier layout. If a screen stays missing, check its power and input, then press Win+P on the PC or enable it in Windows Display settings. The same helps if PcRemote stops before it could go back.
+* **Desktop, Cinema, All displays.** Save the layouts you use as display profiles, on the phone (Displays → Display profiles) or in the PC window (Settings → Display profiles). Later one tap shows the profile and another one tries it. Keep saves it, otherwise the PC goes back. A profile only changes which displays are on, not a screen's power or its input.
+* **Turn on one display.** A connected display that is off is listed under “Connected · outside desktop” with **Enable**.
+* **Bring a display back.** If it isn't listed there, open Controls → Displays → Extend all. Windows may recall an earlier layout. If a screen stays missing, check its power and input, then press Win+P on the PC or enable it in Windows Display settings. The same helps if PcRemote stops before it could go back.
 * **Nicknames.** Give monitors names you recognise, such as "Living room TV".
 
 ### Power

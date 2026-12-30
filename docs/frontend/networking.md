@@ -29,7 +29,7 @@
 * `wsUrlOrNull` checks the address first. A malformed one is rejected with an error in the connection sheet; the transport never throws. The manual address field also accepts a pasted `ip:port`.
 * **Lost link (FE-11):** while connected it sends `ping` every second, at most one unanswered at a time. After 700 ms without a `pong`, `move` and `scroll` are dropped (`send` still returns `true`), so old movement can't arrive in a burst. Button releases, clicks, keys and text always go out. After 5 s the socket is cut and the normal reconnect starts.
 * **PC stops asking for a PIN (SEC-03):** with a saved PIN and `auth_required == false`, the state becomes `NoPinConfirmation`, the socket closes and nothing is sent. The saved PIN stays until the user taps **Connect without PIN**.
-* **Limits (SEC-13):** messages over 262,144 characters are ignored. `ServerMessage.bounded()` (`protocol/Bounds.kt`) keeps at most 16 displays and 32 media sessions, drops displays with impossible sizes or positions, and shortens names.
+* **Limits (SEC-13):** messages over 262,144 characters are ignored. `ServerMessage.bounded()` (`protocol/Bounds.kt`) keeps at most 16 displays and 32 media sessions, drops displays with impossible sizes or positions, and shortens names. A display setup (M8.7) is cut to 16 displays and 13 profiles, and a profile with an impossible place can't be tried.
 * Automatically responds to `hello` with `auth` using cached PIN (or goes straight to `Connected` when `auth_required == false`).
 * **Close-code rules:**
   * `4001` (auth failed/timeout) → transition to `PinRequired`, **stop** auto-retry.

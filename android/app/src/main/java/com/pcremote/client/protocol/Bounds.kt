@@ -6,6 +6,11 @@ private const val MAX_DISPLAYS = 16
 private const val MAX_MEDIA_SESSIONS = 32
 private const val MAX_DISPLAY_SIDE = 32_768
 private const val MAX_DISPLAY_OFFSET = 200_000
+private const val MAX_PROFILES = 13 // 12 saved ones and All displays
+
+private fun isPlace(x: Int, y: Int, width: Int, height: Int) =
+    width in 1..MAX_DISPLAY_SIDE && height in 1..MAX_DISPLAY_SIDE &&
+        x in -MAX_DISPLAY_OFFSET..MAX_DISPLAY_OFFSET && y in -MAX_DISPLAY_OFFSET..MAX_DISPLAY_OFFSET
 
 internal fun boundedHostname(name: String): String =
     name.filterNot { it.isISOControl() }.take(MAX_HOSTNAME)
@@ -18,11 +23,20 @@ internal fun ServerMessage.bounded(): ServerMessage = when (this) {
     is HelloMessage -> copy(hostname = boundedHostname(hostname))
     is ErrorMessage -> copy(message = message.take(MAX_LABEL))
     is DisplaysMessage -> copy(
-        displays = displays.filter {
-            it.width in 1..MAX_DISPLAY_SIDE && it.height in 1..MAX_DISPLAY_SIDE &&
-                it.x in -MAX_DISPLAY_OFFSET..MAX_DISPLAY_OFFSET && it.y in -MAX_DISPLAY_OFFSET..MAX_DISPLAY_OFFSET
-        }.take(MAX_DISPLAYS).map {
+        displays = displays.filter { isPlace(it.x, it.y, it.width, it.height) }.take(MAX_DISPLAYS).map {
             it.copy(name = it.name.take(MAX_LABEL), nickname = it.nickname?.take(MAX_LABEL))
+        },
+    )
+    is DisplaySetupMessage -> copy(
+        targets = targets.distinctBy { it.id }.take(MAX_DISPLAYS).map {
+            it.copy(name = it.name.take(MAX_LABEL), nickname = it.nickname?.take(MAX_LABEL))
+        },
+        profiles = profiles.distinctBy { it.id }.take(MAX_PROFILES).map { profile ->
+            // A layout that can't be drawn can't be shown before it is tried: then it isn't ready either.
+            val drawable = profile.displays.size <= MAX_DISPLAYS &&
+                profile.displays.all { isPlace(it.x, it.y, it.width, it.height) }
+            profile.copy(name = profile.name.take(MAX_LABEL), displays = if (drawable) profile.displays else emptyList(),
+                missing = profile.missing.take(MAX_DISPLAYS).map { it.take(MAX_LABEL) })
         },
     )
     is MediaStateMessage -> copy(

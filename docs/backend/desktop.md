@@ -53,6 +53,7 @@ Tray and single-instance callbacks never touch Tk: they post `"show"` / `"quit"`
 | Approved apps > Allow phone to open apps | `launcher_enabled` | live; the phone hears about it. Needs Require PIN |
 | Approved apps > Add app, Edit, up / down, Remove approval | `apps` | live; the open phone gets the new list |
 | Tailscale > Approved apps | `remote_launcher_enabled` | live; each app also needs its own **Allow over Tailscale** |
+| Display profiles > Save, Edit, Delete | `display_profiles` | live; the phone sees it the next time it opens the page |
 | Start with Windows | — (registry) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `PcRemote` = `"<PcRemote.exe>" --minimized` |
 
 No switch restarts the server. `ServerThread.settings_changed()` / `pin_changed()` tell it on its own thread. Auto keyboard respects a configured `manual` ceiling until you change the switch. Turning the switch back on selects `smart`.
@@ -78,6 +79,10 @@ While a [sleep timer](sleep-timer.md) runs, a card at the top counts down with *
 ### Approved apps page (`gui_apps.py`, M8.6)
 
 **Settings > Approved apps > Open** lists up to 12 [approved apps](apps.md) in the order the phone shows them, each with what it may do or what is wrong with it. **Add app** suggests installed browsers, players, Calculator, VS Code and Sound settings, or takes a program with **Browse**. A new app starts with **Allow launch** off. Changing the program, folder, start option or project turns **Allow launch** and **Allow over Tailscale** off again, and the editor says so before saving. **Back** or Esc returns without saving. The button reads **Approve** while Allow launch is on, otherwise **Save**.
+
+### Display profiles page (`gui_profiles.py`, M8.7)
+
+**Settings > Display profiles > Open** shows the displays that are on, with a choice of the primary one, and the [profiles](display-profiles.md). **Save current layout** makes a profile of what is on now and suggests Desktop, then Cinema as its name. **Edit** changes the name and default primary display, replaces the layout with the current one, or deletes the profile. **Try** first shows what would be on and off; **Try layout** there starts the change with the usual question. Saving never changes the displays. The page asks the server, so it is empty while the server is stopped. It reads the displays when it opens and after each change, never on a timer.
 
 ### Display changes in the window (M8.2)
 

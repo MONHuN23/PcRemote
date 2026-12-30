@@ -73,6 +73,7 @@ While connected in the foreground, the app polls the PC for media state: every 1
 | Entry | Shown when | Opens |
 |---|---|---|
 | **Displays** | the PC lists its screens (also one) or the cursor is locked | the Displays card |
+| **Desktop** | `auth_ok.display_setup` is there (never over Tailscale) | the preview of the saved Desktop profile, or the profiles page with a hint if there is none. It changes nothing by itself |
 | **Windows** | the PC can be controlled | a page with Previous app and Move window left / right (the M8.1 `key` messages). The moves are off with one screen |
 | **Active timer** | the PC's sleep timer runs, also on a locked PC. Offline it is what was last seen | countdown, Edit and Cancel timer |
 | **Favorites** and **Apps** | `auth_ok.apps` is there (over Tailscale only if the owner allows it) | up to four tiles that act on the first tap, and the list of approved apps |
@@ -143,6 +144,14 @@ On connect `RemoteViewModel` sends `get_displays` once and keeps the reply in `U
 **Keep / Revert (`DisplayTrialDialog.kt`, M8.2):** on `display_change_pending` a modal question covers everything, including the keyboard, Settings and Power. It shows the new layout and counts down from `remaining_ms` (`seconds` from older PCs) on the phone's monotonic clock, so a late frame or rotation doesn't stretch it. Back means Revert. Tapping outside does nothing. At zero, or after a tap, both buttons are off and the question stays until the PC says how it ended. If nothing comes for 30 s (45 s for the change itself), the phone says that the layout is unverified and asks for the list.
 
 **What the card says afterwards (M8.2):** `displayResultHint(result, detail, action)` is the short line, `displayNote` the lasting box (`temporary`, `not_restored`, `unverified`) with Win+P and Windows display settings as the way out and **Refresh display list**. While the layout is unverified the card shows no list to pick from. An Extend all that changed nothing says that a connected screen can still be off. The setup buttons are off while a change is on its way.
+
+**Displays that are off and profiles (M8.7):** only with `auth_ok.display_setup`. `DisplaySetupLink` (`DisplaySetup.kt`) asks for `display_setup` when the card opens and after a change, never on a timer, and keeps the answer in `UiState.displaySetup`.
+
+* **Connected · outside desktop** lists displays that are off. **Enable** turns on that one alone. A display that Windows can't add, or can't tell from another, says why and has no button.
+* **Display profiles** (`ProfilesSheet.kt`) is a page of the same card (`DisplayPage`); Back returns to the displays. It has the primary display of the current layout, a map, and the PC's profiles. A tap opens the preview (`ProfileDialogs.kt`): map, default primary display, what is on and off. Only **Try layout** sends the change. The pencil changes the name, the default primary display or, with **Use the current layout**, the whole profile. All displays can't be deleted.
+* Every change names the `revision` that the user was looking at. On `stale` the phone loads the list again and repeats nothing. A lost answer (15 s) leads to another look, too.
+* The Keep / Revert question adds when Windows chose other sizes or positions, and when Keep also changes a profile's default.
+* While a layout is unverified or didn't come back, the card returns to its first page, which has the way out.
 
 **Window recovery (M8.1):** with 2+ active screens the card also has **Move window left** / **right**, the same Win+Shift+arrow `key` messages as the pinnable shortcuts. **Previous app** (Alt+Tab) and both moves are in PC edit and Settings > Keyboard shortcuts; they are single taps, never repeat, and are not in the five defaults. They act on whatever window is in front on the PC, so no message claims where it went.
 

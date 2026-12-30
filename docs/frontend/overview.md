@@ -50,6 +50,7 @@ com.pcremote.client/
     ├── PercentSlider.kt             # Contextual app volume and brightness
     ├── media/MediaSheet.kt
     ├── display/DisplaySheet.kt
+    ├── display/ProfilesSheet.kt     # Display profiles and displays that are off (M8.7)
     ├── connection/SettingsSheet.kt
     ├── controls/QuickControlsDock.kt
     ├── keyboard/KeyboardSheet.kt
