@@ -23,11 +23,13 @@ from websockets.asyncio.server import Server, ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 
+from .app_icons import IconStore
 from .app_service import AppService
 from .auth_throttle import AuthThrottle
 from .browser_tabs import TabJump
 from .ballistics import PointerBallistics
 from .config import ConfigError, ServerConfig, update_display_name
+from .cursor_watch import CursorWatch
 from .display_setup import Change, DisplaySetup
 from .display_switch import DisplayChangeGuard
 from .display_trial import Outcome
@@ -53,6 +55,7 @@ from .net_policy import Route, client_route, is_shared_address
 from .power import PowerControl, PowerProvider
 from .sleep_clock import Clock
 from .sleep_timer import SleepTimer
+from .window_desk import WindowDesk, WindowService
 from .protocol import (
     DISPLAY_SETUP_ACTIONS,
     PROTOCOL_VERSION,
@@ -69,6 +72,8 @@ from .protocol import (
     ClipboardSetMessage,
     ConfigMessage,
     ConfirmDisplayChangeMessage,
+    CursorWatchMessage,
+    DeskMessage,
     DisplayChangePendingMessage,
     DisplayInfo,
     DisplayProfileDeleteMessage,
@@ -81,6 +86,7 @@ from .protocol import (
     FocusMessage,
     GetDisplaysMessage,
     HelloMessage,
+    IconGetMessage,
     KeyMessage,
     MediaMessage,
     MediaSession,
@@ -104,6 +110,8 @@ from .protocol import (
     TimerMessage,
     TimerSetMessage,
     TimerStateMessage,
+    WindowMoveMessage,
+    WindowsGetMessage,
     parse_client_message,
     serialize_server_message,
 )
@@ -171,7 +179,8 @@ BACKGROUND_MESSAGES = (ClipboardGetMessage, ClipboardSetMessage, MediaSessionMes
                        SetDisplayConfigMessage, DisplaySetupGetMessage, DisplayProfileSaveMessage,
                        DisplayProfileDeleteMessage, PowerMessage,
                        TimerGetMessage, TimerSetMessage, TimerCancelMessage,
-                       AppsGetMessage, AppLaunchMessage)
+                       AppsGetMessage, AppLaunchMessage,
+                       WindowsGetMessage, WindowMoveMessage, IconGetMessage)
 
 
 # All that a phone on the remote route may send. Whatever is added to the protocol later is
@@ -182,7 +191,7 @@ REMOTE_MESSAGES = (MoveMessage, ScrollMessage, ClickMessage, MouseButtonMessage,
                    GetDisplaysMessage, FocusDisplayMessage,
                    ClipboardGetMessage, ClipboardSetMessage,
                    RenameDisplayMessage,
-                   AppsGetMessage, AppLaunchMessage,
+                   AppsGetMessage, AppLaunchMessage, IconGetMessage,
                    SetDisplayConfigMessage, ConfirmDisplayChangeMessage)
 
 
@@ -252,6 +261,8 @@ class PcRemoteServer:
         throttle: AuthThrottle | None = None,
         clock: Clock | None = None,
         launcher: AppLauncher | None = None,
+        icons: IconStore | None = None,
+        windows: WindowDesk | None = None,
     ) -> None:
         if config.auth_enabled and not config.pin:
             raise ValueError("auth is enabled but no PIN is configured")
@@ -302,7 +313,13 @@ class PcRemoteServer:
         self.apps = AppService(
             launcher, config,
             route=lambda: None if not self._pin_verified else "remote" if self.remote else "lan",
+            in_the_way=lambda: self.display_guard.pending or self._entering_fullscreen,
+            icons=icons, display_ids=self._display_ids)
+        self.windows = WindowService(
+            windows, icons, self._list_displays,
+            names=lambda: {app.target.casefold(): app.name for app in self.apps.entries()},
             in_the_way=lambda: self.display_guard.pending or self._entering_fullscreen)
+        self.cursor_watch = CursorWatch(self._cursor_position)
         self._apps_listener: ServerConnection | None = None  # knows the app messages
         self._apps_told: ServerConnection | None = None  # heard about them in auth_ok
         self._lock_rect: tuple[int, int, int, int] | None = None
@@ -592,7 +609,9 @@ class PcRemoteServer:
                                              () if self.remote else self.power.actions,
                                              None if self.remote or not self.timer.supported
                                              else self._timer_actions(),
-                                             apps, self.display_setup.offered and not self.remote))
+                                             apps, self.display_setup.offered and not self.remote,
+                                             self.windows.desk is not None and not self.remote,
+                                             self.displays is not None and not self.remote))
         if not self.remote:
             self._spawn(self.power.watch(lambda: self.active is conn, partial(self._send_to_active, conn)))
 
@@ -692,6 +711,26 @@ class PcRemoteServer:
         if self.active is conn:
             await self._send_quietly(conn, AppResultMessage(msg.request_id, msg.id, result))
 
+    # -- windows, icons ----------------------------------------------------------------
+
+    async def _window_request(self, conn: ServerConnection, msg: DeskMessage) -> None:
+        reply = await self.windows.answer(msg, lambda: self.active is conn)
+        if self.active is conn:
+            await self._send_quietly(conn, reply)
+
+    async def _list_displays(self) -> list[DisplayInfo]:
+        if self.displays is None:
+            return []
+        return await self._display_call(self.displays.list_displays, refresh_brightness=False)
+
+    async def _display_ids(self, places: Sequence[tuple[int, int, int, int]]) -> dict[tuple[int, int, int, int], str]:
+        try:
+            shown = {display_rect(d): d.id for d in await self._list_displays()}
+        except Exception:
+            log.debug("no displays for the apps", exc_info=True)
+            return {}
+        return {place: shown[place] for place in places if place in shown}
+
     async def _serve_session(self, conn: ServerConnection) -> None:
         requests: dict[str, None] = {}  # recent clipboard request ids, oldest first
         setup_requests: dict[str, None] = {}  # the same for the display setup
@@ -746,6 +785,15 @@ class PcRemoteServer:
                     self._apps_listener = conn
                     launch = self.apps.launch(msg, lambda: self.active is conn)
                     self._spawn(self._app_request(conn, msg, launch))
+                    continue
+                if isinstance(msg, (WindowsGetMessage, WindowMoveMessage, IconGetMessage)):
+                    self._spawn(self._window_request(conn, msg))
+                    continue
+                if isinstance(msg, CursorWatchMessage):
+                    if msg.on:
+                        self.cursor_watch.start(partial(self._send_to_active, conn))
+                    else:
+                        self.cursor_watch.stop()
                     continue
                 if isinstance(msg, (SetDisplayConfigMessage, ConfirmDisplayChangeMessage)):
                     self._spawn(self._display_change_request(conn, msg))
@@ -852,6 +900,7 @@ class PcRemoteServer:
 
         ``conn`` is the phone that is gone; None: everyone is."""
         self.display_guard.abort(conn)
+        self.cursor_watch.stop()
         self._clipboard_owner = self._timer_listener = None
         self._apps_listener = self._apps_told = None
         self._levels.clear()

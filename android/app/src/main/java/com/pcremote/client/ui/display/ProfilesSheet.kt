@@ -1,27 +1,16 @@
 package com.pcremote.client.ui.display
 
-import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.pcremote.client.protocol.DisplayProfile
-import com.pcremote.client.protocol.DisplayTarget
 import com.pcremote.client.ui.*
-import com.pcremote.client.ui.controls.Entry
 import com.pcremote.client.ui.theme.*
 
 /** At the top of the Displays panel. */
@@ -33,36 +22,8 @@ internal fun ProfilesEntry(setup: DisplaySetupState, onOpen: () -> Unit) = Entry
         setup.loading -> "Asking the PC…"
         else -> "The PC can’t read its displays now"
     },
-    Icons.Default.Layers, "display_profiles", onOpen,
+    Glyphs.Layers, "display_profiles", click = onOpen,
 )
-
-/** A display that is connected but not part of the Windows desktop. */
-@Composable
-internal fun OffDisplay(target: DisplayTarget, enabled: Boolean, onEnable: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(SlateSurfaceVariant)
-            .testTag("display_off_${target.id}").padding(10.dp),
-        Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(target.label, color = TextPrimary, style = CardTitle)
-            Text(
-                when (target.state) {
-                    "available" -> listOfNotNull(target.name.takeIf { target.nickname != null },
-                        if (target.width != null && target.height != null) "${target.width} × ${target.height}" else null,
-                        "Off").joinToString(" · ")
-                    "ambiguous" -> "The PC can’t tell it apart from another display"
-                    else -> "The graphics card has no free output for it"
-                },
-                color = DisplayDetailText, style = Detail,
-            )
-        }
-        if (target.state == "available") {
-            ActionTile("Enable ${target.label}", Modifier.testTag("display_enable_${target.id}"), label = "Enable",
-                enabled = enabled, primary = true, shape = RoundedCornerShape(12.dp), style = Compact, click = onEnable)
-        }
-    }
-}
 
 /**
  * The PC's display profiles. A tap on one only shows what it would turn on; "Try layout" there
@@ -90,7 +51,7 @@ internal fun ProfilesSheet(
 
     WorkPanel(modifier.testTag("profiles_sheet"), notice = LocalNotice.current ?: displayNotice(displays),
         noticeTag = "display_result", header = {
-            ActionTile("Back", Modifier.testTag("profiles_back"), Icons.AutoMirrored.Filled.ArrowBack, flat = true, click = onBack)
+            ActionTile("Back", Modifier.testTag("profiles_back"), Glyphs.ArrowLeft, flat = true, click = onBack)
             Text("Display profiles", Modifier.weight(1f).semantics { heading() }, style = Title)
             Close("profiles_close", onClose)
         }) {
@@ -108,13 +69,13 @@ internal fun ProfilesSheet(
                 Hint("Asking the PC…", "profiles_loading")
             } else {
                 Hint("The PC can’t read its displays now.", "profiles_unavailable", WarningColor)
-                ActionTile("Try again", Modifier.fillMaxWidth().testTag("profiles_refresh"), click = onRefresh)
+                OutlineButton("Try again", Modifier.fillMaxWidth().testTag("profiles_refresh"), click = onRefresh)
             }
             return@WorkPanel
         }
         Column {
-            Text("Saved profiles", Modifier.semantics { heading() }, style = Section)
-            Text("Tap one to see it before you try it. Edit it to set its default primary display.",
+            Text("Saved profiles", Modifier.padding(top = 4.dp).semantics { heading() }, style = Body)
+            Text("Edit a profile to set its default primary display.",
                 color = TextSecondary, style = Detail)
         }
         when {
@@ -129,9 +90,9 @@ internal fun ProfilesSheet(
             ProfileRow(profile, usable, profile.primary?.let(::label), { onPreview(profile.id) },
                 { editing = profile.id }, { deleting = profile.id })
         }
-        ActionTile("Save current layout", Modifier.fillMaxWidth().testTag("profile_new"), Icons.Default.Add,
-            label = "Save current layout", enabled = usable && now.isNotEmpty(), flat = true, outlined = true,
-            shape = RoundedCornerShape(14.dp)) { editing = "" }
+        OutlineButton("Save current layout", Modifier.fillMaxWidth().testTag("profile_new"), usable && now.isNotEmpty(), Glyphs.Plus) {
+            editing = ""
+        }
         Hint("Profiles change the Windows layout only, not a screen’s power. If a screen is missing here, turn it on or " +
             "use Windows display settings on the PC.", "profiles_hint")
     }
@@ -164,41 +125,20 @@ private fun ProfileRow(
     onOpen: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit,
 ) {
     val problem = profileProblem(profile)
-    val narrow = LocalDensity.current.fontScale > 1.3f
     val buttons: @Composable () -> Unit = {
-        ActionTile("Edit ${profile.name}", Modifier.testTag("profile_edit_${profile.id}"), Icons.Default.Edit,
-            enabled = usable, flat = true, ink = TextSecondary, click = onEdit)
+        ActionTile("Edit ${profile.name}", Modifier.testTag("profile_edit_${profile.id}"), Glyphs.Pencil,
+            enabled = usable, flat = true, click = onEdit)
         if (profile.id != DisplayProfile.ALL) {
-            ActionTile("Delete ${profile.name}", Modifier.testTag("profile_remove_${profile.id}"), Icons.Default.DeleteOutline,
-                enabled = usable, flat = true, ink = TextSecondary, click = onDelete)
-        }
+            ActionTile("Delete ${profile.name}", Modifier.testTag("profile_remove_${profile.id}"), Glyphs.Trash,
+                enabled = usable, flat = true, click = onDelete)
+        } else if (!largeText) Spacer(Modifier.width(48.dp)) // as wide as the others
     }
-    val shape = RoundedCornerShape(16.dp)
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(shape).background(if (profile.active) Selected else CardSurface)
-            .border(1.dp, if (profile.active) SelectedBorder else Color.Transparent, shape)
-            .semantics { selected = profile.active }
-            .clickable(enabled = usable && problem == null, onClickLabel = "Preview", role = Role.Button, onClick = onOpen)
-            .testTag("profile_${profile.id}").padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f).padding(end = 8.dp)) {
-            Text(profile.name, color = if (problem == null) TextPrimary else DisabledInk,
-                style = Body.copy(fontWeight = FontWeight.Medium))
-            Text(problem ?: listOfNotNull(
-                "On now".takeIf { profile.active }, primary?.let { "Primary · $it" },
-                "without ${profile.missing.joinToString()}".takeIf { profile.missing.isNotEmpty() },
-            ).joinToString(" · "), color = when {
-                problem != null -> WarningColor
-                profile.active -> StatusNoteBlue
-                else -> TextSecondary
-            }, style = Detail)
-        }
-        if (!narrow) buttons()
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+        Entry(profile.name, problem ?: listOfNotNull(primary?.let { "Primary · $it" },
+            "without ${profile.missing.joinToString()}".takeIf { profile.missing.isNotEmpty() }).joinToString(" · "),
+            "profile_${profile.id}", Modifier.weight(1f), chosen = profile.active, enabled = usable && problem == null,
+            clickLabel = "Preview", click = onOpen)
+        if (!largeText) buttons()
     }
-    if (narrow) Row(Modifier.fillMaxWidth(), Arrangement.End) { buttons() }
+    if (largeText) Row(Modifier.fillMaxWidth(), Arrangement.End) { buttons() }
 }
-
-@Composable
-internal fun Hint(text: String, tag: String, color: Color = TextSecondary) =
-    Text(text, Modifier.testTag(tag).semantics { liveRegion = LiveRegionMode.Polite }, color, style = Detail)

@@ -79,6 +79,10 @@ data class AppSettings(
     val focusVideoForFullscreen: Boolean = false,
     val mediaVolumeTarget: MediaVolumeTarget = MediaVolumeTarget.SYSTEM,
     val lastButton: LastButton = LastButton.DOUBLE_CLICK,
+    /** Smart typing sends Enter after the text. */
+    val autoEnter: Boolean = true,
+    /** Live typing shows on the phone what was typed. */
+    val livePreview: Boolean = true,
     /** The IDs of the favorite apps on each PC, by its name. The one changed last comes last. */
     val favorites: Map<String, List<String>> = emptyMap(),
 )
@@ -106,6 +110,8 @@ interface SettingsStore {
     suspend fun saveFocusVideoForFullscreen(enabled: Boolean)
     suspend fun saveMediaVolumeTarget(target: MediaVolumeTarget)
     suspend fun saveLastButton(button: LastButton)
+    suspend fun saveAutoEnter(enabled: Boolean)
+    suspend fun saveLivePreview(enabled: Boolean)
     suspend fun saveFavorites(pc: String, ids: List<String>)
 }
 
@@ -150,6 +156,8 @@ class DataStoreSettingsStore(
         val FOCUS_VIDEO_FOR_FULLSCREEN = booleanPreferencesKey("focus_video_for_fullscreen")
         val MEDIA_VOLUME_TARGET = stringPreferencesKey("media_volume_target")
         val LAST_BUTTON = stringPreferencesKey("last_button")
+        val AUTO_ENTER = booleanPreferencesKey("auto_enter")
+        val LIVE_PREVIEW = booleanPreferencesKey("live_preview")
         val FAVORITES = stringPreferencesKey("favorite_apps")
     }
 
@@ -176,6 +184,8 @@ class DataStoreSettingsStore(
             focusVideoForFullscreen = prefs[Keys.FOCUS_VIDEO_FOR_FULLSCREEN] ?: false,
             mediaVolumeTarget = parseMediaVolumeTarget(prefs[Keys.MEDIA_VOLUME_TARGET]),
             lastButton = LastButton.entries.find { it.name == prefs[Keys.LAST_BUTTON] } ?: LastButton.DOUBLE_CLICK,
+            autoEnter = prefs[Keys.AUTO_ENTER] ?: true,
+            livePreview = prefs[Keys.LIVE_PREVIEW] ?: true,
             favorites = parseFavorites(prefs[Keys.FAVORITES]),
         )
     }
@@ -289,6 +299,14 @@ class DataStoreSettingsStore(
         context.pcRemoteDataStore.edit { it[Keys.LAST_BUTTON] = button.name }
     }
 
+    override suspend fun saveAutoEnter(enabled: Boolean) {
+        context.pcRemoteDataStore.edit { it[Keys.AUTO_ENTER] = enabled }
+    }
+
+    override suspend fun saveLivePreview(enabled: Boolean) {
+        context.pcRemoteDataStore.edit { it[Keys.LIVE_PREVIEW] = enabled }
+    }
+
     override suspend fun saveFavorites(pc: String, ids: List<String>) {
         context.pcRemoteDataStore.edit {
             it[Keys.FAVORITES] = Json.encodeToString(parseFavorites(it[Keys.FAVORITES]).with(pc, ids))
@@ -377,6 +395,14 @@ class InMemorySettingsStore(
 
     override suspend fun saveLastButton(button: LastButton) {
         state.update { it.copy(lastButton = button) }
+    }
+
+    override suspend fun saveAutoEnter(enabled: Boolean) {
+        state.update { it.copy(autoEnter = enabled) }
+    }
+
+    override suspend fun saveLivePreview(enabled: Boolean) {
+        state.update { it.copy(livePreview = enabled) }
     }
 
     override suspend fun saveFavorites(pc: String, ids: List<String>) {

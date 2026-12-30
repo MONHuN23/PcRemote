@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.Info
@@ -56,6 +57,7 @@ import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.AnnotatedString
@@ -158,17 +160,22 @@ fun KeyboardSheet(
     sessionId: String? = null,
     previewEpoch: Int = 0,
     shortcuts: List<KeyboardShortcut> = KeyboardShortcut.defaults,
+    /** The two switches of Settings > Keyboard, which are at hand here, too. */
+    autoEnter: Boolean = true,
+    onAutoEnterChange: (Boolean) -> Unit = {},
+    livePreview: Boolean = true,
+    onLivePreviewChange: (Boolean) -> Unit = {},
 ) {
     val haptic = LocalHapticFeedback.current
     val currentHapticsEnabled by rememberUpdatedState(hapticsEnabled)
     val currentOnSendMessage by rememberUpdatedState(onSendMessage)
 
     var isLiveMode by rememberSaveable { mutableStateOf(false) }
-    var sendWithEnter by rememberSaveable { mutableStateOf(true) }
+    var sendWithEnter by rememberSaveable(autoEnter) { mutableStateOf(autoEnter) }
     var smartText by rememberSaveable { mutableStateOf("") }
     var live by remember(sessionId, focusRequest, isLiveMode) { mutableStateOf(LiveInput()) }
     var preview by remember(sessionId, focusRequest, isLiveMode, previewEpoch) { mutableStateOf("") }
-    var hidden by rememberSaveable { mutableStateOf(false) }
+    var hidden by rememberSaveable(livePreview) { mutableStateOf(!livePreview) }
     var showPcEdit by remember { mutableStateOf(false) }
     var pendingTransfer by remember { mutableStateOf<Boolean?>(null) }
     var notice by remember(sessionId) { mutableStateOf<String?>(null) }
@@ -275,6 +282,8 @@ fun KeyboardSheet(
         LaunchedEffect(Unit) { fade.animateTo(1f, tween(140)) }
         val scroll = rememberScrollState()
         val panelNotice = LocalNotice.current
+        val cover = LocalPanelCover.current
+        DisposableEffect(cover) { onDispose { cover(0) } }
         val option: @Composable () -> Unit = {
             if (isLiveMode) {
                 ActionTile(
@@ -290,6 +299,7 @@ fun KeyboardSheet(
                     live = LiveInput()
                     preview = ""
                     hidden = !hidden
+                    onLivePreviewChange(!hidden)
                 }
             } else {
                 Row(
@@ -303,7 +313,7 @@ fun KeyboardSheet(
                         .toggleable(
                             value = sendWithEnter,
                             role = Role.Checkbox,
-                            onValueChange = { sendWithEnter = it },
+                            onValueChange = { sendWithEnter = it; onAutoEnterChange(it) },
                         )
                         .padding(horizontal = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
@@ -357,6 +367,7 @@ fun KeyboardSheet(
                     .testTag("keyboard_sheet")
                     .fillMaxWidth()
                     .heightIn(max = keyboardCap)
+                    .onSizeChanged { cover(it.height) }
                     .graphicsLayer { this.alpha = fade.value }
                     .background(SlateSurface, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
                     .pointerInput(Unit) {
@@ -405,9 +416,8 @@ fun KeyboardSheet(
                         ActionTile(
                             name = "Close",
                             modifier = Modifier.testTag("btn_close_keyboard"),
-                            icon = Icons.Default.Close,
+                            icon = Glyphs.Close,
                             flat = true,
-                            ink = TextSecondary,
                             click = onClose,
                         )
                     }
@@ -876,6 +886,7 @@ internal fun shortcutIcon(shortcut: KeyboardShortcut): ImageVector = when (short
     KeyboardShortcut.CTRL_T -> Icons.Outlined.Add
     KeyboardShortcut.CTRL_W -> Icons.Outlined.Close
     KeyboardShortcut.PREVIOUS_APP -> Icons.Outlined.Layers
+    KeyboardShortcut.SHOW_DESKTOP -> Icons.Outlined.DesktopWindows
     KeyboardShortcut.MOVE_WINDOW_LEFT -> Icons.Outlined.KeyboardDoubleArrowLeft
     KeyboardShortcut.MOVE_WINDOW_RIGHT -> Icons.Outlined.KeyboardDoubleArrowRight
 }

@@ -282,6 +282,8 @@ class ControlsTest {
         assertTrue(link.getSentMessages().none { it is ClickMessage || it is KeyMessage || it is PowerMessage })
         rule.onNodeWithTag("controls_settings").performScrollTo().performClick()
         rule.waitForIdle()
+        rule.onNodeWithTag("btn_quick_buttons").performScrollTo().assertTextContains("Controls").performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag("last_button_controls").performScrollTo().assertIsSelected()
         shoot("controls-settings-choice")
     }

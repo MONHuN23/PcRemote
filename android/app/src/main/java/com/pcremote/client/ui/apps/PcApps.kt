@@ -57,9 +57,13 @@ internal class AppsLink(
     private val state: () -> AppsUiState,
     private val update: (AppsUiState) -> Unit,
     private val failed: (String) -> Unit,
+    /** An app is in front now, and was meant for this display. */
+    private val opened: (AppInfo, String) -> Unit = { _, _ -> },
 ) {
     private var pending: AppLaunchMessage? = null
-    private var pendingName = ""
+    private var pendingApp: AppInfo? = null
+    private var pendingDisplay: String? = null
+    private val pendingName get() = pendingApp?.name.orEmpty()
     private var timeout: Job? = null
 
     fun sessionChanged(connected: ConnectionState.Connected?) {
@@ -81,12 +85,13 @@ internal class AppsLink(
         refresh()
     }
 
-    fun open(app: AppInfo) {
+    fun open(app: AppInfo, display: String? = null) {
         if (!state().canOpen || state().apps.none { it.id == app.id }) return
         val message = AppLaunchMessage(newId(), app.id)
         if (!send(message)) return
         pending = message
-        pendingName = app.name
+        pendingApp = app
+        pendingDisplay = display
         update(state().copy(opening = app.id, done = null, problem = null))
         timeout = scope.launch {
             delay(ANSWER_WAIT_MS)
@@ -107,6 +112,7 @@ internal class AppsLink(
 
     private fun finish(result: String) {
         val name = pendingName
+        val target = pendingApp to pendingDisplay
         settle()
         val problem = refusal(result, name)
         // Without a clear answer the list is asked for first, before anything can be opened again.
@@ -115,6 +121,8 @@ internal class AppsLink(
                 loaded = it.loaded && result != "unverified")
         })
         if (problem != null) failed(problem)
+        val (app, display) = target
+        if ((result == "focused" || result == "opened") && app != null && display != null) opened(app, display)
         refresh()
     }
 

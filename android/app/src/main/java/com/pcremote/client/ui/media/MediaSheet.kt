@@ -156,10 +156,10 @@ private fun Transport(target: MediaSessionInfo, send: (MediaSessionAction, Float
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val gap = if (maxWidth < 300.dp) 4.dp else 8.dp
             val play = if (maxWidth < 300.dp) 64.dp else 80.dp
-            val text = measure("15s") + 38.dp <= (maxWidth - 88.dp - play - gap * 4) / 2
+            val text = measure("15s") + 38.dp <= (maxWidth - 96.dp - play - gap * 4) / 2
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(gap), Alignment.CenterVertically) {
-                ActionTile("Previous", Modifier.width(44.dp).testTag("btn_media_previous"), Glyphs.Previous,
-                    enabled = target.canPrevious, flat = true) { send(MediaSessionAction.PREVIOUS, 0f) }
+                ActionTile("Previous", Modifier.width(48.dp).height(56.dp).testTag("btn_media_previous"), Glyphs.Previous,
+                    enabled = target.canPrevious, fill = Pad, shape = controlShape) { send(MediaSessionAction.PREVIOUS, 0f) }
                 ActionTile("Back 15 seconds", Modifier.weight(1f).height(56.dp).testTag("btn_media_back15"), Glyphs.Back15,
                     "15s".takeIf { text }, target.canSeek, padding = 4.dp, style = Control, fill = ControlSurface,
                     shape = controlShape) { send(MediaSessionAction.SEEK, -MEDIA_SEEK_STEP_SECONDS) }
@@ -170,8 +170,8 @@ private fun Transport(target: MediaSessionInfo, send: (MediaSessionAction, Float
                 ActionTile("Forward 15 seconds", Modifier.weight(1f).height(56.dp).testTag("btn_media_fwd15"), Glyphs.Forward15,
                     "15s".takeIf { text }, target.canSeek, padding = 4.dp, style = Control, fill = ControlSurface,
                     shape = controlShape) { send(MediaSessionAction.SEEK, MEDIA_SEEK_STEP_SECONDS) }
-                ActionTile("Next", Modifier.width(44.dp).testTag("btn_media_next"), Glyphs.Next,
-                    enabled = target.canNext, flat = true) { send(MediaSessionAction.NEXT, 0f) }
+                ActionTile("Next", Modifier.width(48.dp).height(56.dp).testTag("btn_media_next"), Glyphs.Next,
+                    enabled = target.canNext, fill = Pad, shape = controlShape) { send(MediaSessionAction.NEXT, 0f) }
             }
         }
     }

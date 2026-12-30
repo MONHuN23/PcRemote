@@ -139,6 +139,7 @@ class ConnectionSheetTest {
             scrollSpeed = 1.50f,
             naturalScroll = true,
             hapticsEnabled = true,
+            currentHost = "192.0.2.108",
         )
 
         composeRule.setContent {

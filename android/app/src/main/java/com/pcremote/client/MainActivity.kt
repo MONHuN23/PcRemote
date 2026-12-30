@@ -37,6 +37,7 @@ import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.OkHttpWebSocketTransport
 import com.pcremote.client.protocol.MediaMessage
 import com.pcremote.client.ui.*
+import com.pcremote.client.ui.apps.LocalPictures
 import com.pcremote.client.ui.connection.ConnectionSheet
 import com.pcremote.client.ui.connection.SettingsSheet
 import com.pcremote.client.ui.controls.ControlsSheet
@@ -120,6 +121,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             PcRemoteTheme {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                // Read only where it is drawn: it changes up to 30 times a second.
+                val cursor = viewModel.cursor.collectAsStateWithLifecycle()
                 val session = (uiState.connectionState as? ConnectionState.Connected)?.sessionId
                 val modal = uiState.isConnectionSheetOpen || uiState.isSettingsSheetOpen
                 val panel = uiState.isKeyboardSheetOpen || uiState.isMediaSheetOpen || uiState.isDisplaySheetOpen ||
@@ -140,7 +143,10 @@ class MainActivity : ComponentActivity() {
                     delay(timeout)
                     notice = null
                 }
-                CompositionLocalProvider(LocalNotice provides notice, LocalBlocked provides modal) {
+                val covered = remember { mutableIntStateOf(0) }
+                val cover = remember { { height: Int -> covered.intValue = height } }
+                CompositionLocalProvider(LocalNotice provides notice, LocalBlocked provides modal, LocalPictures provides uiState.pictures,
+                    LocalPanelCover provides cover) {
                     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
                         .windowInsetsPadding(WindowInsets.safeDrawing)
                         .then(if (modal) Modifier.clearAndSetSemantics {} else Modifier)) {
@@ -175,7 +181,10 @@ class MainActivity : ComponentActivity() {
                                 onConfirmPower = viewModel::confirmPower,
                                 onOpenTimer = viewModel::openTimer,
                                 timerClock = { viewModel.timerClockMs() },
+                                cursor = { cursor.value },
+                                onTouching = viewModel::padTouched,
                                 onReconnect = viewModel::reconnect,
+                                covered = { covered.intValue },
                                 mediaPanel = { cards, place ->
                                     MediaSheet(
                                         media = uiState.media,
@@ -223,10 +232,8 @@ class MainActivity : ComponentActivity() {
                                     onRename = viewModel::renameDisplay,
                                     onSwitch = { action, id -> viewModel.switchDisplays(action, id) },
                                     onRefresh = viewModel::refreshDisplays,
-                                    onKey = {
-                                        viewModel.resetPad?.invoke(true)
-                                        viewModel.sendTransportMessage(it, session)
-                                    },
+                                    onWindows = viewModel::openWindows,
+                                    cursor = { cursor.value },
                                     onClose = { viewModel.setDisplaySheetOpen(false) },
                                     modifier = Modifier.align(Alignment.BottomCenter),
                                     onBack = if (uiState.fromControls) viewModel::openControls else null,
@@ -251,10 +258,7 @@ class MainActivity : ComponentActivity() {
                                     onOpenSettings = viewModel::openSettingsFromControls,
                                     onConnect = viewModel::openConnectionSheet,
                                     onPower = viewModel::choosePower,
-                                    onKey = {
-                                        viewModel.resetPad?.invoke(true)
-                                        viewModel.sendTransportMessage(it, session)
-                                    },
+                                    onKey = { viewModel.windowKey(it, session) },
                                     onClose = viewModel::closeControls,
                                     modifier = Modifier.align(Alignment.BottomCenter),
                                     timer = uiState.timer,
@@ -268,6 +272,9 @@ class MainActivity : ComponentActivity() {
                                     onFavorites = viewModel::setFavorites,
                                     onRefreshApps = viewModel::refreshApps,
                                     onDesktop = if (uiState.displaySetup.offered) viewModel::openDesktopFromControls else null,
+                                    onCinema = uiState.displaySetup.cinema?.let { { viewModel.openProfileFromControls(it.id) } },
+                                    desk = uiState.desk,
+                                    onMoveWindow = viewModel::moveWindow,
                                 )
                             }
                         }
@@ -276,6 +283,10 @@ class MainActivity : ComponentActivity() {
                                 hapticsEnabled = uiState.hapticsEnabled,
                                 sessionId = session,
                                 shortcuts = uiState.shortcuts,
+                                autoEnter = uiState.autoEnter,
+                                onAutoEnterChange = viewModel::setAutoEnter,
+                                livePreview = uiState.livePreview,
+                                onLivePreviewChange = viewModel::setLivePreview,
                                 previewEpoch = uiState.previewEpoch,
                                 onSendMessage = {
                                     viewModel.resetPad?.invoke(true)
@@ -320,6 +331,9 @@ class MainActivity : ComponentActivity() {
                             onGesturesChange = viewModel::setGestures,
                             onFocusVideoForFullscreenChange = viewModel::setFocusVideoForFullscreen,
                             onLastButtonChange = viewModel::setLastButton,
+                            onMediaVolumeChange = viewModel::setMediaVolumeTarget,
+                            onAutoEnterChange = viewModel::setAutoEnter,
+                            onLivePreviewChange = viewModel::setLivePreview,
                             onDragLockChange = viewModel::setDragLock,
                             onSensitivityChange = viewModel::setSensitivity,
                             onScrollSpeedChange = viewModel::setScrollSpeed,

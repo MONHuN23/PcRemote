@@ -199,6 +199,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    Optional `timer` *(M8.5)*: the actions the PC's sleep timer offers this connection, e.g. `["sleep","shutdown","hibernate"]` (§6.4 item 18). `[]` means that the PC has the timer but doesn't allow it now. Missing on older PCs and over the remote route; clients then show no timer. Ignore unknown names.
    Optional `apps` *(M8.6, boolean)*: `true`: this phone may open the apps that the owner approved (§6.4 item 19). `false`: the PC can do it, but doesn't allow it now. Missing on older PCs, and over the remote route unless it is allowed there; clients then show no apps.
    Optional `display_setup` *(M8.7, only `true`)*: the PC lists connected displays that are off and keeps display profiles (§6.4 item 20). Missing on older PCs, over the remote route and when the PC can't do it; clients then show neither.
+   Optional `windows` *(M8.9, only `true`)*: the PC says which window is in front and can move it to a display (§6.4 item 21). Optional `cursor` *(M8.9, only `true`)*: it can say where the cursor is. Both are missing on older PCs and over the remote route; clients then show neither.
    *(On wrong PIN: server delays 500 ms, sends `error` with `"code": "AUTH_FAILED"`, and closes with WebSocket code `4001` after 3 failed attempts or auth timeout. Wrong PINs are also counted across connections: an address that must wait gets the same code, a `message` with the remaining seconds, and `4001`, even for the right PIN.)*
 
 ### 6.4 Client -> Server Input & Control Messages
@@ -474,6 +475,23 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * Home network only: over the remote route the first three are answered with `UNAUTHORIZED` and the actions with `"not_allowed"`. They need no more than a logged-in session there, like every other display change.
    * *(M8.7)* The PC's own window can start a trial, too. The phone is told as usual (`display_change_pending`) and may answer it, but its disconnect does not undo it. A phone on the remote route only gets the list afterwards.
 
+21. **Front window, icons and cursor (`windows_get`, `window_move`, `icon_get`, `cursor_watch`)** *(M8.9; optional, backward compatible)*
+
+   ```json
+   {"type":"windows_get","request_id":"w1"}
+   {"type":"window_move","request_id":"w2","display_id":"1a2b3-1102"}
+   {"type":"window_move","request_id":"w3","display_id":"1a2b3-1100","from_display_id":"1a2b3-1102"}
+   {"type":"icon_get","request_id":"w4","key":"5b0c9e1f7a2d4c68"}
+   {"type":"cursor_watch","on":true}
+   ```
+
+   * Send the first two only after `auth_ok.windows`, `cursor_watch` only after `auth_ok.cursor`. Over the remote route they are `UNAUTHORIZED`. `icon_get` works on every route that lists apps.
+   * `window_move` moves the window in front to the display and keeps its size. With `from_display_id` it moves the topmost window of that display instead and brings it to the front. The phone names displays only, never a window.
+   * `key` comes from `apps_state` or `windows_state`: 1 to 64 lower-case hex digits. The same key always means the same picture, so ask once and keep it.
+   * While `cursor_watch` is on, the PC sends `cursor`. Turn it off when nothing shows it. It ends with the session.
+   * `request_id` is only echoed. After a lost answer send `windows_get`, never the move again.
+   * Answers: `windows_state`, `icon` and `cursor` (§6.5 item 12).
+
 ### 6.5 Server -> Client Status & Error Messages
 
 **Clipboard results.** Only a successful get includes text. Other results are disabled, empty, not_text, too_large, busy or failed with no payload. Use generic validation errors for malformed frames. UNKNOWN_TYPE disables transfers for this session. Ignore unmatched or late replies. Timeout cannot establish whether a write happened.
@@ -717,6 +735,20 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * `result`: `null` for `display_setup_get`, else `"ok"`, `"stale"`, `"not_found"` (no such profile), `"name_taken"`, `"limit"` (12 profiles), `"ambiguous"` (a display in this layout is mirrored or can't be told apart, so it can't be saved), `"busy"` (a display change is under way), `"failed"` (the settings couldn't be written) or `"unavailable"`. Treat an unknown one as `failed`.
    * Keys, ports and paths of monitors stay on the PC.
 
+12. **`windows_state`, `icon`, `cursor`** *(M8.9; optional, answers to §6.4 item 21)*:
+
+   ```json
+   {"type":"windows_state","request_id":"w2","window":{"name":"Brave","display_id":"1a2b3-1102","icon_key":"5b0c9e1f7a2d4c68"},"result":"ok"}
+   {"type":"icon","request_id":"w4","key":"5b0c9e1f7a2d4c68","png":"iVBORw0KGgo…"}
+   {"type":"cursor","x":1204,"y":655}
+   ```
+
+   * `window` is `null` when the desktop is in front or the PC can't tell. `name` is the program's, never the window's title. `display_id` and `icon_key` can be missing.
+   * `result` only answers `window_move`: `"ok"` (read back: the window is there), `"no_window"`, `"not_found"` (no such display), `"busy"` or `"failed"`. Treat an unknown one as `failed`. `window` is what is in front afterwards.
+   * `png` is base64, at most 48 KB decoded, or `null` when the PC has no such picture.
+   * `cursor` is in the same virtual desktop pixels as `displays`. At most 30 a second, only when it changed, the first one at once.
+   * `apps_state` entries can have `icon_key` and, for a running app, `display_id`: the display of its window.
+
 ### 6.6 Mock Backend & Independent Testing Strategy
 * **Backend `--dry-run` Mode:** `python -m pcremote --dry-run` runs the full UDP discovery + WebSocket server using `LoggingMockInputController` instead of `Win32InputController`, allowing automated integration tests and Android emulator testing on the developer's PC without hijacking the physical cursor.
 * **Android `LoopbackMockTransport`:** Implements the `RemoteTransport` Kotlin interface entirely in-memory so Compose UI tests and offline UI development can exercise discovery, PIN pairing, gesture dispatch, and reconnection flows before connecting to a live Windows host.
@@ -802,6 +834,8 @@ PcRemote/
 ---
 
 ## 10. Current Project Status
+
+**M8.9 — The phone matches the prototype (30 December 2026).** Every panel was compared with [the approved M8 prototype](docs/mockups/pcremote-m8-interactive.html) screen by screen and redrawn: Controls, Settings and its pages, Sleep timer, Windows, Displays and profiles, Apps and favorites. Apps show their own icons, read from the approved program. **Windows** shows the app in front and its display, moves it to a named display and gets a window back from the TV. **Show desktop** is Win+D. The touchpad and the display map show where the PC's cursor is. The pad ends above an open panel. Additive wire changes: `auth_ok.windows` and `cursor`, `windows_get` / `window_move` / `icon_get` / `cursor_watch`, `windows_state` / `icon` / `cursor`, and `icon_key` and `display_id` in `apps_state` (§6.4 item 21, §6.5 item 12); `PROTOCOL_VERSION` stays 1. Needs the new exe and the new APK; older ones show simple icons and none of the new parts. Left out: the TCL TV entry (its own milestone). Automated tests, rendered screens and a live dry run only. The [hands-on steps](research/OPEN_QUESTIONS.md#r8-m-m89) are open.
 
 **M8.3 — Remote access over Tailscale, off by default (30 December 2026).** The PC used to accept `100.64.0.0/10` like the home network. It now refuses that range until the owner opens **Settings > Tailscale**, approves one phone address and turns it on; the PIN is always required there. The phone saves a second, separate address with its own PIN entry, opens it only through the VPN and never falls back. Clipboard and display names need a permission each, layout changes stay at home. **Whoever already uses PcRemote over Tailscale has to allow it once on the PC and enter the PIN again.** Additive wire changes: `can_switch`, `result: "not_allowed"`, close reason `REMOTE_ACCESS_OFF`, `403` for the shared range (§6.2, §6.4, §6.5); `PROTOCOL_VERSION` stays 1. Automated tests and a loopback run only; the real network check (3a) is open ([steps](research/OPEN_QUESTIONS.md#r8-n-m83)).
 

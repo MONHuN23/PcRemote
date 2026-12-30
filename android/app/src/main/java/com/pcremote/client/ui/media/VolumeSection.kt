@@ -41,7 +41,7 @@ internal fun VolumeSection(
         val app = "${target?.app} only"
         val inline = measure("Volume") * 1.2f + measure("Whole PC") + measure(app) + 72.dp <= maxWidth
         val heading: @Composable (Modifier) -> Unit = {
-            Text("Volume", it.semantics { heading() }, style = Section.copy(fontSize = Body.fontSize))
+            Text("Volume", it.semantics { heading() }, style = Section)
         }
         val picker: @Composable (Modifier) -> Unit = { modifier ->
             Row(modifier.clip(RoundedCornerShape(14.dp)).background(SegmentSurface).padding(2.dp).selectableGroup()) {
@@ -101,7 +101,7 @@ private fun AppVolume(target: MediaSessionInfo, level: Int, send: (String, Int, 
             { drag.change(it.roundToInt(), SystemClock.elapsedRealtime()) { percent -> send(target.id, percent, null) } },
             { drag.finish { percent -> send(target.id, percent, null) } },
             Modifier.weight(1f).testTag("slider_app_volume"), ink = if (muted) TextSecondary else AccentBlue,
-            rest = CardEdge, line = 6.dp, handle = 18.dp, says = shown)
+            says = shown)
         Text(shown, Modifier.widthIn(min = 48.dp).testTag("app_volume_value"), style = Control, textAlign = TextAlign.End)
     }
 }

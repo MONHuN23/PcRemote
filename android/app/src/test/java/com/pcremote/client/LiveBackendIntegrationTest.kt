@@ -59,6 +59,14 @@ import com.pcremote.client.protocol.TimerCancelMessage
 import com.pcremote.client.protocol.TimerGetMessage
 import com.pcremote.client.protocol.TimerSetMessage
 import com.pcremote.client.protocol.TimerStateMessage
+import com.pcremote.client.protocol.ServerMessage
+import com.pcremote.client.protocol.CursorMessage
+import com.pcremote.client.protocol.CursorWatchMessage
+import com.pcremote.client.protocol.IconGetMessage
+import com.pcremote.client.protocol.IconMessage
+import com.pcremote.client.protocol.WindowMoveMessage
+import com.pcremote.client.protocol.WindowsGetMessage
+import com.pcremote.client.protocol.WindowsStateMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -76,6 +84,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.net.InetAddress
+import kotlin.reflect.KClass
 
 class LiveBackendIntegrationTest {
 
@@ -282,6 +291,30 @@ class LiveBackendIntegrationTest {
             val resetTv = reset.displays.single { it.id == tv.id }
             assertNull(resetTv.nickname)
             assertEquals(tv.name, resetTv.label)
+
+            // The window in front, moved to the TV and back; its icon; and where the cursor is.
+            assertTrue(connected.windows && connected.cursor)
+            suspend fun <T : ServerMessage> askFor(type: KClass<T>, command: ClientMessage): T {
+                val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(5_000L) { transport.incomingMessages.filterIsInstance(type).first() }
+                }
+                assertTrue(transport.send(command))
+                return reply.await()
+            }
+            val front = askFor(WindowsStateMessage::class, WindowsGetMessage("w1"))
+            assertEquals("Brave", front.window?.name)
+            val icon = askFor(IconMessage::class, IconGetMessage("w2", front.window!!.iconKey!!))
+            assertTrue(java.util.Base64.getDecoder().decode(icon.png).decodeToString(1, 4) == "PNG")
+            assertNull(askFor(IconMessage::class, IconGetMessage("w3", "0123abcd")).png)
+            val away = askFor(WindowsStateMessage::class, WindowMoveMessage("w4", tv.id))
+            assertEquals("ok" to tv.id, away.result to away.window?.displayId)
+            assertEquals("not_found", askFor(WindowsStateMessage::class, WindowMoveMessage("w5", "nowhere")).result)
+            val home = askFor(WindowsStateMessage::class, WindowMoveMessage("w6", front.window!!.displayId!!, tv.id))
+            assertEquals("ok" to front.window, home.result to home.window)
+            val place = askFor(CursorMessage::class, CursorWatchMessage(true))
+            val pushed = askFor(CursorMessage::class, MoveMessage(200f, 0f, 16))
+            assertTrue("$place -> $pushed", pushed.x != place.x)
+            assertTrue(transport.send(CursorWatchMessage(false)))
 
             // Display setup: tried, undone; tried, kept; and the whole desk back. Nothing real changes.
             for ((action, keep, left) in listOf(

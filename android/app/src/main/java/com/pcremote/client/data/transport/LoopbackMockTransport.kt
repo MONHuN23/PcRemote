@@ -26,6 +26,8 @@ class LoopbackMockTransport(
     var mockTimer: List<TimerAction>? = null,
     var mockApps: Boolean? = null,
     var mockDisplaySetup: Boolean = false,
+    /** The PC tells the window in front and its cursor. */
+    var mockDesk: Boolean = false,
 ) : RemoteTransport {
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
@@ -89,7 +91,7 @@ class LoopbackMockTransport(
 
         if (!mockAuthRequired) {
             _incomingMessages.tryEmit(AuthOkMessage(mockSessionId, mockClipboard && mockAuthRequired))
-            _connectionState.value = ConnectionState.Connected(mockHostname, mockSessionId, mockAuthRequired, mockClipboard && mockAuthRequired, remoteIp, mockPower, mockTimer, mockApps, mockDisplaySetup)
+            _connectionState.value = ConnectionState.Connected(mockHostname, mockSessionId, mockAuthRequired, mockClipboard && mockAuthRequired, remoteIp, mockPower, mockTimer, mockApps, mockDisplaySetup, mockDesk, mockDesk)
             return
         }
 
@@ -97,7 +99,7 @@ class LoopbackMockTransport(
             _connectionState.value = ConnectionState.PinRequired(mockHostname, null, remoteIp)
         } else if (pin == mockExpectedPin) {
             _incomingMessages.tryEmit(AuthOkMessage(mockSessionId, mockClipboard && mockAuthRequired))
-            _connectionState.value = ConnectionState.Connected(mockHostname, mockSessionId, mockAuthRequired, mockClipboard && mockAuthRequired, remoteIp, mockPower, mockTimer, mockApps, mockDisplaySetup)
+            _connectionState.value = ConnectionState.Connected(mockHostname, mockSessionId, mockAuthRequired, mockClipboard && mockAuthRequired, remoteIp, mockPower, mockTimer, mockApps, mockDisplaySetup, mockDesk, mockDesk)
         } else {
             val err = ErrorMessage(code = "AUTH_FAILED", message = "Wrong PIN")
             _incomingMessages.tryEmit(err)
@@ -109,7 +111,7 @@ class LoopbackMockTransport(
         lastConnectedPin = pin
         if (!mockAuthRequired || pin == mockExpectedPin) {
             _incomingMessages.tryEmit(AuthOkMessage(mockSessionId, mockClipboard && mockAuthRequired))
-            _connectionState.value = ConnectionState.Connected(mockHostname, mockSessionId, mockAuthRequired, mockClipboard && mockAuthRequired, remoteIp, mockPower, mockTimer, mockApps, mockDisplaySetup)
+            _connectionState.value = ConnectionState.Connected(mockHostname, mockSessionId, mockAuthRequired, mockClipboard && mockAuthRequired, remoteIp, mockPower, mockTimer, mockApps, mockDisplaySetup, mockDesk, mockDesk)
         } else {
             val err = ErrorMessage(code = "AUTH_FAILED", message = "Wrong PIN")
             _incomingMessages.tryEmit(err)

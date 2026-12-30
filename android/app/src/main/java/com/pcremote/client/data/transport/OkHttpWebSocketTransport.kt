@@ -2,6 +2,7 @@ package com.pcremote.client.data.transport
 
 import android.os.Build
 import com.pcremote.client.protocol.ClipboardResultMessage
+import com.pcremote.client.protocol.CursorMessage
 import com.pcremote.client.protocol.AuthMessage
 import com.pcremote.client.protocol.AppResultMessage
 import com.pcremote.client.protocol.AppsStateMessage
@@ -12,6 +13,7 @@ import com.pcremote.client.protocol.DisplaysMessage
 import com.pcremote.client.protocol.ErrorMessage
 import com.pcremote.client.protocol.FocusMessage
 import com.pcremote.client.protocol.HelloMessage
+import com.pcremote.client.protocol.IconMessage
 import com.pcremote.client.protocol.LockStateMessage
 import com.pcremote.client.protocol.MediaStateMessage
 import com.pcremote.client.protocol.MediaTabsMessage
@@ -26,6 +28,7 @@ import com.pcremote.client.protocol.ScrollMessage
 import com.pcremote.client.protocol.ServerMessage
 import com.pcremote.client.protocol.TimerAction
 import com.pcremote.client.protocol.TimerStateMessage
+import com.pcremote.client.protocol.WindowsStateMessage
 import com.pcremote.client.protocol.bounded
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -450,6 +453,8 @@ class OkHttpWebSocketTransport(
                             timer = msg.timer?.mapNotNull(TimerAction::of)?.distinct(),
                             apps = msg.apps,
                             displaySetup = msg.displaySetup,
+                            windows = msg.windows,
+                            cursor = msg.cursor,
                         )
                         startPingLocked(webSocket)
                     }
@@ -459,6 +464,7 @@ class OkHttpWebSocketTransport(
                     is ClipboardResultMessage, is FocusMessage, is MediaStateMessage,
                     is MediaTabsMessage, is DisplaysMessage, is PowerResultMessage, is LockStateMessage,
                     is TimerStateMessage, is AppsStateMessage, is AppResultMessage, is DisplaySetupMessage,
+                    is IconMessage, is CursorMessage, is WindowsStateMessage,
                     is com.pcremote.client.protocol.DisplayChangePendingMessage -> Unit
                 }
                 _incomingMessages.tryEmit(gen to msg)

@@ -275,6 +275,22 @@ Get-StartApps | Where-Object Name -match 'ChatGPT|Codex'
 
 **8c: automatic route choice** is not built. It needs the [M8.3 network steps](#r8-n-m83) done on the real phone, and a way to tell that a network is really the home one or the VPN before a saved PIN is sent. An address alone doesn't prove that. Until then the route is chosen by hand in **Connect to PC**.
 
+<a id="r8-m-m89"></a>
+
+### R8-M: what to try for M8.9, the phone as in the prototype (not yet run)
+
+Needs the new PcRemote.exe and the new phone app, at home. Note pass, fail or not tried for each step.
+
+1. **Controls** and **Controls > Apps**: does each approved app show its own logo? Note the ones that don't. They need **Settings > Approved apps** turned on.
+2. Open Brave on the PC, then **Controls > Windows**. The card should say Brave and the right display, and follow within 2 seconds when you click another program.
+3. **Show desktop**, then again to bring the windows back.
+4. **Move active window to** another display, with a normal, a maximized and a fullscreen (F11) window. Does it arrive whole, and does the card name the new display?
+5. Leave a window on the TV and tap **Recover window from TV**.
+6. Start a program as administrator (Task Manager) and try to move it. The phone should say that it didn't work, and nothing else should happen.
+7. Touch the touchpad. An arrow should appear where the cursor is on its display and follow without lag. Move to another display: the arrow should come in from the other side.
+8. Open **Displays** and move the finger on the strip of touchpad above it. The arrow on the map should follow, also from one display to the next.
+9. Compare Settings, Sleep timer and Displays with the prototype on the phone. Note what still looks different.
+
 <a id="r8-n-m83"></a>
 
 ### R8-N: what to try for M8.3 (not yet run)

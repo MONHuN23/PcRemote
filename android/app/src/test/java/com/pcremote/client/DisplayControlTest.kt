@@ -115,7 +115,7 @@ class DisplayControlTest {
         assertEquals(59.94, d.refreshHz!!, 0.001)
         assertTrue(d.cursor)
         assertEquals("3840 × 2160 · 60 Hz · 200%", displayDetails(d))
-        assertEquals("2560 × 1440 · 60 Hz", displayDetails(left))
+        assertEquals("2560 × 1440 · 60 Hz · 100%", displayDetails(left))
     }
 
     // ---- ViewModel -------------------------------------------------------------------

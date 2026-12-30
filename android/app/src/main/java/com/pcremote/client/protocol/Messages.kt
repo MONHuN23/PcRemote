@@ -455,6 +455,32 @@ data class AppsGetMessage(@SerialName("request_id") val requestId: String) : Cli
 @SerialName("app_launch")
 data class AppLaunchMessage(@SerialName("request_id") val requestId: String, val id: String) : ClientMessage
 
+/** Asks for the picture behind an [AppInfo.iconKey]; answered with [IconMessage]. */
+@Serializable
+@SerialName("icon_get")
+data class IconGetMessage(@SerialName("request_id") val requestId: String, val key: String) : ClientMessage
+
+/** Only for a PC that sent [AuthOkMessage.cursor]: [CursorMessage] while [on], until the session ends. */
+@Serializable
+@SerialName("cursor_watch")
+data class CursorWatchMessage(val on: Boolean) : ClientMessage
+
+/** Only for a PC that sent [AuthOkMessage.windows], like the one below; answered with [WindowsStateMessage]. */
+@Serializable
+@SerialName("windows_get")
+data class WindowsGetMessage(@SerialName("request_id") val requestId: String) : ClientMessage
+
+/** Moves the window in front to [displayId]. With [fromDisplayId], the top window there, which then comes to the front. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@SerialName("window_move")
+data class WindowMoveMessage(
+    @SerialName("request_id") val requestId: String,
+    @SerialName("display_id") val displayId: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("from_display_id") val fromDisplayId: String? = null,
+) : ClientMessage
+
 @Serializable
 sealed interface ServerMessage
 
@@ -487,6 +513,12 @@ data class AuthOkMessage(
     /** The PC lists displays that are off and keeps display profiles. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("display_setup") val displaySetup: Boolean = false,
+    /** The PC says which window is in front and moves it to another display. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val windows: Boolean = false,
+    /** The PC tells where its cursor is while asked to. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val cursor: Boolean = false,
 ) : ServerMessage
 
 @Serializable
@@ -709,6 +741,12 @@ data class AppInfo(
     /** The owner allows it among the favorites. */
     val pin: Boolean = false,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val running: Boolean? = null,
+    /** Names the app's own icon, see [IconGetMessage]. Another icon has another key. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("icon_key") val iconKey: String? = null,
+    /** Where its window is. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("display_id") val displayId: String? = null,
 )
 
 /** What this phone may open on this route. Without [requestId] the PC reports a change by itself. */
@@ -725,6 +763,41 @@ data class AppsStateMessage(
 @Serializable
 @SerialName("app_result")
 data class AppResultMessage(@SerialName("request_id") val requestId: String, val id: String, val result: String) : ServerMessage
+
+/** [png] is Base64, or null when the PC has no such icon (any more). */
+@Serializable
+@SerialName("icon")
+data class IconMessage(
+    @SerialName("request_id") val requestId: String,
+    val key: String,
+    val png: String? = null,
+) : ServerMessage
+
+/** The PC's cursor, in the same pixels as [DisplayInfo]. */
+@Serializable
+@SerialName("cursor")
+data class CursorMessage(val x: Int, val y: Int) : ServerMessage
+
+/** The window in front on the PC. [name] is its program's, never the window's title. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class DeskWindow(
+    val name: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("display_id") val displayId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("icon_key") val iconKey: String? = null,
+)
+
+/** [result] of a [WindowMoveMessage]: ok | no_window | not_found | failed | busy; null for a plain question. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@SerialName("windows_state")
+data class WindowsStateMessage(
+    @SerialName("request_id") val requestId: String,
+    val window: DeskWindow? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val result: String? = null,
+) : ServerMessage
 
 /** The PC was locked or unlocked, from the phone or at the PC. */
 @Serializable

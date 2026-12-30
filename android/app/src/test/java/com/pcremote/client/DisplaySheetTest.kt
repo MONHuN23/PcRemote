@@ -147,7 +147,7 @@ class DisplaySheetTest {
     @Test
     fun rowsShowNamesAndButtonsSendRequests() {
         show(state)
-        composeRule.onNodeWithTag("display_status").assertTextContains("Cursor locked to TCL TV")
+        composeRule.onNodeWithTag("display_row_status_2", useUnmergedTree = true).assertTextEquals("Cursor here · Locked")
         rowText(2, "3 · TCL TV").performScrollTo().assertIsDisplayed()
         rowText(2, "3840 × 2160 · 60 Hz · 200%").performScrollTo().assertIsDisplayed()
         rowText(1, "2560 × 1440 · 144 Hz · 125%").performScrollTo().assertIsDisplayed()
@@ -182,7 +182,6 @@ class DisplaySheetTest {
     fun nicknameAppearsAcrossTheUiAndPencilSavesOrResetsIt() {
         show(state.copy(displays = listOf(left, main, tv.copy(nickname = "TV", canRename = true))), withScreen = true)
 
-        composeRule.onNodeWithTag("display_status").assertTextContains("Cursor locked to TV")
         composeRule.onNodeWithTag("displays_chip_label", useUnmergedTree = true).assertTextContains("TV")
         composeRule.onNodeWithTag("display_map_2").assertTextContains("3")
         rowText(2, "3 · TV").performScrollTo().assertIsDisplayed()
@@ -313,24 +312,22 @@ class DisplaySheetTest {
         }
 
         // Top grab handle and visible helper text.
-        composeRule.onNodeWithTag("display_grab_handle").assertIsDisplayed()
+        composeRule.onNodeWithTag("grab_handle").assertIsDisplayed()
         composeRule.onNodeWithTag("display_helper_text")
             .performScrollTo()
             .assertIsDisplayed()
-            .assertTextEquals("Tap a display to select it. Jump moves the cursor; Lock limits pointer movement.")
+            .assertTextEquals("Tap a row to select. Tap the map to move the cursor.")
 
         // Initial selection defaults to cursor display (index 2) on both map and card.
         assertOnlySelected(2)
         composeRule.onNodeWithTag("display_row_status_2", useUnmergedTree = true)
-            .assertTextEquals("Cursor here · Locked · Selected")
+            .assertTextEquals("Cursor here · Locked")
         composeRule.onNodeWithTag("display_row_status_0", useUnmergedTree = true).assertDoesNotExist()
 
         // Tapping a card selects it on both map and card without jumping the cursor.
         composeRule.onNodeWithTag("display_row_0").performScrollTo().performClick()
         assertOnlySelected(0)
         assertEquals(emptyList<String>(), jumps)
-        composeRule.onNodeWithTag("display_row_status_0", useUnmergedTree = true)
-            .assertTextEquals("Selected")
         composeRule.onNodeWithTag("display_row_status_2", useUnmergedTree = true)
             .assertTextEquals("Cursor here · Locked")
 

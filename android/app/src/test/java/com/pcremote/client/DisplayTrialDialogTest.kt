@@ -167,7 +167,7 @@ class DisplayTrialDialogTest {
         for (tag in listOf("display_extend_all", "display_only", "display_disable")) {
             rule.onNodeWithTag(tag).performScrollTo().assertIsNotEnabled()
         }
-        rule.onNodeWithTag("display_setup").assertTextContains("changing", substring = true)
+        rule.onNodeWithTag("display_changing").assertExists()
         state = desks
         rule.onNodeWithTag("display_extend_all").performScrollTo().performClick()
         assertEquals(listOf("extend_all"), switches)

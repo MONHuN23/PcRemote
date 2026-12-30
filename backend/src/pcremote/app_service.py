@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 
+from .app_icons import IconStore
 from .apps import AppEntry, find_app
 from .config import ServerConfig
-from .launcher import AppLauncher
+from .launcher import AppLauncher, Rect
 from .net_policy import Route
 from .protocol import AppInfo, AppLaunchMessage, AppsStateMessage, ProtocolError
 
@@ -15,10 +16,13 @@ MAX_REMEMBERED_LAUNCHES = 256
 
 class AppService:
     def __init__(self, launcher: AppLauncher | None, config: ServerConfig, route: Callable[[], Route | None],
-                 in_the_way: Callable[[], bool]) -> None:
+                 in_the_way: Callable[[], bool], icons: IconStore | None = None,
+                 display_ids: Callable[[Sequence[Rect]], Awaitable[dict[Rect, str]]] | None = None) -> None:
         self._launcher, self._config = launcher, config
         self._route = route  # of the connected phone; None: it didn't log in with the PIN
         self._in_the_way = in_the_way  # something else is changing windows or displays
+        self._icons = icons
+        self._display_ids = display_ids  # which display covers each of these places
         self._calls: dict[str, tuple[AppLaunchMessage, asyncio.Task[str]]] = {}
 
     def allowed(self) -> bool:
@@ -40,13 +44,22 @@ class AppService:
         return tuple(app for app in self._config.apps if app.allowed and (home or app.remote))
 
     async def state(self, request_id: str | None = None) -> AppsStateMessage:
-        running: dict[str, bool] = {}
-        if self._launcher is not None and self.entries():
-            running = await self._launcher.running(self.entries())
+        running: dict[str, tuple[bool, Rect | None]] = {}
+        icons: dict[str, str] = {}
+        displays: dict[Rect, str] = {}
+        entries = self.entries()
+        if self._launcher is not None and entries:
+            running = await self._launcher.running(entries)
+            if self._icons is not None:
+                icons = await self._icons.keys(app.target for app in entries if app.is_program)
+            places = [place for _, place in running.values() if place is not None]
+            if places and self._display_ids is not None:
+                displays = await self._display_ids(places)
         # Read again: the owner may have changed the list meanwhile.
         return AppsStateMessage(self.allowed(), tuple(
-            AppInfo(app.id, app.name, app.icon, app.pin, running.get(app.id)) for app in self.entries()),
-            request_id)
+            AppInfo(app.id, app.name, app.icon, app.pin, seen, icons.get(app.target),
+                    displays.get(place) if place is not None else None)
+            for app in self.entries() for seen, place in [running.get(app.id, (None, None))]), request_id)
 
     def launch(self, msg: AppLaunchMessage, still: Callable[[], bool]) -> asyncio.Task[str]:
         """Carry out ``msg`` once, however often it comes, also over a new connection."""

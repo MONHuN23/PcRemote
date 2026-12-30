@@ -13,6 +13,8 @@ The phone opens programs that the owner approved on the PC, or brings their wind
 | `AppService` | `app_service.py` | Who may see and open what; the same request is never carried out twice |
 | `AppsPage`, `AppEditor` | `gui_apps.py` | The owner's page ([desktop.md](desktop.md)). `SubPage` in `gui_page.py` is shared with the Tailscale page |
 
+`apps_state` also carries the program's own icon as a key and the display of its window ([windows-and-icons.md](windows-and-icons.md)).
+
 ## What can be approved
 
 Up to 12 entries: an `.exe` on a fixed drive, or the built-in **Sound settings** target. An optional working directory. Start options are a fixed list for each program, with the arguments written in the code: New window for Chromium browsers, Fullscreen for VLC, Open project folder (also in a new window) for VS Code.

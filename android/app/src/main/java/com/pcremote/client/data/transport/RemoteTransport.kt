@@ -26,6 +26,10 @@ sealed interface ConnectionState {
         val apps: Boolean? = null,
         /** The PC lists displays that are off and keeps display profiles. */
         val displaySetup: Boolean = false,
+        /** The PC says which window is in front and moves it to another display. */
+        val windows: Boolean = false,
+        /** The PC tells where its cursor is while asked to. */
+        val cursor: Boolean = false,
     ) : ConnectionState
     data class PinRequired(
         val hostname: String? = null,

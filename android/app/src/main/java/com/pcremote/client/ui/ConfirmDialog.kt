@@ -18,28 +18,29 @@ import com.pcremote.client.ui.theme.*
 @Composable
 internal fun ConfirmDialog(
     question: String, text: String, yes: String, tag: String, no: String = "Cancel", danger: Boolean = true,
+    /** What it is about, in bold, and what to look out for, in amber. */
+    subject: String? = null, caution: String? = null,
     onCancel: () -> Unit, onConfirm: () -> Unit,
 ) {
     val shape = RoundedCornerShape(20.dp)
     Dialog(onCancel, DialogProperties(usePlatformDefaultWidth = false)) {
-        BoxWithConstraints(Modifier.padding(16.dp).widthIn(max = 340.dp).background(CardSurface, shape)
-            .border(1.dp, CardEdge, shape).padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 20.dp)
+        BoxWithConstraints(Modifier.padding(16.dp).widthIn(max = 352.dp).background(CardSurface, shape)
+            .border(1.dp, CardEdge, shape).padding(20.dp)
             .testTag("${tag}_dialog")) {
             val strong = Action.copy(fontWeight = FontWeight.SemiBold)
             val width = widths(strong)
             val stack = maxOf(width(yes), width(no)) + 24.dp > (maxWidth - 8.dp) / 2
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), Arrangement.spacedBy(14.dp)) {
                 Text(question, Modifier.semantics { heading() }, style = Headline)
-                Text(text, color = TextSecondary, style = Body)
+                if (subject != null) Text(subject, style = Section)
+                Text(text, color = TextSecondary, style = Body.copy(fontWeight = FontWeight.Normal))
+                if (caution != null) Caution(caution)
                 val buttons: @Composable (Modifier) -> Unit = { place ->
-                    val button = place.heightIn(min = 52.dp)
-                    val round = RoundedCornerShape(18.dp)
-                    ActionTile(no, button.testTag("${tag}_cancel"), shape = round,
-                        style = Action.copy(fontWeight = FontWeight.Medium), click = onCancel)
+                    val button = place
+                    ActionTile(no, button.testTag("${tag}_cancel"), click = onCancel)
                     ActionTile(yes, button.testTag("${tag}_confirm"), primary = !danger, fill = StatusErrorColor,
-                        ink = OnDanger, shape = round, style = strong, click = onConfirm)
+                        ink = OnDanger, style = strong, click = onConfirm)
                 }
-                Spacer(Modifier.height(4.dp))
                 if (stack) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { buttons(Modifier.fillMaxWidth()) }
                 else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { buttons(Modifier.weight(1f)) }
             }

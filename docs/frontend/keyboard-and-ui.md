@@ -39,11 +39,23 @@ Tap the status in the header to open **Connect to PC**. Use **Reconnect** after 
 
 **Remote access (`RemoteAccess.kt`, M8.3):** a collapsed section for the PC's Tailscale address and port, with **Connect via Tailscale**, **Forget remote address** and short help. Once both a home and a remote PC are saved, the card at the top shows **Local / Tailscale**. A tap switches at once; nothing switches by itself. The status says "Connected · Tailscale", and a name also shows the address behind it. A `RouteProblem` is shown as the status (`title`) with what to do (`help`). Manual connection keeps showing the home address. Over Tailscale the Displays card replaces the setup buttons with a note when the PC sends `can_switch: false`.
 
-**Settings** (in [Controls](#controls-panel-m84)) applies touchpad, gesture, keyboard and fullscreen preferences immediately. The two sliders save once, on release. **Keyboard shortcuts** keeps a local draft until Save. Cancel and Back discard edits. **Displays** also works with a single monitor. **Switch PC** opens the connection sheet.
+**Settings** (in [Controls](#controls-panel-m84)) applies touchpad, gesture, keyboard and fullscreen preferences immediately. Its parts are Touchpad, Gestures, Keyboard, Video and displays, Connection. **Keyboard shortcuts** and **Quick buttons** are pages of their own with a Back arrow. **Auto Enter**, **Live typing preview** and **Media volume** are the same choices as in the Keyboard and Media panels. The two sliders save once, on release. **Keyboard shortcuts** keeps a local draft until Save. Cancel and Back discard edits. **Displays** also works with a single monitor. **Switch PC** opens the connection sheet.
 
 ---
 
 ## 3. ViewModel & Theme
+
+### Look (M8.9)
+
+All panels follow [the approved prototype](../mockups/pcremote-m8-interactive.html) in sizes, colors and words. Shared parts live in `ui/Kit.kt` (`Entry`, `TileButton`, `Grid`, `SwitchRow`, `Segments`, `SelectField`, `OutlineCard`, `CategoryLabel`), `ui/Controls.kt`, `ui/Panel.kt` and `ui/Glyphs.kt`; use them before drawing a new button. Above a font scale of 1.3 grids get fewer columns and rows stack. `MockupMatchTest` opens every page in the real activity and renders it as `match-*.png`, to hold beside the prototype.
+
+![Prototype and app: Controls, Windows, Displays, Apps](img/mockup-match-1.png)
+![Prototype and app: Sleep timer, Settings](img/mockup-match-2.png)
+![Prototype and app: Media, Keyboard, cursor, Favorites](img/mockup-match-3.png)
+
+*The logos in these pictures come from the prototype. On the phone they come from the PC's program files.*
+
+Not from the prototype: the TCL TV entry and its remote (their own milestone), "Phone time" instead of "PC time" under the timer's finish (it is worked out on the phone), and Cinema among the quick actions only when the PC has a profile of that name.
 
 * **`RemoteViewModel.kt`:** Single source of truth exposing immutable `UiState` via `StateFlow`. Coordinates `RemoteTransport`, `UdpDiscoveryClient`, `SettingsStore`, and lifecycle pause/resume (suspends reconnect drain when screen locks, reconnects `< 1s` on unlock).
 * **`Theme.kt`:** Low-glare OLED / dark-slate Material 3 palette tuned for dark living-room TV viewing.
@@ -73,8 +85,9 @@ While connected in the foreground, the app polls the PC for media state: every 1
 | Entry | Shown when | Opens |
 |---|---|---|
 | **Displays** | the PC lists its screens (also one) or the cursor is locked | the Displays card |
-| **Desktop** | `auth_ok.display_setup` is there (never over Tailscale) | the preview of the saved Desktop profile, or the profiles page with a hint if there is none. It changes nothing by itself |
-| **Windows** | the PC can be controlled | a page with Previous app and Move window left / right (the M8.1 `key` messages). The moves are off with one screen |
+| **Quick actions: Cinema, Desktop** | `auth_ok.display_setup` is there (never over Tailscale); Cinema only with a profile of that name | the preview of the saved Desktop profile, or the profiles page with a hint if there is none. It changes nothing by itself |
+| **Windows** | the PC can be controlled | the [Windows page](#windows-page-m89) |
+| **Quick action: Good Night** | the PC's timer offers Sleep | the timer page with Sleep and 30 minutes filled in. It starts nothing by itself |
 | **Active timer** | the PC's sleep timer runs, also on a locked PC. Offline it is what was last seen | countdown, Edit and Cancel timer |
 | **Favorites** and **Apps** | `auth_ok.apps` is there (over Tailscale only if the owner allows it) | up to four tiles that act on the first tap, and the list of approved apps |
 | **Power** (**Power & timer** when the PC has a timer) | `auth_ok` offered power actions (never over Tailscale) | the same rows as the header's Power menu, and the way to the sleep timer. Restart and Shut down ask first |
@@ -85,6 +98,16 @@ While connected in the foreground, the app polls the PC for media state: every 1
 * Opening it releases a held or locked drag once, like every panel. A `focus` hint does not open the keyboard over it.
 * A display trial closes it, and Controls can't be opened until Keep / Revert is answered. The Power button, Media and Keyboard replace it.
 * It stays open over a rotation and a lost connection. A TV entry comes with its own milestone; no empty section is shown before.
+
+### Windows page (M8.9)
+
+`ui/windows/`: `DeskLink` (`PcDesk.kt`) talks to the PC, `WindowsPanel.kt` is the page.
+
+* **Foreground window** shows the app in front, its icon and its display. The phone asks when the page opens and every 2 s while it stays open, never otherwise.
+* **Previous app**, **Show desktop** (Win+D) and **Move window left** / **right** are `key` messages and also work with older PCs. The moves are off with one screen.
+* **Move active window to** has a button for each display; the one it is on is off. **Recover window from TV** moves the topmost window of the TV to the primary display. A display counts as the TV when "TV" is a word in its name or nickname.
+* The card shows what the PC read back after a move, not what was asked for. After a lost answer the phone looks again and doesn't repeat the move.
+* Without `auth_ok.windows` (older PC, Tailscale) only the four key buttons are there.
 
 ### Sleep timer (M8.5)
 
@@ -102,6 +125,8 @@ While connected in the foreground, the app polls the PC for media state: every 1
 
 `ui/apps/`: `AppsLink` (`PcApps.kt`) talks to the PC, `AppsPanel.kt` has the favorite tiles and the pages **Apps** and **Favorites** in Controls.
 
+* **Icons (M8.9):** each app shows its program's own icon (`AppPictures.kt`, `AppIcon.kt`). The phone asks for a picture once per key and keeps it in memory. Until it arrives, and with older PCs, a simple icon stands in. A green dot marks a running app.
+* **Destination display (M8.9):** on the Apps page a start can be sent to a display. The phone moves the window with `window_move` after the PC says that this app is in front, and does nothing if another one is.
 * **The PC owns the list.** The phone gets a name and an icon for each approved app and sends back only its ID. There is no file picker and nothing to set up on the phone.
 * A favorite acts on the first tap. In the **Apps** list a running app comes forward at once, and a start asks first.
 * Up to four favorites for each PC, saved by the PC's name (`AppSettings.favorites`), so home and Tailscale share them. One that this route doesn't offer is hidden and keeps its place; one that the PC removed is gone.
@@ -153,7 +178,9 @@ On connect `RemoteViewModel` sends `get_displays` once and keeps the reply in `U
 * The Keep / Revert question adds when Windows chose other sizes or positions, and when Keep also changes a profile's default.
 * While a layout is unverified or didn't come back, the card returns to its first page, which has the way out.
 
-**Window recovery (M8.1):** with 2+ active screens the card also has **Move window left** / **right**, the same Win+Shift+arrow `key` messages as the pinnable shortcuts. **Previous app** (Alt+Tab) and both moves are in PC edit and Settings > Keyboard shortcuts; they are single taps, never repeat, and are not in the five defaults. They act on whatever window is in front on the PC, so no message claims where it went.
+**Window recovery (M8.1):** **Window controls** at the end of the card opens the [Windows page](#windows-page-m89). Its **Move window left** / **right** are the same Win+Shift+arrow `key` messages as the pinnable shortcuts. **Previous app** (Alt+Tab) and both moves are in PC edit and Settings > Keyboard shortcuts; they are single taps, never repeat, and are not in the five defaults. They act on whatever window is in front on the PC, so no message claims where it went.
+
+**Cursor on the map (M8.9):** while the card is open the PC says where the cursor is, and an arrow moves on the map in real time (`DisplayMap.kt`). "Cursor here" and the selected card follow it, too.
 
 For displays that support nicknames (M5.4), tap the row's pencil or long-press its rectangle on the map. Enter up to 32 characters and tap **Save** or the keyboard's **Done** action. **Use monitor name** clears the nickname. Nicknames appear on the card, map and locked-display chip. The row also shows the monitor's original name. The PC stores nicknames for all phones that connect. Older PCs leave the pencil hidden.
 

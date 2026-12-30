@@ -1,32 +1,25 @@
 package com.pcremote.client.ui.connection
 
-import androidx.compose.foundation.*
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pcremote.client.data.*
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.protocol.KeyboardPopupMode
 import com.pcremote.client.ui.*
+import com.pcremote.client.ui.media.icon
 import com.pcremote.client.ui.theme.*
 import java.util.Locale
+
+private enum class SettingsPage { ALL, SHORTCUTS, QUICK_BUTTONS }
 
 @Composable
 fun SettingsSheet(
@@ -45,6 +38,9 @@ fun SettingsSheet(
     onDragLockChange: (Boolean) -> Unit = {},
     onFocusVideoForFullscreenChange: (Boolean) -> Unit = {},
     onLastButtonChange: (LastButton) -> Unit = {},
+    onMediaVolumeChange: (MediaVolumeTarget) -> Unit = {},
+    onAutoEnterChange: (Boolean) -> Unit = {},
+    onLivePreviewChange: (Boolean) -> Unit = {},
     /** Set when Settings was opened from Controls: Back and a swipe down return there. */
     onBack: (() -> Unit)? = null,
 ) {
@@ -55,7 +51,8 @@ fun SettingsSheet(
             onOpenDisplays = { onDismiss(); onOpenDisplays() }, onShortcutsChange = onShortcutsChange,
             onGesturesChange = onGesturesChange, onDragLockChange = onDragLockChange,
             onFocusVideoForFullscreenChange = onFocusVideoForFullscreenChange,
-            onLastButtonChange = onLastButtonChange, close = onDismiss, back = onBack)
+            onLastButtonChange = onLastButtonChange, onMediaVolumeChange = onMediaVolumeChange,
+            onAutoEnterChange = onAutoEnterChange, onLivePreviewChange = onLivePreviewChange, close = onDismiss, back = onBack)
     }
 }
 
@@ -76,194 +73,107 @@ fun SettingsSheetContent(
     onDragLockChange: (Boolean) -> Unit = {},
     onFocusVideoForFullscreenChange: (Boolean) -> Unit = {},
     onLastButtonChange: (LastButton) -> Unit = {},
+    onMediaVolumeChange: (MediaVolumeTarget) -> Unit = {},
+    onAutoEnterChange: (Boolean) -> Unit = {},
+    onLivePreviewChange: (Boolean) -> Unit = {},
     close: () -> Unit = {},
     back: (() -> Unit)? = null,
 ) {
-    var detail by rememberSaveable { mutableStateOf(false) }
+    var page by rememberSaveable { mutableStateOf(SettingsPage.ALL) }
     val scroll = rememberScrollState()
-    if (detail) {
-        ShortcutSettings(uiState.shortcuts, { onShortcutsChange(it); detail = false }) { detail = false }
-        return
-    }
+    if (page != SettingsPage.ALL) BackHandler { page = SettingsPage.ALL }
     Column(modifier.testTag("settings_sheet")) {
-        PanelHeader {
-            if (back != null) {
-                ActionTile("Back", Modifier.testTag("settings_back"), Icons.AutoMirrored.Filled.ArrowBack,
-                    flat = true, click = back)
-            }
-            Text("Settings", Modifier.weight(1f), style = Title)
+        PanelHeader(52.dp) {
+            val up = if (page != SettingsPage.ALL) ({ page = SettingsPage.ALL }) else back
+            if (up != null) ActionTile("Back", Modifier.testTag("settings_back"), Glyphs.ArrowLeft, flat = true, click = up)
+            Text(when (page) {
+                SettingsPage.ALL -> "Settings"
+                SettingsPage.SHORTCUTS -> "Keyboard shortcuts"
+                SettingsPage.QUICK_BUTTONS -> "Quick buttons"
+            }, Modifier.weight(1f).semantics { heading() }, style = Title)
             Close("close_settings", close)
         }
-        Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
-            Heading("Touchpad")
+        val spaced = Arrangement.spacedBy(9.dp)
+        when (page) {
+            SettingsPage.ALL -> Unit
+            SettingsPage.SHORTCUTS -> {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), spaced) {
+                    ShortcutSettings(uiState.shortcuts, { onShortcutsChange(it); page = SettingsPage.ALL }) { page = SettingsPage.ALL }
+                }
+                return
+            }
+            SettingsPage.QUICK_BUTTONS -> {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), spaced) {
+                    QuickButtonSettings(uiState.lastButton, onLastButtonChange)
+                }
+                return
+            }
+        }
+        Column(Modifier.fillMaxWidth().verticalScroll(scroll), spaced) {
+            CategoryLabel("Touchpad")
             ScaleSlider("Pointer sensitivity", uiState.sensitivity, "slider_sensitivity", onSensitivityChange)
             ScaleSlider("Scroll speed", uiState.scrollSpeed, "slider_scroll_speed", onScrollSpeedChange)
-            Toggle("Natural scrolling", "Content follows your fingers", "switch_natural_scroll",
-                uiState.naturalScroll, onNaturalScrollChange)
-            Toggle("Haptic feedback", "Vibrate for taps, drags and controls", "switch_haptics",
-                uiState.hapticsEnabled, onHapticsEnabledChange)
-            Heading("Gestures", divider = true)
+            SwitchRow("Natural scrolling", "Content follows your fingers", "switch_natural_scroll",
+                uiState.naturalScroll, change = onNaturalScrollChange)
+            SwitchRow("Haptic feedback", "Vibrate for taps, drags and controls", "switch_haptics",
+                uiState.hapticsEnabled, change = onHapticsEnabledChange)
+
+            Rule()
+            CategoryLabel("Gestures")
             val gestures = uiState.gestures
-            GesturePicker("Two-finger tap", gestures.twoTap, TwoTap.entries, { it.label }) {
+            SelectField("Two-finger tap", gestures.twoTap, TwoTap.entries, { it.label }, "gesture_two_tap") {
                 onGesturesChange(gestures.copy(twoTap = it))
             }
-            GesturePicker("Three-finger tap", gestures.threeTap, ThreeTap.entries, { it.label }) {
+            SelectField("Three-finger tap", gestures.threeTap, ThreeTap.entries, { it.label }, "gesture_three_tap") {
                 onGesturesChange(gestures.copy(threeTap = it))
             }
-            GesturePicker("Three-finger swipe", gestures.swipe, ThreeSwipe.entries, { it.label }) {
+            SelectField("Three-finger swipe", gestures.swipe, ThreeSwipe.entries, { it.label }, "gesture_three_swipe",
+                note = "Swipe left for the first action and right for the second.") {
                 onGesturesChange(gestures.copy(swipe = it))
             }
-            Toggle("Double tap to lock drag", if (uiState.dragLockEnabled)
-                "Lift to reposition. Tap to drop. Single clicks wait briefly."
-                else "Lift to reposition. Tap to drop.", "switch_drag_lock",
-                uiState.dragLockEnabled, onDragLockChange)
-            Text("Tap to click. Hold to drag. Slide two fingers to scroll. Pinch or spread to zoom.",
-                color = TextSecondary, style = Detail)
-            ActionTile("Reset gestures", flat = true, ink = AccentBlue) { onGesturesChange(GesturePreferences()) }
+            SwitchRow("Double tap to lock drag", "Lift to reposition. Tap to drop." +
+                if (uiState.dragLockEnabled) " Single clicks wait briefly." else "", "switch_drag_lock",
+                uiState.dragLockEnabled, change = onDragLockChange)
+            Hint("Tap to click. Hold to drag. Slide two fingers to scroll. Pinch or spread to zoom.", "gestures_hint")
+            LinkButton("Reset gestures", Modifier.fillMaxWidth()) { onGesturesChange(GesturePreferences()) }
 
-            Heading("Keyboard", divider = true)
-            val mode = uiState.keyboardPopupMode
-            val options = listOf(KeyboardPopupMode.DISABLED to "Off", KeyboardPopupMode.MANUAL to "Manual",
-                KeyboardPopupMode.SMART to "Smart")
-            val description = when (mode) {
+            Rule()
+            CategoryLabel("Keyboard")
+            Text("Auto keyboard", style = Body)
+            Segments(listOf("Off" to KeyboardPopupMode.DISABLED, "Manual" to KeyboardPopupMode.MANUAL, "Smart" to KeyboardPopupMode.SMART),
+                uiState.keyboardPopupMode, "popup_mode_picker", { "popup_mode_${it.name.lowercase()}" }, onKeyboardPopupModeChange)
+            Hint(when (uiState.keyboardPopupMode) {
                 KeyboardPopupMode.DISABLED -> "No automatic opening or hints."
                 KeyboardPopupMode.MANUAL -> "Show a dot when a PC field is focused."
                 KeyboardPopupMode.SMART -> "Open on text-field clicks or Ctrl+T / Ctrl+L."
+            } + " PC settings can limit this.", "popup_mode_description")
+            Entry("Keyboard shortcuts", "${uiState.shortcuts.size} of ${KeyboardShortcut.LIMIT} pinned", Glyphs.Keyboard,
+                "btn_shortcuts") { page = SettingsPage.SHORTCUTS }
+            SwitchRow("Auto Enter", "", "switch_auto_enter", uiState.autoEnter, change = onAutoEnterChange)
+            SwitchRow("Live typing preview", "", "switch_live_preview", uiState.livePreview, change = onLivePreviewChange)
+
+            Rule()
+            CategoryLabel("Video and displays")
+            val connected = uiState.connectionState is ConnectionState.Connected
+            SwitchRow("Focus video for fullscreen", "Bring the selected video window forward.",
+                "focus_video_for_fullscreen", uiState.focusVideoForFullscreen, change = onFocusVideoForFullscreenChange)
+            if (connected && uiState.focusVideoForFullscreen && !uiState.media.canTargetFullscreen) {
+                Hint("Targeting unavailable on this PC.", "focus_video_unavailable", WarningColor)
             }
-            Column(
-                Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("Auto keyboard", style = Body)
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .testTag("popup_mode_picker")
-                        .background(OledBackground, RoundedCornerShape(10.dp))
-                        .padding(3.dp)
-                        .selectableGroup(),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    options.forEach { (option, label) ->
-                        val isSelected = option == mode
-                        Row(
-                            Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (isSelected) Selected else Color.Transparent)
-                                .selectable(
-                                    selected = isSelected,
-                                    role = Role.Tab,
-                                    onClick = { onKeyboardPopupModeChange(option) },
-                                )
-                                .testTag("popup_mode_${option.name.lowercase()}")
-                                .padding(horizontal = 6.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (isSelected) {
-                                Icon(
-                                    Icons.Default.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp),
-                                    tint = OnSelectedBlue,
-                                )
-                            }
-                            Text(
-                                text = label,
-                                color = if (isSelected) OnSelectedBlue else TextSecondary,
-                                style = Compact.copy(
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-                Text(
-                    "$description PC settings can limit this.",
-                    Modifier.testTag("popup_mode_description"),
-                    color = TextSecondary,
-                    style = Detail,
-                )
+            SelectField("Media volume", uiState.mediaVolumeTarget, MediaVolumeTarget.entries, {
+                if (it == MediaVolumeTarget.SYSTEM) "Whole PC" else "Application"
+            }, "media_volume_target", choose = onMediaVolumeChange)
+            if (connected && uiState.displays.supported) {
+                val displays = uiState.displays
+                Entry("Displays", displays.lockedDisplay?.let { "Cursor locked to ${it.label}" } ?: "${displays.displays.size} active",
+                    Glyphs.Displays, "btn_open_displays", click = onOpenDisplays)
             }
-            PreferenceRow("Keyboard shortcuts", "${uiState.shortcuts.size} of 5 pinned",
-                Modifier.clickable(role = Role.Button) { detail = true }) { Icon(Icons.Default.ChevronRight, null, tint = TextSecondary) }
+            Entry("Quick buttons", uiState.lastButton.title, uiState.lastButton.icon, "btn_quick_buttons") { page = SettingsPage.QUICK_BUTTONS }
 
-            Heading("Video and displays", divider = true)
-            Toggle("Focus video for fullscreen",
-                "Bring the selected video window forward for fullscreen.",
-                "focus_video_for_fullscreen", uiState.focusVideoForFullscreen, onFocusVideoForFullscreenChange)
-            if (uiState.connectionState is ConnectionState.Connected) {
-                if (uiState.focusVideoForFullscreen && !uiState.media.canTargetFullscreen)
-                    Text("Targeting unavailable on this PC.", color = TextSecondary, style = Detail)
-                if (uiState.displays.supported) {
-                    val summary = uiState.displays.lockedDisplay?.let { "Cursor locked to ${it.label}" }
-                        ?: uiState.displays.displays.size.let { if (it == 1) "1 display" else "$it displays" }
-                    PreferenceRow("Displays", summary,
-                        Modifier.testTag("btn_open_displays").clickable(role = Role.Button, onClick = onOpenDisplays)) {
-                        Icon(Icons.Default.ChevronRight, null, tint = TextSecondary)
-                    }
-                }
-            }
-            Heading("Connection", divider = true)
-            PreferenceRow(if (uiState.currentHost == null) "Connect to PC" else "Switch PC",
-                uiState.hostname ?: uiState.connectionState.status,
-                Modifier.testTag("btn_switch_pc").clickable(role = Role.Button, onClick = onSwitchPc)) {
-                Icon(Icons.Default.ChevronRight, null, tint = TextSecondary)
-            }
-            Heading("Quick buttons", divider = true)
-            QuickButtonSettings(uiState.lastButton, onLastButtonChange)
-        }
-    }
-}
-
-@Composable
-private fun Heading(label: String, divider: Boolean = false) {
-    if (divider) HorizontalDivider(Modifier.padding(vertical = 16.dp), color = SlateBorder)
-    Text(label.uppercase(Locale.ROOT), Modifier.padding(bottom = 8.dp), color = TextSecondary,
-        style = Category)
-}
-
-@Composable
-private fun Toggle(name: String, detail: String, tag: String, checked: Boolean, change: (Boolean) -> Unit) {
-    PreferenceRow(name, detail, Modifier.testTag(tag).toggleable(checked, role = Role.Switch, onValueChange = change)) {
-        Switch(checked, null, colors = SwitchDefaults.colors(
-            checkedThumbColor = OnAccent, checkedTrackColor = AccentBlue,
-            uncheckedThumbColor = TextSecondary, uncheckedTrackColor = ButtonSurface,
-            uncheckedBorderColor = ButtonSurface,
-        ))
-    }
-}
-
-@Composable
-private fun PreferenceRow(name: String, detail: String, modifier: Modifier,
-    detailTag: String? = null, end: @Composable () -> Unit) {
-    Row(modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 8.dp),
-        Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(name, style = Body)
-            if (detail.isNotEmpty()) Text(detail, Modifier.padding(top = 4.dp)
-                .then(if (detailTag == null) Modifier else Modifier.testTag(detailTag)),
-                color = TextSecondary, style = Detail)
-        }
-        end()
-    }
-}
-
-@Composable
-private fun <T> GesturePicker(title: String, current: T, options: List<T>, label: (T) -> String, choose: (T) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        PreferenceRow(title, label(current), Modifier.clickable(role = Role.Button) { open = true }) {
-            Icon(Icons.Default.ExpandMore, null, tint = TextSecondary)
-        }
-        ChoiceMenu(open, { open = false }) {
-            for (option in options) ChoiceRow(label(option), option == current) { open = false; choose(option) }
-            if (title == "Three-finger swipe") Text("Swipe left for the first action and right for the second.",
-                Modifier.padding(horizontal = 16.dp), color = TextSecondary, style = Detail)
+            CategoryLabel("Connection")
+            Entry("Connect to PC", listOfNotNull(uiState.status, uiState.hostname).joinToString(" · "), Glyphs.Wifi, "btn_connect",
+                click = if (connected || uiState.currentHost == null) onSwitchPc else onReconnect)
+            if (uiState.currentHost != null) OutlineButton("Switch PC", Modifier.fillMaxWidth().testTag("btn_switch_pc"), click = onSwitchPc)
         }
     }
 }
