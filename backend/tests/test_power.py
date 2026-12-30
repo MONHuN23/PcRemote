@@ -1,0 +1,315 @@
+"""Power menu: protocol, command flow, lock state and the Win32 calls. Nothing here touches the real PC:
+the Win32 tests use fake DLLs, and the live one only reads."""
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import json
+import sys
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any
+
+import pytest
+from websockets.asyncio.client import ClientConnection, connect
+
+from pcremote import power
+from pcremote import win32_power as wp
+from pcremote.__main__ import build_power_provider
+from pcremote.config import ServerConfig
+from pcremote.input_backend import LoggingMockInputController
+from pcremote.power import MockPower
+from pcremote.protocol import (
+    AuthOkMessage,
+    LockStateMessage,
+    PowerMessage,
+    PowerResultMessage,
+    ProtocolError,
+    parse_client_message,
+    parse_server_message,
+    serialize_client_message,
+    serialize_server_message,
+)
+from pcremote.server import PcRemoteServer
+
+ALL = ["lock", "sleep", "restart", "shutdown"]
+
+
+# ---- protocol --------------------------------------------------------------------
+
+@pytest.mark.parametrize("action", ALL)
+def test_power_message_round_trip(action: str) -> None:
+    msg = parse_client_message(json.dumps({"type": "power", "action": action}))
+    assert msg == PowerMessage(action)
+    assert parse_client_message(serialize_client_message(msg)) == msg
+
+
+@pytest.mark.parametrize("bad", [{}, {"action": "hibernate"}, {"action": None}, {"action": ["lock"]}])
+def test_bad_power_message(bad: dict[str, Any]) -> None:
+    with pytest.raises(ProtocolError) as err:
+        parse_client_message(json.dumps({"type": "power", **bad}))
+    assert err.value.code == "INVALID_PAYLOAD"
+
+
+def test_server_messages_round_trip() -> None:
+    for msg in (PowerResultMessage("restart", "other_users"), LockStateMessage(True),
+                AuthOkMessage("s", power=("lock", "shutdown"))):
+        assert parse_server_message(serialize_server_message(msg)) == msg
+    assert "power" not in json.loads(serialize_server_message(AuthOkMessage("s")))
+
+
+# ---- server flow -----------------------------------------------------------------
+
+class FakePower(MockPower):
+    """Locked until told otherwise, with answers a test can change."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.offered = tuple(ALL)
+        self.locked: bool | None = False
+        self.locks = self.sleeps = True
+        self.result = "ok"
+        self.error: Exception | None = None
+
+    def actions(self) -> tuple[str, ...]:
+        return self.offered
+
+    def is_locked(self) -> bool | None:
+        return self.locked
+
+    def lock(self) -> bool:
+        self._note("lock")
+        self.locked = self.locks
+        return True
+
+    def suspend(self) -> bool:
+        super().suspend()
+        return self.sleeps
+
+    def end(self, restart: bool) -> str:
+        super().end(restart)
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+ServerFactory = Callable[..., Awaitable[PcRemoteServer]]
+
+
+@pytest.fixture
+async def make_server(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ServerFactory]:
+    monkeypatch.setattr(power, "LOCK_POLL_S", 0.02)
+    monkeypatch.setattr(power, "LOCK_CONFIRM_S", 0.2)
+    monkeypatch.setattr(power, "SLEEP_DELAY_S", 0.05)
+    servers: list[PcRemoteServer] = []
+
+    async def factory(provider: Any, **config: Any) -> PcRemoteServer:
+        cfg = ServerConfig(**{"host": "127.0.0.1", "ws_port": 0, "auth_enabled": False, **config})
+        srv = PcRemoteServer(cfg, LoggingMockInputController(), hostname="TEST-PC", power=provider)
+        await srv.start()
+        servers.append(srv)
+        return srv
+
+    yield factory
+    for srv in servers:
+        await srv.stop()
+
+
+async def recv(ws: ClientConnection) -> dict[str, Any]:
+    return json.loads(await asyncio.wait_for(ws.recv(), 5))
+
+
+async def ask(ws: ClientConnection, action: str) -> None:
+    await ws.send(json.dumps({"type": "power", "action": action}))
+
+
+async def session(srv: PcRemoteServer, offers: list[str] | None = ALL) -> ClientConnection:
+    ws = await connect(f"ws://127.0.0.1:{srv.port}/ws", proxy=None, open_timeout=5)
+    assert (await recv(ws))["type"] == "hello"
+    assert (await recv(ws)).get("power") == offers
+    return ws
+
+
+@pytest.mark.parametrize("action", ["restart", "shutdown"])
+@pytest.mark.parametrize("result", ["ok", "failed", "other_users"])
+async def test_restart_and_shutdown_report_what_windows_said(
+        make_server: ServerFactory, action: str, result: str) -> None:
+    provider = FakePower()
+    provider.result = result
+    async with await session(await make_server(provider)) as ws:
+        await ask(ws, action)
+        assert await recv(ws) == {"type": "power_result", "action": action, "result": result}
+    assert provider.calls == [action]
+
+
+async def test_an_error_is_a_failure_and_the_next_command_works(make_server: ServerFactory) -> None:
+    provider = FakePower()
+    provider.error = OSError("no")
+    async with await session(await make_server(provider)) as ws:
+        await ask(ws, "shutdown")
+        assert (await recv(ws))["result"] == "failed"
+        provider.error = None
+        await ask(ws, "shutdown")
+        assert (await recv(ws))["result"] == "ok"
+
+
+async def test_lock_is_reported_once_the_pc_is_locked_and_again_when_it_opens(make_server: ServerFactory) -> None:
+    provider = FakePower()
+    async with await session(await make_server(provider)) as ws:
+        await ask(ws, "lock")
+        replies = [await recv(ws), await recv(ws)]  # the watch may see the lock first
+        assert {"type": "power_result", "action": "lock", "result": "ok"} in replies
+        assert {"type": "lock_state", "locked": True} in replies
+        provider.locked = None  # Windows doesn't say: nothing changes
+        await asyncio.sleep(0.1)
+        provider.locked = False
+        assert await recv(ws) == {"type": "lock_state", "locked": False}
+
+
+async def test_lock_that_never_happens_is_a_failure(make_server: ServerFactory) -> None:
+    provider = FakePower()
+    provider.locks = False
+    async with await session(await make_server(provider)) as ws:
+        await ask(ws, "lock")
+        assert await recv(ws) == {"type": "power_result", "action": "lock", "result": "failed"}
+
+
+async def test_a_phone_that_connects_to_a_locked_pc_is_told(make_server: ServerFactory) -> None:
+    provider = FakePower()
+    provider.locked = True
+    async with await session(await make_server(provider)) as ws:
+        assert await recv(ws) == {"type": "lock_state", "locked": True}
+
+
+async def test_sleep_answers_first(make_server: ServerFactory) -> None:
+    provider = FakePower()
+    async with await session(await make_server(provider)) as ws:
+        await ask(ws, "sleep")
+        assert await recv(ws) == {"type": "power_result", "action": "sleep", "result": "ok"}
+        assert provider.calls == []
+        await asyncio.sleep(0.2)
+        assert provider.calls == ["sleep"]
+        provider.sleeps = False
+        await ask(ws, "sleep")
+        assert [(await recv(ws))["result"], (await recv(ws))["result"]] == ["ok", "failed"]
+
+
+async def test_one_command_at_a_time(make_server: ServerFactory) -> None:
+    provider = FakePower()
+    async with await session(await make_server(provider)) as ws:
+        await ask(ws, "sleep")
+        await ask(ws, "shutdown")
+        assert (await recv(ws))["result"] == "ok"
+        assert await recv(ws) == {"type": "power_result", "action": "shutdown", "result": "busy"}
+        await asyncio.sleep(0.2)
+    assert provider.calls == ["sleep"]
+
+
+async def test_only_offered_actions_run(make_server: ServerFactory) -> None:
+    provider = FakePower()
+    provider.offered = ("lock", "restart", "shutdown")
+    async with await session(await make_server(provider), list(provider.offered)) as ws:
+        await ask(ws, "sleep")
+        assert (await recv(ws))["result"] == "unavailable"
+    async with await session(await make_server(None), None) as ws:
+        await ask(ws, "shutdown")
+        assert (await recv(ws))["result"] == "unavailable"
+    assert provider.calls == []
+
+
+async def test_nothing_happens_before_login(make_server: ServerFactory) -> None:
+    provider = FakePower()
+    srv = await make_server(provider, auth_enabled=True, pin="4829")
+    async with connect(f"ws://127.0.0.1:{srv.port}/ws", proxy=None) as ws:
+        assert "power" not in await recv(ws)
+        await ask(ws, "shutdown")
+        assert (await recv(ws))["code"] == "UNAUTHORIZED"
+    assert provider.calls == []
+
+
+def test_dry_run_never_gets_the_real_provider() -> None:
+    assert isinstance(build_power_provider(ServerConfig(dry_run=True)), MockPower)
+
+
+# ---- Win32 -----------------------------------------------------------------------
+
+class Call:
+    """A DLL function: notes its arguments and returns ``result`` (or what it computes)."""
+
+    def __init__(self, result: Any = 1) -> None:
+        self.result, self.args = result, []
+
+    def __call__(self, *args: Any) -> Any:
+        self.args.append(args)
+        return self.result(*args) if callable(self.result) else self.result
+
+
+class Dll:
+    def __init__(self, **calls: Any) -> None:
+        self.__dict__.update({name: Call(result) for name, result in calls.items()})
+
+
+def win32(*, sleep: int = 1, shutdown: int = 0, flags: int = 0, level: int = 1) -> tuple[wp.Win32Power, dict[str, Any]]:
+    info = wp.SessionInfoEx(level=level, session_id=1, flags=flags)
+
+    def query(server: Any, sid: int, kind: int, buffer: Any, size: Any) -> int:
+        assert (sid, kind) == (0xFFFFFFFF, 25)
+        buffer._obj.value, size._obj.value = ctypes.addressof(info), ctypes.sizeof(info)
+        return 1
+
+    dlls = {
+        "user32": Dll(LockWorkStation=1),
+        "kernel32": Dll(GetCurrentProcess=-1, CloseHandle=1),
+        "advapi32": Dll(OpenProcessToken=1, LookupPrivilegeValueW=1, AdjustTokenPrivileges=1,
+                        InitiateShutdownW=shutdown),
+        "powrprof": Dll(IsPwrSuspendAllowed=sleep, SetSuspendState=1),
+        "wtsapi32": Dll(WTSQuerySessionInformationW=query, WTSFreeMemory=None),
+    }
+    return wp.Win32Power(dlls), dlls
+
+
+def test_struct_layout() -> None:
+    assert wp.SessionInfoEx.flags.offset == 16  # 4 level + 4 padding + session id + state
+    assert ctypes.sizeof(wp.TokenPrivileges) == 16
+
+
+def test_sleep_is_offered_only_where_windows_has_it() -> None:
+    assert win32()[0].actions() == tuple(ALL)
+    assert win32(sleep=0)[0].actions() == ("lock", "restart", "shutdown")
+
+
+@pytest.mark.parametrize(("flags", "locked"), [(0, True), (1, False), (-1, None)])
+def test_lock_state(flags: int, locked: bool | None) -> None:
+    provider, dlls = win32(flags=flags)
+    assert provider.is_locked() is locked
+    assert len(dlls["wtsapi32"].WTSFreeMemory.args) == 1
+
+
+def test_unknown_lock_info_is_not_a_lock() -> None:
+    assert win32(level=2)[0].is_locked() is None
+
+
+@pytest.mark.parametrize(("restart", "flags"), [(True, 0x4), (False, 0x208)])
+def test_shutdown_never_forces_apps_or_other_users(restart: bool, flags: int) -> None:
+    provider, dlls = win32()
+    assert provider.end(restart) == "ok"
+    assert dlls["advapi32"].InitiateShutdownW.args == [(None, None, 0, flags, 0x80000000)]
+    assert flags & 0x3 == 0  # SHUTDOWN_FORCE_OTHERS | SHUTDOWN_FORCE_SELF
+    assert len(dlls["advapi32"].AdjustTokenPrivileges.args) == len(dlls["kernel32"].CloseHandle.args) == 1
+
+
+@pytest.mark.parametrize(("error", "result"), [(5, "failed"), (1115, "ok"), (1190, "failed"), (1191, "other_users")])
+def test_shutdown_errors(error: int, result: str) -> None:
+    assert win32(shutdown=error)[0].end(False) == result
+
+
+def test_sleep_and_lock_calls() -> None:
+    provider, dlls = win32()
+    assert provider.suspend() and provider.lock()
+    assert dlls["powrprof"].SetSuspendState.args == [(0, 0, 0)]  # sleep, not hibernate; wake events stay on
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="real Windows, read-only")
+def test_live_read_only() -> None:
+    provider = wp.Win32Power()
+    assert {"lock", "restart", "shutdown"} <= set(provider.actions())
+    assert provider.is_locked() in (True, False, None)

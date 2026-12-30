@@ -58,7 +58,7 @@ class ShellTest {
             for (tag in listOf("btn_media", "btn_settings", "btn_displays", "btn_keyboard", "double_click", "quick_playback")) {
                 rule.onNodeWithTag(tag).assertIsDisplayed().assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
             }
-            rule.onNodeWithTag("btn_media").assertTextContains("Media")
+            rule.onNodeWithTag("btn_media").assertContentDescriptionEquals("Media")
             rule.onNodeWithContentDescription("Cursor locked to ${monitor.label}").assertExists()
             val playback = rule.onNodeWithTag("quick_playback").fetchSemanticsNode().boundsInRoot
             val double = rule.onNodeWithTag("double_click").fetchSemanticsNode().boundsInRoot
@@ -116,7 +116,7 @@ class ShellTest {
         val dock = rule.onNodeWithTag("quick_controls_dock").fetchSemanticsNode().boundsInRoot
         assertEquals(pad.bottom, dock.top, 1f)
         rule.onNodeWithTag("quick_playback").assertDoesNotExist()
-        rule.onNodeWithTag("btn_media").assertTextContains("Media")
+        rule.onNodeWithTag("btn_media").assertContentDescriptionEquals("Media")
         rule.onNodeWithTag("btn_displays").assertContentDescriptionEquals("2 displays")
         rule.onNodeWithTag("displays_count", useUnmergedTree = true).assertTextEquals("2")
         rule.onNodeWithTag("displays_chip_label", useUnmergedTree = true).assertDoesNotExist()

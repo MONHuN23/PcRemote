@@ -15,6 +15,7 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
@@ -46,6 +47,7 @@ from .input_backend import InputBackend
 from .clipboard import Clipboard, ClipboardWorker
 from .media import MediaController, VideoWindow, fullscreen_reply
 from .net_policy import Route, client_route, is_shared_address
+from .power import PowerControl, PowerProvider
 from .protocol import (
     PROTOCOL_VERSION,
     AuthMessage,
@@ -75,6 +77,7 @@ from .protocol import (
     MoveMessage,
     PingMessage,
     PongMessage,
+    PowerMessage,
     ProtocolError,
     RenameDisplayMessage,
     SetDisplayConfigMessage,
@@ -147,7 +150,7 @@ def local_ip(connection: ServerConnection) -> str:
 # refused for a full queue, so ConfirmDisplayChangeMessage isn't here.)
 BACKGROUND_MESSAGES = (ClipboardGetMessage, ClipboardSetMessage, MediaSessionMessage,
                        GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage,
-                       SetDisplayConfigMessage)
+                       SetDisplayConfigMessage, PowerMessage)
 
 
 # All that a phone on the remote route may send. Whatever is added to the protocol later is
@@ -222,6 +225,7 @@ class PcRemoteServer:
         clipboard: Clipboard | None = None,
         media: MediaController | None = None,
         displays: DisplayProvider | None = None,
+        power: PowerProvider | None = None,
         throttle: AuthThrottle | None = None,
     ) -> None:
         if config.auth_enabled and not config.pin:
@@ -256,6 +260,7 @@ class PcRemoteServer:
         self.media = media or MediaController(None)
         # No provider = multi-monitor control not offered ("available": false).
         self.displays = displays
+        self.power = PowerControl(power)
         self._levels: dict[type, dict[str, SetBrightnessMessage | SetAppVolumeMessage]] = {}
         self.locked_display: str | None = None  # id the cursor is locked to (this session)
         self.display_guard = DisplayChangeGuard(displays, on_outcome=self._display_outcome)
@@ -526,7 +531,11 @@ class PcRemoteServer:
         session_id = secrets.token_hex(4)
         log.info("authenticated %s (%r) session=%s%s", conn.remote_address,
                  client_name or "unnamed", session_id, " (remote route)" if self.remote else "")
-        await self._send(conn, AuthOkMessage(session_id, self._clipboard_owner is conn))
+        # No Power menu over the remote route: it gets no actions and no lock state.
+        await self._send(conn, AuthOkMessage(session_id, self._clipboard_owner is conn,
+                                             () if self.remote else self.power.actions))
+        if not self.remote:
+            self._spawn(self.power.watch(lambda: self.active is conn, partial(self._send_to_active, conn)))
 
     def _clipboard_allowed(self) -> bool:
         """May the phone that is connected now transfer text? (It also needs the PIN.)"""
@@ -576,6 +585,9 @@ class PcRemoteServer:
                 if isinstance(msg, MediaSessionMessage):
                     # Cross-process calls (up to seconds for a hung app): never block input.
                     self._spawn(self._media_request(conn, msg))
+                    continue
+                if isinstance(msg, PowerMessage):
+                    self._spawn(self.power.run(msg.action, partial(self._send_to_active, conn)))
                     continue
                 if isinstance(msg, (SetDisplayConfigMessage, ConfirmDisplayChangeMessage)):
                     self._spawn(self._display_change_request(conn, msg))
@@ -1257,6 +1269,10 @@ class PcRemoteServer:
         task = asyncio.create_task(coro)
         self._bg.add(task)
         task.add_done_callback(self._bg.discard)
+
+    async def _send_to_active(self, conn: ServerConnection, msg: ServerMessage) -> None:
+        if self.active is conn:
+            await self._send_quietly(conn, msg)
 
     async def _send_quietly(self, conn: ServerConnection, msg: ServerMessage) -> None:
         try:

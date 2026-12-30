@@ -22,6 +22,7 @@ PcRemote is made for a PC that is connected to a TV. You sit on the couch, and y
 | 🎯 **[Jump to media](#jump-to-media)** | See what is playing on the PC and go there with one tap |
 | 🔊 **[Volume](#volume-and-zoom)** | Change the volume of the whole PC or only the playing app |
 | 🖥️ **[Displays](#displays)** | Move the cursor between monitors, set brightness and change the Windows desktop layout |
+| 🔌 **[Power](#power)** | Lock, sleep, restart or shut down the PC |
 | 🔒 **[Private](#connection-and-security)** | Designed for trusted home networks, with PIN protection enabled by default |
 
 ## Features
@@ -84,6 +85,12 @@ The tab list works with Chromium browsers such as Brave, Chrome and Edge.
 * **Bring a display back.** Open Settings → Displays → Extend all. Windows may recall an earlier layout. If a screen stays missing, check its power and input, then press Win+P on the PC or enable it in Windows Display settings. The same helps if PcRemote stops before it could go back.
 * **Nicknames.** Give monitors names you recognise, such as "Living room TV".
 
+### Power
+
+* **Lock, sleep, restart or shut down.** The Power button is in the top corner. Restart and shut down ask first.
+* **Unsaved work is safer.** PcRemote never forces apps to close. If one still wants to save something, the PC stays on and the phone tells you.
+* **Turning it back on happens at the PC.** The phone cannot unlock, wake or start it. After a restart, sign in to Windows and the phone connects again if PcRemote starts with Windows.
+
 ### Connection and security
 
 * **Finds your PC automatically.** You can also enter the address by hand.
@@ -123,6 +130,7 @@ Mouse and keyboard work as at home, so an allowed phone has full control of the 
 * **Administrator windows.** Windows does not let PcRemote control apps that run as administrator, such as Task Manager, or permission prompts. Start `PcRemote.exe` as administrator only if you need this.
 * **Fullscreen.** Some free video sites open an ad on the first press, so you may need to tap again. A few players do not support it at all.
 * **Jump to media.** Firefox tabs are not listed, and paused videos in background tabs may be missing.
+* **Sleep.** PCs that only have Modern Standby, such as many new laptops, do not offer it. The phone then shows no Sleep.
 * **Brightness.** Many TVs do not support it. The slider is then hidden.
 * **3D games.** Some games ignore the cursor position. Set `"mouse_mode": "relative_raw"` in `config.json` for them.
 

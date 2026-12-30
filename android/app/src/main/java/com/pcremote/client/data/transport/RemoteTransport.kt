@@ -1,6 +1,7 @@
 package com.pcremote.client.data.transport
 
 import com.pcremote.client.protocol.ClientMessage
+import com.pcremote.client.protocol.PowerAction
 import com.pcremote.client.protocol.ServerMessage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,6 +17,8 @@ sealed interface ConnectionState {
         val clipboardText: Boolean = false,
         /** The checked address of a remote route; null on the home network. */
         val remoteIp: String? = null,
+        /** What the Power menu can offer; empty = no Power button. */
+        val power: List<PowerAction> = emptyList(),
     ) : ConnectionState
     data class PinRequired(
         val hostname: String? = null,

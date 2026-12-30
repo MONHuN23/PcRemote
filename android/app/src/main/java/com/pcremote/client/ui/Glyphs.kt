@@ -46,6 +46,12 @@ internal object Glyphs {
     val ZoomOut = glyph("Zoom out", LENS + "M8 10.5h5")
     val ZoomOff = glyph("Zoom off", LENS + "M8.7 8.7l3.6 3.6M12.3 8.7l-3.6 3.6")
 
+    val Power = glyph("Power", "M12 3v8.5M7 6.3a8 8 0 1 0 10 0")
+    val Lock = glyph("Lock", "M7 10.5h10a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-5.5a2 2 0 0 1 2-2z" +
+        "M8 10.5V7.5a4 4 0 0 1 8 0v3")
+    val Sleep = glyph("Sleep", "M20 14.2A8.3 8.3 0 0 1 9.8 4a8.3 8.3 0 1 0 10.2 10.2z")
+    val Restart = glyph("Restart", "M19.5 12.5a7.5 7.5 0 1 1-2.2-5.8L19.5 9M19.5 4.5V9H15")
+
     private fun circle(x: Float, y: Float, r: Float) =
         "M${x - r} ${y}a$r $r 0 1 0 ${2 * r} 0a$r $r 0 1 0 ${-2 * r} 0"
 
