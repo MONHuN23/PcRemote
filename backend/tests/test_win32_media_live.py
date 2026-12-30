@@ -38,13 +38,38 @@ def _provider():  # type: ignore[no-untyped-def]
 
 
 def test_list_sessions_read_only() -> None:
-    # On a thread of its own, like the app's media worker. The window tests leave the main thread as
-    # a single-threaded COM apartment, and there Windows can unload WinRT's DLL while it is in use.
-    with ThreadPoolExecutor(max_workers=1) as worker:
+    with ThreadPoolExecutor(max_workers=1) as worker:  # a thread of its own, like the app's
         sessions = worker.submit(lambda: _provider().sessions()).result()
     assert isinstance(sessions, list)
     for s in sessions:
         print("session:", s)
+
+
+# Two server runs in one program: the first one's media thread gives COM back before it ends.
+RESTART = """
+import ctypes, gc, threading
+from pcremote.win32_media import WinRtMediaProvider
+
+def run():
+    try:
+        WinRtMediaProvider().sessions()
+    except OSError as exc:
+        print("not available:", exc)
+    gc.collect()
+    ctypes.WinDLL("ole32").CoUninitialize()
+
+for _ in range(3):
+    thread = threading.Thread(target=run)
+    thread.start()
+    thread.join()
+print("survived")
+"""
+
+
+def test_media_works_again_after_a_server_restart() -> None:
+    done = subprocess.run([sys.executable, "-X", "faulthandler", "-c", RESTART],
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and "survived" in done.stdout, done.stdout + done.stderr
 
 
 def _write_tone(path: Path, seconds: int = 120, rate: int = 8000) -> None:
