@@ -1,73 +1,76 @@
-"""Temporary: finds out which call breaks WinRT on Windows. Removed in the next commit."""
+"""Temporary: finds out which tests together break WinRT on Windows. Removed in the next commit."""
 from __future__ import annotations
 
 import subprocess
 import sys
+import time
+from pathlib import Path
 
 import pytest
 
-HEAD = """
-import ctypes, faulthandler, sys, threading
-faulthandler.enable()
-sys.path.insert(0, 'src')
-from pcremote import win32_launcher as wl
-from pcremote.win32_media import WinRtMediaProvider
-shell = ctypes.windll.user32.GetShellWindow()
-print('shell', bool(shell))
-def on_thread(f):
-    t = threading.Thread(target=f); t.start(); t.join()
-def init_uninit():
-    ole = ctypes.windll.ole32; print(ole.CoInitializeEx(None, 0)); ole.CoUninitialize()
-def keep_mta():
-    cookie = ctypes.c_void_p(); print('mta', ctypes.windll.ole32.CoIncrementMTAUsage(ctypes.byref(cookie)))
-def provider():
-    p = WinRtMediaProvider(); print('sessions', len(p.sessions())); return p
-def focus():
-    from pcremote.win32_focus import Win32FocusProbe
-    Win32FocusProbe().close()
-def desk():
-    from pcremote.win32_power import Win32Power
-    d = wl.Win32Desk(Win32Power().is_locked); print(d.usable(), d.elevated(), d.windows(__import__('pcremote.apps').apps.AppEntry('x', 'X', r'C:\\\\x\\\\y.exe')))
-def app_id():
-    print('app id', repr(wl.window_app_id(shell)), repr(wl.window_app_id(0)))
-"""
-VARIANTS = {
-    "provider alone": "provider()",
-    "app id, provider": "app_id(); provider()",
-    "app id 0, provider": "wl.window_app_id(0); provider()",
-    "init, provider": "init_uninit(); provider()",
-    "focus, provider": "focus(); provider()",
-    "app id, focus, provider": "app_id(); focus(); provider()",
-    "desk, provider": "desk(); provider()",
-    "mta kept, app id, provider": "keep_mta(); app_id(); provider()",
-    "app id on thread, provider": "on_thread(app_id); provider()",
-    "both on threads": "on_thread(app_id); on_thread(provider)",
-    "provider, app id on threads, provider": "p = provider(); on_thread(app_id); on_thread(app_id); print(len(p.sessions())); provider()",
-    "provider on ended thread, app id, provider": "on_thread(provider); app_id(); provider()",
-    "provider on ended thread, init, provider": "on_thread(provider); init_uninit(); provider()",
-}
 LIVE = "tests/test_win32_media_live.py::test_list_sessions_read_only"
-SUITES = {
-    "apps + live": ["tests/test_apps.py", LIVE],
-    "launcher + live": ["tests/test_launcher.py", LIVE],
-    "launcher reading + live": ["tests/test_launcher.py::test_real_windows_only_reading", LIVE],
-    "all without reading": ["tests", "--deselect", "tests/test_launcher.py::test_real_windows_only_reading",
-                            "--ignore", "tests/test_aaa_diag.py"],
-}
+HALF = "tests/diag_halves.py::"
+CRASH = 0xC0000005
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 def test_diag(capfd: pytest.CaptureFixture[str]) -> None:
-    lines = []
-    running = {name: subprocess.Popen([sys.executable, "-c", HEAD + code], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-               for name, code in VARIANTS.items()}
-    for name, process in running.items():
-        out = process.communicate(timeout=120)[0].decode(errors="replace")
-        lines.append(f"DIAG {name}: exit {process.returncode & 0xFFFFFFFF:#x} | {' / '.join(out.splitlines()[:9])}")
-    for name, args in SUITES.items():
-        done = subprocess.run([sys.executable, "-m", "pytest", "-q", *args], capture_output=True, timeout=400)
-        tail = [line for line in done.stdout.decode(errors="replace").splitlines() if line.startswith(("FAILED", "ERROR", "E  "))
-                or " passed" in line or "fatal" in line]
-        lines.append(f"DIAG {name}: exit {done.returncode & 0xFFFFFFFF:#x} | {' / '.join(tail[-8:])} | {done.stderr.decode(errors='replace')[:300]!r}")
-    with capfd.disabled():
-        print("\n" + "\n".join(lines))
+    end = time.monotonic() + 13 * 60
+
+    def say(text: str) -> None:
+        with capfd.disabled():
+            print("\nDIAG " + text, flush=True)
+
+    def crashes(what: str, args: list[str]) -> bool:
+        begun = time.monotonic()
+        done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", *args], capture_output=True, timeout=300)
+        code = done.returncode & 0xFFFFFFFF
+        say(f"{what}: {code:#x} in {time.monotonic() - begun:.0f} s")
+        return code == CRASH
+
+    files = [p.as_posix() for p in sorted(Path("tests").glob("test_*.py"))]
+    files = [f for f in files if not f.endswith(("test_aaa_diag.py", "test_win32_media_live.py"))]
+    place = files.index("tests/test_launcher.py")
+    before, after = files[:place], files[place + 1:]
+    reading = HALF + "test_app_id"
+
+    def reduce(items: list[str], broken) -> list[str]:  # type: ignore[no-untyped-def]
+        size = len(items)
+        while size >= 1 and items and time.monotonic() < end:
+            size = max(1, size // 2) if size > 1 else 0
+            if not size:
+                break
+            at = 0
+            while at < len(items) and time.monotonic() < end:
+                fewer = items[:at] + items[at + size:]
+                if broken(fewer):
+                    items = fewer
+                else:
+                    at += size
+        return items
+
+    if not crashes("after files only", [reading, *after, LIVE]):
+        say("needs the files before, too")
+        head = before
+    else:
+        head = []
+    if not head:
+        after = reduce(after, lambda some: crashes(f"after {len(some)}", [reading, *some, LIVE]))
+    else:
+        if not crashes("everything", [*head, reading, *after, LIVE]):
+            say("not reproduced with the app id half")
+            crashes("desk half", [*head, HALF + "test_desk", *after, LIVE])
+            pytest.exit("diag", 1)
+        head = reduce(head, lambda some: crashes(f"before {len(some)}", [*some, reading, *after, LIVE]))
+        after = reduce(after, lambda some: crashes(f"after {len(some)}", [*head, reading, *some, LIVE]))
+    say(f"left: {head} + {after}")
+    listed = subprocess.run([sys.executable, "-m", "pytest", "-q", "--collect-only", *after], capture_output=True, text=True)
+    tests = [line for line in listed.stdout.splitlines() if "::" in line and "[" not in line]
+    if after and crashes("as single tests", [*head, reading, *tests, LIVE]):
+        tests = reduce(tests, lambda some: crashes(f"tests {len(some)}", [*head, reading, *some, LIVE]))
+        say(f"tests: {tests}")
+        after = tests
+    for half in ("test_app_id_shell_only", "test_app_id_zero_only", "test_init_uninit", "test_app_id_mta_kept", "test_desk"):
+        crashes(half, [*head, HALF + half, *after, LIVE])
+    crashes("none", [*head, *after, LIVE])
+    pytest.exit("diag", 1)
