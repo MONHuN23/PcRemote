@@ -15,6 +15,7 @@
 | `MediaControlTest.kt`, `MediaSheetTest.kt`, `MediaPolishTest.kt` | `M7.11` | drag to seek from where the video is now; mute states shown at once and checked on the PC; zoom on / off; the video card; the app volume hidden or shown; targets |
 | `MediaScreenshotTest.kt` (host: `MediaScreen.kt`) | `M7.11` | main screen and Media panel in every state at 412, 360 and 320 dp and in landscape (`build/reports/tests/screenshots/main*.png`, `media*.png`) |
 | `RemoteViewModelTest.kt` | `M3.2`, `M3.6` | Discovery deduplication; saved-server auto-connect on launch; wrong-PIN (`4001`) prompt; session replaced (`4002`) stop-retry; manual IP fallback; sensitivity `config` dispatch |
+| `TransportTest.kt`, `RemoteViewModelTest.kt`, `ConnectionSheetTest.kt` (`remote_*`), `VpnAccessTest.kt`, `RemoteAccessScreenshotTest.kt` | `M8.3` | fake VPN and DNS: unclear or changed names, VPN lost and back, `403`, `4001`, `4002`, PIN off, late DNS answers, no PIN on another endpoint, no proxy, no redirect; pairing, forgetting, older settings; pictures (`remote-*.png`) |
 | Compose UI Tests | `M3.4`, `M3.5` | Quick controls tap & hold auto-repeat via `LoopbackMockTransport`; Compose-mode batch send + Enter-after-send switch state; Backspace/arrow hold auto-repeat (stops on release or real drag, survives small drift); Live Keystroke sentinel diffing; shortcut pill `key`+`modifiers` payloads |
 
 ---
@@ -26,6 +27,8 @@ From `android/` run the unit tests and debug build.
 ```powershell
 ./gradlew testDebugUnitTest assembleDebug
 ```
+
+`LiveBackendIntegrationTest` has a remote case for a real `--dry-run` server. It needs `100.64.0.0/10` addresses on the machine, so run server and test inside a throwaway network namespace (`unshare -n`, addresses on `lo`) with `-Dpcremote.remoteHost`, `-Dpcremote.remotePhone`, `-Dpcremote.remoteStranger` and `-Dpcremote.testPin`. Never add such addresses to a real network.
 
 After both backend (`pytest backend/tests`) and Android tests pass, execute the real-hardware couch/TV checklist in section E of [IMPLEMENTATION_PLAN.md](../../IMPLEMENTATION_PLAN.md) after both isolated dry-run checks.
 

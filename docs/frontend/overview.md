@@ -38,6 +38,7 @@ com.pcremote.client/
 │   └── transport/
 │       ├── RemoteTransport.kt       # Transport interface seam
 │       ├── OkHttpWebSocketTransport.kt
+│       ├── RemoteRoute.kt           # Tailscale address rules, VPN and DNS check
 │       └── LoopbackMockTransport.kt # In-memory mock for UI/offline tests
 └── ui/
     ├── RemoteViewModel.kt           # Single immutable UiState via StateFlow
@@ -53,6 +54,7 @@ com.pcremote.client/
     ├── controls/QuickControlsDock.kt
     ├── keyboard/KeyboardSheet.kt
     ├── connection/ConnectionSheet.kt
+    ├── connection/RemoteAccess.kt   # Tailscale address, Local / Tailscale choice
     └── theme/Theme.kt               # Low-glare OLED/dark-slate palette
 ```
 

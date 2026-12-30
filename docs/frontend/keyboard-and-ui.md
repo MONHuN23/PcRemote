@@ -37,6 +37,8 @@ A pinned arrow or Backspace repeats after 350 ms and then every 50 ms. A quick t
 
 Tap the status in the header to open **Connect to PC**. Use **Reconnect** after another phone takes over. **Disconnect** stops automatic retries. A discovery lock reports the advertised PIN policy. Only a challenge from the PC opens the masked field. Enter four ASCII digits, including any leading zero, and tap **Verify PIN**. Rescan retains the last results. An empty port uses 9876. Invalid ports block Connect.
 
+**Remote access (`RemoteAccess.kt`, M8.3):** a collapsed section for the PC's Tailscale address and port, with **Connect via Tailscale**, **Forget remote address** and short help. Once both a home and a remote PC are saved, the card at the top shows **Local / Tailscale**. A tap switches at once; nothing switches by itself. The status says "Connected · Tailscale", and a name also shows the address behind it. A `RouteProblem` is shown as the status (`title`) with what to do (`help`). Manual connection keeps showing the home address. Over Tailscale the Displays card replaces the setup buttons with a note when the PC sends `can_switch: false`.
+
 **Settings** applies touchpad, gesture, keyboard and fullscreen preferences immediately. The two sliders save once, on release. **Keyboard shortcuts** keeps a local draft until Save. Cancel and Back discard edits. **Displays** also works with a single monitor. **Switch PC** opens the connection sheet.
 
 ---

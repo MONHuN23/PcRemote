@@ -25,6 +25,8 @@ PcRemote intentionally has **no database** (no SQLite, no ORM, no `database/` fo
   * `keyboard_popup_mode: "disabled" | "manual" | "smart"` (default `"smart"`; `--no-focus-detect` sets `"disabled"` for one run; the legacy `focus_detection_enabled: false` is still read as `"disabled"`, and `ServerConfig.focus_detection_enabled` remains as an on/off property) — sends `focus` hints so the phone keyboard opens on PC text fields; the phone's own mode can only make it stricter (see [focus.md](focus.md))
   * `media_control_enabled: bool` (default `true`; `--no-media-control` turns it off for one run) — lets the phone control browser videos / media apps (see [media.md](media.md))
   * `display_names: dict[str, str]` (default `{}`) — up to 64 nicknames keyed by stable monitor identity. Names are trimmed and limited to 32 characters. Invalid entries are dropped on load. See [display.md](display.md).
+  * `remote_enabled: bool` (`false`), `remote_phone: str` (`""`), `remote_address: str` (`""`) — the remote route (M8.3): the one phone address that may connect, and this PC's own address on that network. Both must be IPv4 in `100.64.0.0/10`. See [networking.md](networking.md#remote-route-m83).
+  * `remote_clipboard_enabled: bool` (`false`), `remote_rename_enabled: bool` (`false`) — what that phone may do besides pointer, keyboard, media and volume.
 * **Planned Functions (`config.py`):**
   * `load_config(path: Path | None = None) -> ServerConfig` — Reads JSON, applies defaults for missing fields, generates & saves initial config if absent. A generated PIN is added without touching the file's other keys.
   * `save_config(config: ServerConfig, path: Path) -> None` — Writes formatted UTF-8 JSON.

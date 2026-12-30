@@ -14,7 +14,7 @@ Built on `websockets >= 14.0` using the modern `websockets.asyncio.server.serve`
 * `async start() -> None` / `async stop() -> None`
 * `process_request(connection, request)` — Note: **modern `websockets` 14+ signature** `(connection, request)`:
   * `GET /health` → returns `200 OK` JSON (`{"status": "ok", "app": "pcremote", "version": 1, "hostname": ...}`).
-  * `net_policy.is_local_peer` accepts private, loopback, link-local and `100.64.0.0/10` peer addresses. Other sources get `403 Forbidden`. This check sees the source address presented to the socket, which may have been translated.
+  * `net_policy.client_route(peer, local, config)` returns `"lan"`, `"remote"` or `None` (→ `403 Forbidden`, also for `/health`). See [Remote route](#remote-route-m83). This check sees the source address presented to the socket, which may have been translated.
   * Any request carrying an HTTP `Origin` header → returns `403 Forbidden` (blocks browser CSWSH).
   * `/ws` → returns `None` to proceed with WebSocket upgrade.
 * `async handle_connection(connection)` — Single-argument modern handler:
@@ -44,6 +44,22 @@ Built on `websockets >= 14.0` using the modern `websockets.asyncio.server.serve`
 * A settings file that is not valid JSON stops the console version with an error. The window version renames it to `config.json.broken`, starts with defaults and a new PIN, and says so.
 * Logs the PIN at startup when auth is on. On non-Windows without `--dry-run` it exits with code 2 and a clear message. `run()` also starts UDP discovery and, with `--tray`, the tray; Ctrl+C or tray Quit closes tray, UDP and WebSocket in order.
 
+### Remote route (M8.3)
+
+`net_policy.py` is the only place that decides. Both ends of the socket count:
+
+| Client / PC address | Route |
+|---|---|
+| Either one in `100.64.0.0/10` (also IPv4-in-IPv6) | `"remote"` if `remote_enabled`, `auth_enabled` with a PIN, client = `remote_phone` and PC = `remote_address` (and the two differ). Otherwise refused. Never `"lan"`. |
+| Tailscale IPv6 `fd7a:115c:a1e0::/48`, Teredo, 6to4, `64:ff9b:1::/48` | refused |
+| Private, loopback, link-local | `"lan"`, as before |
+| Everything else | refused |
+
+* **When:** in `process_request`, again after the login, and in `settings_changed()`, so a permission that ends during the login or the session counts at once (`1001 REMOTE_ACCESS_OFF`).
+* **What it may do:** `REMOTE_MESSAGES` in `server.py` is an allowlist. A new message type is refused over the remote route until someone adds it there on purpose. Clipboard (`remote_clipboard_enabled` and `clipboard_enabled`) and nicknames (`remote_rename_enabled`) are checked when they run. Display changes are always `not_allowed`: nobody may be there to see a wrong picture.
+* **Trust:** the client can't declare its route. An address does not identify a person or a VPN. Tailscale's access rules and the firewall have to do that ([limits](../../research/OPEN_QUESTIONS.md#r8-n-m83)).
+* `refused_remote` keeps the last refused shared address, so the window can show which address asked.
+
 ### Keepalive
 * WebSocket protocol Ping/Pong: `ping_interval=15`, `ping_timeout=10`.
 * While the phone holds a mouse button, the server pings every second and releases the button if there is no answer within 3 s, so a lost phone can't leave a drag running. The connection itself stays open.
@@ -59,7 +75,7 @@ Zero-dependency discovery using Python `asyncio.DatagramProtocol` on `0.0.0.0:98
 * **Functions/Class (implemented):**
   * `DiscoveryProtocol(asyncio.DatagramProtocol)` — handles `datagram_received(data: bytes, addr: tuple[str, int])`:
     * Ignores non-UTF8 bytes, malformed JSON, or packets where `type != "discover"` or `app != "pcremote"`.
-    * Ignores senders outside the local network, and more than 5 probes per second from one address or 50 in total.
+    * Ignores senders outside the local network (`net_policy.is_local_peer`; the remote route counts as outside), and more than 5 probes per second from one address or 50 in total.
     * Sends unicast JSON reply directly to `addr`:
       `{"type": "announce", "app": "pcremote", "version": 1, "hostname": ..., "ws_port": ..., "auth_required": ...}`.
   * `async start_discovery_server(host: str, port: int, ws_port: int, auth_required: Callable[[], bool], hostname: str) -> asyncio.DatagramTransport`
@@ -79,4 +95,4 @@ Zero-dependency discovery using Python `asyncio.DatagramProtocol` on `0.0.0.0:98
 
 * **No encryption:** the PIN, typed text and transferred text travel unencrypted over the home Wi-Fi (project decision, `AGENTS.md` §5).
 * **Public networks look local:** the address check can't tell a café Wi-Fi from a home network. Keep the Windows firewall rule limited to private networks.
-* **Virtual adapters** can also receive traffic on the default wildcard listener. A shared-range address can pass the filter without proving membership of a particular VPN. PIN settings apply across reachable interfaces. Limit the firewall to trusted interfaces and sources, keep the PIN enabled and never forward the ports publicly. See [R8-N](../../research/OPEN_QUESTIONS.md#r8) for the open compatibility and policy checks.
+* **Virtual adapters** can also receive traffic on the default wildcard listener. Private VPN ranges other than Tailscale's pass the filter as home network, and so does traffic that a subnet router translates to its own home address. PIN settings apply across reachable interfaces. Limit the firewall to trusted interfaces and sources, keep the PIN enabled and never forward the ports publicly. See [R8-N](../../research/OPEN_QUESTIONS.md#r8) for the open compatibility and policy checks.

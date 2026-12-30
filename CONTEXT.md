@@ -157,14 +157,15 @@ All messages are UTF-8 JSON objects containing a top-level `"type"` string (`sna
   }
   ```
 * **WebSocket Endpoint:** `ws://<ip>:9876/ws`
-  * Clients outside the local network get `403 Forbidden`.
+  * Clients outside the local network get `403 Forbidden`, on `/health` as well.
+  * **Remote route** *(M8.3)*: a connection is remote when the client's or the PC's own address is in `100.64.0.0/10` (Tailscale's range, also as IPv4-in-IPv6). It gets `403` unless the PC's owner allowed remote access, the PIN is on, the client is exactly the approved address and the PC was reached at exactly the approved address. Tailscale's IPv6 range (`fd7a:115c:a1e0::/48`), Teredo, 6to4 and local NAT64 addresses always get `403`. The server decides from the socket. A client cannot say which route it uses. A client must not retry a `403` on this route by itself. UDP discovery never answers on it.
   * Requests containing an HTTP `Origin` header are rejected during handshake with `403 Forbidden`.
   * Server sets `TCP_NODELAY = 1` on the accepted TCP socket.
   * Protocol-level WebSocket Ping/Pong keepalive runs every `15s` (`10s` timeout).
 
 ### 6.3 Connection & Authentication Lifecycle
 
-Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only for an actually PIN-authenticated session with PC opt-in (`clipboard_enabled`, default false) and an available provider. Missing means unavailable. Recheck permission per action. No probes, retries, automatic sync or paste. Trusted Wi-Fi only. The PIN does not encrypt traffic. OS history can retain replaced text.
+Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only for an actually PIN-authenticated session with PC opt-in (`clipboard_enabled`, default false) and an available provider. Missing means unavailable. Recheck permission per action. Over the remote route it also needs `remote_clipboard_enabled`. No probes, retries, automatic sync or paste. Trusted Wi-Fi only. The PIN does not encrypt traffic. OS history can retain replaced text.
 
 
 1. **`hello` (Server -> Client, sent immediately on connect):**
@@ -422,6 +423,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    ```
 
 2. **Error Notification (`error`)**
+   * Over the remote route the PC accepts pointer, keyboard, text, media, volume, brightness, `get_displays` and `focus_display`. Clipboard and `rename_display` need their own permission on the PC. Every message type that is not on the server's list, including future ones, returns `UNAUTHORIZED` ("Not allowed over the remote route") without closing the session *(M8.3)*.
    * `code`: `"AUTH_FAILED" | "UNAUTHORIZED" | "INVALID_JSON" | "UNKNOWN_TYPE" | "INVALID_PAYLOAD"`
    * Non-auth errors (`INVALID_JSON`, `UNKNOWN_TYPE`, `INVALID_PAYLOAD`) return `error` **without** closing an authenticated WebSocket session.
    ```json
@@ -435,6 +437,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
 3. **Custom WebSocket Close Codes**
    * `4001`: Authentication failed, timed out or must wait, or the PIN was changed on the PC (Android client must **not** auto-retry blindly; prompt user to check PIN).
    * `4002`: Session replaced by a newer authenticated connection (Android client stops auto-reconnecting and shows `"Connected elsewhere / Disconnected"`).
+   * `1001` with reason `REMOTE_ACCESS_OFF` *(M8.3)*: the owner withdrew the remote permission or turned the PIN off. The next attempt gets `403`.
    * The standard codes `1001` (server closing, or a PC setting changed that the phone must notice) and `1013` (too many connections that have not logged in) are normal drops: the client may reconnect.
 
 4. **Text-Field Focus Hint (`focus`)** *(added after v0.1.0; optional, backward compatible)*
@@ -506,6 +509,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
      * `"not_restored"` (first with `"failed"`): going back did not work; `displays` shows what is on now.
      * `"unverified"` (first with `"failed"`): the PC can't tell what is on, or a Windows call is still running. When that call ends, the PC sends one more `displays` with the real outcome.
      * The last three describe the PC, so every later `displays` repeats them, also to a newly connected phone and with any `result`, until the displays change, another change succeeds or `get_displays` finds the PC in order again.
+   * Optional `can_switch` *(M8.3, boolean, omitted when `true`)*: `false` means that this connection may not change the display setup (remote route). `set_display_config` and `confirm_display_change` then return `result: "not_allowed"`. `rename_display` does the same without its permission, and `can_rename` is `false`.
    * Each display may include `brightness` (0–100) when its physical monitor supports hardware brightness.
    * M5.4 adds optional per-display `nickname` (string or `null`) and `can_rename` (boolean, defaults to `false`). Clients show `nickname ?: name`. The monitor's own `name` stays in the reply for older clients.
    * For `rename_display`, `result` is `"ok" | "not_found" | "unsupported" | "failed"`. `unsupported` means the PC lacks a stable key for the display or cannot offer rename. `failed` includes config save failures.
@@ -610,6 +614,8 @@ PcRemote/
 ---
 
 ## 10. Current Project Status
+
+**M8.3 — Remote access over Tailscale, off by default (30 December 2026).** The PC used to accept `100.64.0.0/10` like the home network. It now refuses that range until the owner opens **Settings > Tailscale**, approves one phone address and turns it on; the PIN is always required there. The phone saves a second, separate address with its own PIN entry, opens it only through the VPN and never falls back. Clipboard and display names need a permission each, layout changes stay at home. **Whoever already uses PcRemote over Tailscale has to allow it once on the PC and enter the PIN again.** Additive wire changes: `can_switch`, `result: "not_allowed"`, close reason `REMOTE_ACCESS_OFF`, `403` for the shared range (§6.2, §6.4, §6.5); `PROTOCOL_VERSION` stays 1. Automated tests and a loopback run only; the real network check (3a) is open ([steps](research/OPEN_QUESTIONS.md#r8-n-m83)).
 
 **M8.2 — Honest display changes (30 December 2026).** The PC reads the displays back after every change, save and undo, and reports only that. Windows calls never overlap, also after a timeout. Keep is refused after the deadline and after a hot-plug. Phone and PC window ask Keep / Revert above everything else, with the PC's remaining time, and keep a note while something is wrong. Additive wire fields `remaining_ms` and `change_detail` (§6.4 item 16, §6.5 item 6); `PROTOCOL_VERSION` stays 1, and phones and PCs from before M8.2 work with the new ones (live dry run, with and without PIN). Automated tests only, no real display was changed; the [hands-on steps](research/OPEN_QUESTIONS.md#r8-d-m82) are open.
 

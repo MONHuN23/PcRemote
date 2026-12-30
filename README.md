@@ -88,11 +88,12 @@ The tab list works with Chromium browsers such as Brave, Chrome and Edge.
 
 * **Finds your PC automatically.** You can also enter the address by hand.
 * **4-digit PIN.** You enter it once per PC. Repeated wrong attempts have to wait, and you can create a new PIN at any time.
-* **Network access.** The PC rejects web page connections and filters client addresses. Devices on private or shared networks, including VPNs, may also pass that filter. Keep the PIN on and limit Windows Firewall access to trusted devices and networks. Never forward the ports to the internet.
+* **Network access.** The PC rejects web page connections and filters client addresses. Devices on other private networks and some VPNs may also pass that filter. Keep the PIN on and limit Windows Firewall access to trusted devices and networks. Never forward the ports to the internet.
+* **Away from home (optional, off by default).** Connect through [Tailscale](https://tailscale.com) after you allow your phone on the PC. See [Use it over Tailscale](#use-it-over-tailscale).
 * **Runs quietly.** The Windows app shows the status and PIN, hides in the system tray and can start when you sign in to Windows.
 
 > [!WARNING]
-> The connection is **not encrypted**. Use PcRemote only on a home network you trust.
+> The connection is **not encrypted** by PcRemote. Use it only on a home network you trust, or through Tailscale.
 
 ## Getting started
 
@@ -104,6 +105,18 @@ You need a **Windows 10 or 11** PC and a phone with **Android 8.0 or newer**, bo
 4. **Connect:** open PcRemote on the phone, tap your PC and enter the PIN shown in the PC window.
 
 **The phone cannot find the PC?** Check that both are on the same Wi-Fi and that the router's *AP isolation* or *client isolation* is off. The PC must accept TCP port `9876` and UDP port `9877`. You can also type in the address shown in the PC window.
+
+### Use it over Tailscale
+
+Not yet tried on a real network by the developers. The [checklist](research/OPEN_QUESTIONS.md#r8-n-m83) also explains the limits.
+
+1. Install the official Tailscale app on the PC and the phone and sign in to the same account.
+2. **PC:** open **Settings > Tailscale** in the PcRemote window. Enter the **phone's** address from the Tailscale app (`100.x.y.z`), choose **Approve**, then turn on **Allow remote access**. The PIN has to be on.
+3. **Phone:** in **Connect to PC > Remote access** enter the **PC's** address, connect and type the PIN. From then on you can choose **Local** or **Tailscale**.
+
+Mouse and keyboard work as at home, so an allowed phone has full control of the PC. Text transfer and display names need an extra permission on the PC. Changing the display setup works at home only. Never open a port on your router for PcRemote.
+
+**Did you use PcRemote over Tailscale before?** The PC now refuses that until you do step 2 once. The phone then asks for the PIN again. A short name such as `tv-pc` no longer works there: use the `100.x.y.z` address or the full name ending in `.ts.net`.
 
 ## Known limits
 

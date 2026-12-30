@@ -30,6 +30,7 @@
 | `test_win32_media_live.py` | media control | Windows only (CI): real WinRT session list (read-only); with `PCREMOTE_LIVE_BROWSER=1` starts Edge/Chrome on a page playing a tone and pauses/seeks it through Windows, opens two tabs and switches to the hidden one, and lists four tabs with sound in two windows and jumps to the hidden ones (best-effort CI step) |
 | `test_win32_focus_live.py` | auto keyboard | Windows only (CI `build-windows` job): real `CUIAutomation` against an own-process `EDIT` control; read-only, never moves the cursor |
 | `test_desktop.py`, `test_gui_window.py` | desktop app | `ServerThread` (health, connected client, port in use, restart), settings saving without CLI overrides, `main()` window/console routing, single-instance hand-off, Run-key fake (+ real registry on Windows CI), IPs, icon; the window itself only with customtkinter + a display (`xvfb-run` in CI) |
+| `test_remote_route.py` | remote route (M8.3) | the address table (mapped IPv4, CGNAT outside the allowlist, tailnet IPv6, tunnels, wrong PC address), `/health` and `/ws` alike, `Origin`, PIN off, wrong-PIN limits, permission withdrawn before, during and after login, refused actions and message types, config validation. Addresses are faked; no network change |
 | `test_auth_throttle.py` | pairing | PIN attempt limits, local-network check |
 | `test_discovery.py` | `M2.7` | UDP `discover` probe -> unicast `announce` reply (`< 50 ms`); resilience to non-UTF8, malformed JSON, and wrong `"app"` packets |
 

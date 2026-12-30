@@ -46,6 +46,9 @@ Tray and single-instance callbacks never touch Tk: they post `"show"` / `"quit"`
 | Require PIN | `auth_enabled` | live; switching it on disconnects a phone that connected without the PIN |
 | Auto keyboard | `keyboard_popup_mode` (`"smart"` / `"disabled"`) | live; `"disabled"` makes no UI Automation call |
 | Allow text transfer | `clipboard_enabled` | live; switching it on makes the phone reconnect, because the app learns about it at login |
+| Tailscale > Allow remote access | `remote_enabled` | live; switching it off cuts a remote phone (`1001`). Needs Require PIN |
+| Tailscale > Approve | `remote_phone`, `remote_address` | live; saves the phone's address together with the PC address shown at that moment. An empty field withdraws the approval |
+| Tailscale > Text transfer, Display nicknames | `remote_clipboard_enabled`, `remote_rename_enabled` | live |
 | Start with Windows | — (registry) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `PcRemote` = `"<PcRemote.exe>" --minimized` |
 
 No switch restarts the server. `ServerThread.settings_changed()` / `pin_changed()` tell it on its own thread. Auto keyboard respects a configured `manual` ceiling until you change the switch. Turning the switch back on selects `smart`.
@@ -57,6 +60,12 @@ Text transfer requires actual PIN authentication. Turning off Require PIN disabl
 ## 4. Single Instance
 
 `single_instance.SingleInstance` listens on `127.0.0.1:39876` (loopback only; `SO_EXCLUSIVEADDRUSE` on Windows). A second window-mode launch cannot bind it, sends `PCREMOTE SHOW\n`, gets `PCREMOTE OK\n`, and exits with code 0 while the first instance shows its window. If something else owns the port (no `OK`), the app runs without the guard. Console mode (`--no-gui`) does not take the lock.
+
+### Tailscale page (`gui_remote.py`, M8.3)
+
+**Settings > Tailscale > Open** replaces the window's content with one page; **Back** or Esc returns. It shows this PC's `100.x.y.z` address (no approval without exactly one), the approved phone, one line about the state (`remote_state`) and the extra permissions. When a shared address was refused, the line names it, so the owner can compare it with the Tailscale app. It never fills it in: approving stays a decision. If the PC gets another Tailscale address later, the route is closed until the phone is approved again.
+
+The Phone connection card lists home addresses only, because the Tailscale address does not work before the approval.
 
 ### Display changes in the window (M8.2)
 
