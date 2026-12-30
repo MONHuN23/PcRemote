@@ -939,8 +939,9 @@ class RemoteViewModel(
         closePanels()
         _uiState.update {
             it.copy(isControlsSheetOpen = true, controlsPage = ControlsPage.HOME, isSettingsSheetOpen = false,
-                isConnectionSheetOpen = false, power = it.power.closed(), apps = it.apps.copy(done = null, problem = null))
+                isConnectionSheetOpen = false, power = it.power.closed())
         }
+        appsLink.shown() // the favorites are on the first page
     }
 
     fun closeControls() {

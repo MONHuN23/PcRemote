@@ -50,6 +50,9 @@ Tray and single-instance callbacks never touch Tk: they post `"show"` / `"quit"`
 | Tailscale > Approve | `remote_phone`, `remote_address` | live; saves the phone's address together with the PC address shown at that moment. An empty field withdraws the approval |
 | Tailscale > Text transfer, Display nicknames | `remote_clipboard_enabled`, `remote_rename_enabled` | live |
 | Sleep timer | `timer_enabled` | live; switching it off ends a running timer. Needs Require PIN |
+| Approved apps > Allow phone to open apps | `launcher_enabled` | live; the phone hears about it. Needs Require PIN |
+| Approved apps > Add app, Edit, up / down, Remove approval | `apps` | live; the open phone gets the new list |
+| Tailscale > Approved apps | `remote_launcher_enabled` | live; each app also needs its own **Allow over Tailscale** |
 | Start with Windows | — (registry) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `PcRemote` = `"<PcRemote.exe>" --minimized` |
 
 No switch restarts the server. `ServerThread.settings_changed()` / `pin_changed()` tell it on its own thread. Auto keyboard respects a configured `manual` ceiling until you change the switch. Turning the switch back on selects `smart`.
@@ -71,6 +74,10 @@ The Phone connection card lists home addresses only, because the Tailscale addre
 ### Sleep timer in the window (M8.5)
 
 While a [sleep timer](sleep-timer.md) runs, a card at the top counts down with **Cancel timer**, and the tray menu shows it. New PIN, turning off Require PIN, Quit in the window and Quit in the tray ask first, because each of them ends it.
+
+### Approved apps page (`gui_apps.py`, M8.6)
+
+**Settings > Approved apps > Open** lists up to 12 [approved apps](apps.md) in the order the phone shows them, each with what it may do or what is wrong with it. **Add app** suggests installed browsers, players, Calculator, VS Code and Sound settings, or takes a program with **Browse**. A new app starts with **Allow launch** off. Changing the program, folder, start option or project turns **Allow launch** and **Allow over Tailscale** off again, and the editor says so before saving. **Back** or Esc returns without saving. The button reads **Approve** while Allow launch is on, otherwise **Save**.
 
 ### Display changes in the window (M8.2)
 

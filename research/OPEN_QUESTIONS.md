@@ -165,6 +165,51 @@ These steps really put the PC to sleep or shut it down. Close everything first a
 
 16. A TV's own sleep timer stays as it is. PcRemote doesn't turn the TV off.
 
+<a id="r8-a-m86"></a>
+
+### R8-A: what to try for M8.6, approved apps (not yet run)
+
+Needs the new PcRemote.exe and the new phone app. No app was started in any test so far. Note pass, fail or not tried for each step.
+
+**Prepare**
+
+1. Before turning anything on, open Controls > Apps on the phone. It should say how to allow it.
+2. In the PcRemote window keep **Require PIN** on. Open **Settings > Approved apps** and add your browser, a player, Calculator and Sound settings. Which ones does **Choose an installed app** offer? Turn on **Allow launch** for each and **Allow phone to open apps** at the top. The list appears on the phone without a new connection.
+
+**Open and bring forward**
+
+3. Calculator closed: tap it under Apps. The phone asks first, then it opens once and the phone says so.
+4. Minimize it and tap it again. It comes back, and there is no second one.
+5. Browser with one window behind another program: it comes forward. If the phone says that Windows didn't allow it, note what was in front.
+6. Browser with two windows: nothing changes, and the phone says that several may be open.
+7. Tap a closed player twice, quickly. Only one opens.
+8. **Sound settings** opens the right page of Windows Settings.
+9. A fullscreen video or game in front: note what happens when you open Calculator.
+
+**Favorites**
+
+10. Pin four, change their order, remove one. Close and open the phone app: they are the same.
+11. Turn off **Allow launch** for a pinned one on the PC. It leaves the phone at once. Turn it on again: it is back.
+
+**Project**
+
+12. Add VS Code with **Open project folder** and a harmless folder. VS Code opens that folder and still asks whether you trust it. Tap again: the same window comes forward.
+13. With another project open in VS Code, tap it. Note whether the first project's window stays as it was.
+14. Choose another folder in the editor. **Allow launch** turns itself off until you allow it again.
+
+**What must not happen**
+
+15. Lock the PC. Controls offers no apps.
+16. Choose a program that asks for administrator rights. It doesn't start and no Windows question appears.
+17. Start an app from the phone, then quit PcRemote. The app stays open.
+18. Update an approved app (a browser, for example). It still opens. If the PC says that it changed or isn't there, note which app.
+19. Press **Browse** and try to add `cmd.exe` or a file from a network folder. Both are refused.
+
+**Over Tailscale** (only after the steps for M8.3)
+
+20. Connected over Tailscale, Controls has no Apps. Turn on **Tailscale > Approved apps** and **Allow over Tailscale** for Calculator only. Now only Calculator is there, and it opens.
+21. Pinned apps that are not allowed there are hidden. Back at home they return in the same order.
+
 <a id="r8-n-m83"></a>
 
 ### R8-N: what to try for M8.3 (not yet run)

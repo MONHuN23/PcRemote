@@ -23,6 +23,7 @@ PcRemote is made for a PC that is connected to a TV. You sit on the couch, and y
 | 🔊 **[Volume](#volume-and-zoom)** | Change the volume of the whole PC or only the playing app |
 | 🖥️ **[Displays](#displays)** | Move the cursor between monitors, set brightness and change the Windows desktop layout |
 | 🔌 **[Power](#power)** | Lock, sleep, restart or shut down the PC, now or with a timer |
+| 🚀 **[Favorite apps](#favorite-apps)** | Open programs that you approved on the PC |
 | 🔒 **[Private](#connection-and-security)** | Designed for trusted home networks, with PIN protection enabled by default |
 
 ## Features
@@ -91,6 +92,13 @@ The tab list works with Chromium browsers such as Brave, Chrome and Edge.
 * **Unsaved work is safer.** PcRemote never forces apps to close. If one still wants to save something, the PC stays on and the phone tells you.
 * **Sleep timer.** Turn on **Sleep timer** in the PcRemote window (it needs the PIN). Then open Controls → Power & timer on the phone and choose sleep, shut down or hibernate in 1 second to 24 hours. The timer runs on the PC, so you can close the app. PcRemote has to keep running there. You can cancel it on the phone or at the PC. A TV's own sleep timer is separate.
 * **Turning it back on happens at the PC.** The phone cannot unlock, wake or start it. After a restart, sign in to Windows and the phone connects again if PcRemote starts with Windows.
+
+### Favorite apps
+
+* **Open an app from the couch.** On the PC open **Settings → Approved apps** in the PcRemote window, choose up to 12 programs and turn on **Allow launch** for each. Then turn on **Allow phone to open apps** (it needs the PIN). On the phone they are under Controls → Apps.
+* **Four favorites.** Pin up to four to the top of Controls. A tap brings the open window forward or starts the app.
+* **Projects.** Visual Studio Code can open a project folder that you chose on the PC.
+* **The PC decides.** The phone sees only names and icons. It can't choose a file, add a parameter or get administrator rights. Over Tailscale each app needs its own permission.
 
 ### Connection and security
 

@@ -23,6 +23,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 
 /** M8.6 in the real activity. */
 @RunWith(RobolectricTestRunner::class)
@@ -151,7 +152,7 @@ class AppsScreenTest {
         tap("controls_apps")
         tap("app_vlc")
         rule.onNodeWithText("Launch VLC media player?").assertIsDisplayed()
-        shoot("apps-confirm")
+        rule.runOnIdle { saveScreenshot(ShadowDialog.getLatestDialog().window!!.decorView, "apps-confirm") }
         press("app_launch_cancel")
         assertTrue(launches.isEmpty())
         tap("app_vlc")

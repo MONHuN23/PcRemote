@@ -360,8 +360,9 @@ class AppFavoritesTest {
     fun backGoesOnePageUp() {
         ready()
         vm.openControls()
-        vm.showControlsPage(ControlsPage.APPS)
         assertEquals(1, asked.size)
+        vm.showControlsPage(ControlsPage.APPS)
+        assertEquals(2, asked.size)
         vm.showControlsPage(ControlsPage.FAVORITES)
         vm.controlsBack()
         assertEquals(ControlsPage.APPS, vm.uiState.value.controlsPage)

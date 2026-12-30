@@ -80,7 +80,7 @@ internal fun AppsPanel(state: AppsUiState, onOpen: (AppInfo) -> Unit, onFavorite
     var askedFor by rememberSaveable { mutableStateOf<String?>(null) }
     AppOutcome(state)
     if (state.allowed != true) {
-        Hint("Opening apps is off on the PC. In PcRemote on the PC, open Settings, then Approved apps.",
+        Hint("The PC doesn’t allow opening apps yet. In the PcRemote window on the PC, turn on Require PIN, then open Approved apps.",
             TextSecondary, "apps_off")
         ActionTile("Check again", Modifier.fillMaxWidth().testTag("apps_refresh"), click = onRefresh)
         return
@@ -162,11 +162,11 @@ internal fun FavoritesPanel(state: AppsUiState, save: (List<String>) -> Unit) {
 
 @Composable
 private fun AppRow(
-    app: AppInfo, detail: String?, action: Modifier, dim: Boolean = false, end: @Composable RowScope.() -> Unit = {},
+    app: AppInfo, detail: String?, modifier: Modifier, dim: Boolean = false, end: @Composable RowScope.() -> Unit = {},
 ) {
     val ink = if (dim) DisabledInk else TextPrimary
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp)).background(CardSurface).then(action)
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp)).background(CardSurface).then(modifier)
             .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

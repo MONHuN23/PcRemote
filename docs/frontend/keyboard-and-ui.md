@@ -75,6 +75,7 @@ While connected in the foreground, the app polls the PC for media state: every 1
 | **Displays** | the PC lists its screens (also one) or the cursor is locked | the Displays card |
 | **Windows** | the PC can be controlled | a page with Previous app and Move window left / right (the M8.1 `key` messages). The moves are off with one screen |
 | **Active timer** | the PC's sleep timer runs, also on a locked PC. Offline it is what was last seen | countdown, Edit and Cancel timer |
+| **Favorites** and **Apps** | `auth_ok.apps` is there (over Tailscale only if the owner allows it) | up to four tiles that act on the first tap, and the list of approved apps |
 | **Power** (**Power & timer** when the PC has a timer) | `auth_ok` offered power actions (never over Tailscale) | the same rows as the header's Power menu, and the way to the sleep timer. Restart and Shut down ask first |
 | **Connect to PC** | the PC can't be controlled: offline, locked or going off | the connection sheet |
 | **Settings** | always | Settings |
@@ -82,7 +83,7 @@ While connected in the foreground, the app polls the PC for media state: every 1
 * Displays and Settings opened from here have a Back arrow that returns. System Back does the same, then closes the panel. Close leaves everything.
 * Opening it releases a held or locked drag once, like every panel. A `focus` hint does not open the keyboard over it.
 * A display trial closes it, and Controls can't be opened until Keep / Revert is answered. The Power button, Media and Keyboard replace it.
-* It stays open over a rotation and a lost connection. Favorites and a TV entry come with their own milestones; no empty sections are shown before.
+* It stays open over a rotation and a lost connection. A TV entry comes with its own milestone; no empty section is shown before.
 
 ### Sleep timer (M8.5)
 
@@ -95,6 +96,17 @@ While connected in the foreground, the app polls the PC for media state: every 1
 * In the last minute a short message appears. When the PC begins, the Power notice takes over (`PowerStage`, with **Hibernating** as its own). If the PC is still there, the remote comes back and says why.
 * While a timer runs, Sleep, Restart and Shut down answer "Cancel it first". Lock works.
 * A PC that has the timer turned off gets a page that says where to turn it on. A PC from before M8.5 shows nothing new.
+
+### Apps and favorites (M8.6)
+
+`ui/apps/`: `AppsLink` (`PcApps.kt`) talks to the PC, `AppsPanel.kt` has the favorite tiles and the pages **Apps** and **Favorites** in Controls.
+
+* **The PC owns the list.** The phone gets a name and an icon for each approved app and sends back only its ID. There is no file picker and nothing to set up on the phone.
+* A favorite acts on the first tap. In the **Apps** list a running app comes forward at once, and a start asks first.
+* Up to four favorites for each PC, saved by the PC's name (`AppSettings.favorites`), so home and Tailscale share them. One that this route doesn't offer is hidden and keeps its place; one that the PC removed is gone.
+* While the PC works on one, no other can be tapped. The result stands in the panel until the next tap.
+* **Lost answer:** after 15 s, or when the connection drops, the phone says that it can't tell. It asks only for the list (`apps_get`) and never sends the launch again.
+* A PC that doesn't allow it gets a page that says where to turn it on. A PC from before M8.6 shows nothing new.
 
 ### Power menu (M7.12)
 

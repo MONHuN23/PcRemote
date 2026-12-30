@@ -75,6 +75,7 @@ Runs on `Dispatchers.IO` using `java.net.DatagramSocket`:
 Uses Jetpack DataStore Preferences (or `SharedPreferences`) — **no Room/SQLite database**:
 * `lastHost: String?`, `lastPort: Int` (default `9876`), `savedPin: String?`, `lastHostname: String?`
 * `remote: RemoteEndpoint?` (address, port, its own PIN, the IP it led to, the PC's name) and `useRemote: Boolean` (last used route), in their own keys. `saveLastHost` never touches `remote`. A Tailscale address that an older version saved as `lastHost` is paired again with the PIN and then moves over.
+* `favorites: Map<String, List<String>>`: the IDs of the pinned [apps](keyboard-and-ui.md#apps-and-favorites-m86) for each PC name, as JSON in one key. The eight PCs changed last are kept.
 * `sensitivity: Float` (default `1.0f`, range `0.5f..2.5f`)
 * `scrollSpeed: Float` (default `1.0f`, range `0.5f..2.5f`)
 * `naturalScroll: Boolean` (default `true`)
