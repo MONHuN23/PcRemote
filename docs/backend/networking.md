@@ -14,7 +14,7 @@ Built on `websockets >= 14.0` using the modern `websockets.asyncio.server.serve`
 * `async start() -> None` / `async stop() -> None`
 * `process_request(connection, request)` — Note: **modern `websockets` 14+ signature** `(connection, request)`:
   * `GET /health` → returns `200 OK` JSON (`{"status": "ok", "app": "pcremote", "version": 1, "hostname": ...}`).
-  * A client outside the local network (`net_policy.is_local_peer`: private, loopback, link-local and `100.64.0.0/10` addresses) → `403 Forbidden`. Access through a forwarded router port is therefore refused.
+  * `net_policy.is_local_peer` accepts private, loopback, link-local and `100.64.0.0/10` peer addresses. Other sources get `403 Forbidden`. This check sees the source address presented to the socket, which may have been translated.
   * Any request carrying an HTTP `Origin` header → returns `403 Forbidden` (blocks browser CSWSH).
   * `/ws` → returns `None` to proceed with WebSocket upgrade.
 * `async handle_connection(connection)` — Single-argument modern handler:
@@ -79,3 +79,4 @@ Zero-dependency discovery using Python `asyncio.DatagramProtocol` on `0.0.0.0:98
 
 * **No encryption:** the PIN, typed text and transferred text travel unencrypted over the home Wi-Fi (project decision, `AGENTS.md` §5).
 * **Public networks look local:** the address check can't tell a café Wi-Fi from a home network. Keep the Windows firewall rule limited to private networks.
+* **Virtual adapters** can also receive traffic on the default wildcard listener. A shared-range address can pass the filter without proving membership of a particular VPN. PIN settings apply across reachable interfaces. Limit the firewall to trusted interfaces and sources, keep the PIN enabled and never forward the ports publicly. See [R8-N](../../research/OPEN_QUESTIONS.md#r8) for the open compatibility and policy checks.

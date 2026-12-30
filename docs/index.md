@@ -1,7 +1,7 @@
 # Documentation Index (`docs/index.md`)
 
 > Master navigation guide for **Claude** (Phase 2 backend) and **Gemini** (Phase 1 architecture & Phase 3 Android frontend).
-> **Note:** No application code exists yet. Every `docs/` page describes the *planned* structure, functions, dependencies, and rules so implementation stays minimal and aligned.
+> Check the current implementation and CONTEXT.md §6 when older design notes differ. The roadmap separates shipped work, open physical checks and research candidates.
 
 ---
 
@@ -13,6 +13,9 @@
 | [AGENTS.md](../AGENTS.md) | Shared multi-agent rules, tech choices, coding conventions, anti-complexity constraints | Both |
 | [CONTEXT.md](../CONTEXT.md) | Technical rationale, competitor findings, architecture diagram, and **authoritative wire contract (§6)** | Both |
 | [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md) | Current roadmap, completed improvements and release checks | Both |
+| [R8 · Convenience and UX](../research/CONVENIENCE_AND_REMOTE_ACCESS_RESEARCH.md) | Windows favorites, displays, sleep timer, optional TV actions and navigation alternatives (Hungarian) | Both |
+| [R8 · Remote access](../research/REMOTE_ACCESS_RESEARCH.md) | Tailscale, local and remote wake, sign-in limits and development sessions (Hungarian) | Both |
+| [R8 · Open issues and validation](../research/OPEN_QUESTIONS.md#r8) | Source findings and device checks for the [M8 candidates](../IMPLEMENTATION_PLAN.md#m8) | Both |
 
 ---
 

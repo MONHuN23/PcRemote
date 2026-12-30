@@ -21,8 +21,8 @@ PcRemote is made for a PC that is connected to a TV. You sit on the couch, and y
 | 🎬 **[Video control](#video-and-media)** | Play, pause, seek and fullscreen for browsers and media apps |
 | 🎯 **[Jump to media](#jump-to-media)** | See what is playing on the PC and go there with one tap |
 | 🔊 **[Volume](#volume-and-zoom)** | Change the volume of the whole PC or only the playing app |
-| 🖥️ **[Displays](#displays)** | Move the cursor between monitors, set brightness, turn screens on and off |
-| 🔒 **[Private](#connection-and-security)** | Works only on your local network, protected by a PIN |
+| 🖥️ **[Displays](#displays)** | Move the cursor between monitors, set brightness and change the Windows desktop layout |
+| 🔒 **[Private](#connection-and-security)** | Designed for trusted home networks, with PIN protection enabled by default |
 
 ## Features
 
@@ -79,15 +79,16 @@ The tab list works with Chromium browsers such as Brave, Chrome and Edge.
 * **Map of your monitors.** See where the cursor is, plus each monitor's resolution, refresh rate and scaling.
 * **Jump and lock.** Move the cursor to another monitor with one tap, or keep the phone's cursor on one monitor. Your normal mouse stays free.
 * **Brightness.** Adjust each monitor from the phone, if the monitor supports it (DDC/CI).
-* **Switch displays.** Extend to all screens, use only one, change the main display or turn one off. If you do not confirm, the PC goes back to the previous setup after 15 seconds.
+* **Switch displays.** Use one screen, change the main display or remove a screen from the Windows desktop. “Turn off” leaves the panel's power controls alone. The PC tries to restore the previous layout after 15 seconds unless you confirm.
+* **Bring a display back.** Open Settings → Displays → Extend all. Windows may recall an earlier layout. If a screen stays missing, check its power and input, then enable it in Windows Display settings.
 * **Nicknames.** Give monitors names you recognise, such as "Living room TV".
 
 ### Connection and security
 
 * **Finds your PC automatically.** You can also enter the address by hand.
 * **4-digit PIN.** You enter it once per PC. Repeated wrong attempts have to wait, and you can create a new PIN at any time.
-* **Local network only.** The PC refuses connections from outside the local network and from web pages.
-* **Runs quietly.** The Windows app shows the status and PIN, hides in the system tray and can start with Windows.
+* **Network access.** The PC rejects web page connections and filters client addresses. Devices on private or shared networks, including VPNs, may also pass that filter. Keep the PIN on and limit Windows Firewall access to trusted devices and networks. Never forward the ports to the internet.
+* **Runs quietly.** The Windows app shows the status and PIN, hides in the system tray and can start when you sign in to Windows.
 
 > [!WARNING]
 > The connection is **not encrypted**. Use PcRemote only on a home network you trust.
