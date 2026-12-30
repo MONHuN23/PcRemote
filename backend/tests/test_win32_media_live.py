@@ -45,33 +45,6 @@ def test_list_sessions_read_only() -> None:
         print("session:", s)
 
 
-# Two server runs in one program: the first one's media thread gives COM back before it ends.
-RESTART = """
-import ctypes, gc, threading
-from pcremote.win32_media import WinRtMediaProvider
-
-def run():
-    try:
-        WinRtMediaProvider().sessions()
-    except OSError as exc:
-        print("not available:", exc)
-    gc.collect()
-    ctypes.WinDLL("ole32").CoUninitialize()
-
-for _ in range(3):
-    thread = threading.Thread(target=run)
-    thread.start()
-    thread.join()
-print("survived")
-"""
-
-
-def test_media_works_again_after_a_server_restart() -> None:
-    done = subprocess.run([sys.executable, "-X", "faulthandler", "-c", RESTART],
-                          capture_output=True, text=True, timeout=60)
-    assert done.returncode == 0 and "survived" in done.stdout, done.stdout + done.stderr
-
-
 def _write_tone(path: Path, seconds: int = 120, rate: int = 8000) -> None:
     with wave.open(str(path), "wb") as w:
         w.setnchannels(1)

@@ -749,6 +749,18 @@ def test_winrt_provider_timeout(fake_winrt: type[FakeManager]) -> None:
         WinRtMediaProvider()
 
 
+def test_winrt_provider_keeps_com_loaded_before_it_uses_winrt(
+    fake_winrt: type[FakeManager], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pcremote import win32_media
+
+    order: list[str] = []
+    monkeypatch.setattr(win32_media, "_keep_com_loaded", lambda: order.append("keep"))
+    monkeypatch.setattr(sys.modules["winrt.runtime"], "init_apartment", lambda _: order.append("apartment"))
+    win32_media.WinRtMediaProvider()
+    assert order == ["keep", "apartment"]
+
+
 # ---- startup wiring ------------------------------------------------------------------
 
 async def test_build_media_controller_choices(monkeypatch: pytest.MonkeyPatch) -> None:

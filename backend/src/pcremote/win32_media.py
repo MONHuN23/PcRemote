@@ -23,6 +23,7 @@ from typing import Any
 
 from .media import extrapolate_position, friendly_app_name, seek_target
 from .protocol import MediaSession
+from .win32_dll import system_dll
 
 log = logging.getLogger("pcremote.media")
 
@@ -47,13 +48,13 @@ def _seconds(value: Any) -> float:
 def _keep_com_loaded() -> None:
     """Keep COM's multithreaded apartment for as long as the program runs.
 
-    PyWinRT keeps each class factory it has used, but Windows unloads the DLL behind them when
-    the last COM thread ends. The next provider (the server was restarted) would then call into
-    memory that is gone and crash the program.
+    PyWinRT keeps each class factory it has used, but Windows can unload the DLL behind them once
+    no thread uses COM. The next provider in the same program (each server start makes one) would
+    then call into memory that is gone, which crashes everything.
     """
     if sys.platform == "win32":
         cookie = ctypes.c_void_p()
-        hr = ctypes.WinDLL("ole32").CoIncrementMTAUsage(ctypes.byref(cookie))
+        hr = system_dll("ole32.dll").CoIncrementMTAUsage(ctypes.byref(cookie))
         if hr < 0:
             log.warning("COM cannot be kept loaded (0x%08X)", hr & 0xFFFFFFFF)
 
