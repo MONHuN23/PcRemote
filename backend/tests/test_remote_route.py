@@ -23,6 +23,7 @@ from pcremote.display_backend import MockDisplayController
 from pcremote.discovery import DiscoveryProtocol
 from pcremote.input_backend import LoggingMockInputController
 from pcremote.net_policy import client_route
+from pcremote.power import MockPower
 from pcremote.server import PcRemoteServer
 from test_server import PIN, login, mock, recv_json, send_json, sync
 
@@ -360,6 +361,20 @@ async def test_display_setup_is_for_home_only(serve: Factory, tmp_path: Any) -> 
         assert "can_switch" not in await recv_json(phone)
         await send_json(phone, type="set_display_config", action="only", id=target)
         assert (await recv_json(phone))["type"] == "display_change_pending"
+
+
+async def test_power_is_for_home_only(serve: Factory) -> None:
+    power = MockPower()
+    srv = await serve(power=power)
+    async with ws(srv) as phone:
+        assert "power" not in await login(phone)  # so the phone shows no Power button
+        for action in ("lock", "sleep", "restart", "shutdown"):
+            await send_json(phone, type="power", action=action)
+            assert (await recv_json(phone))["code"] == "UNAUTHORIZED"
+        await sync(phone)  # and no lock_state either
+        assert power.calls == []
+    async with ws(srv, HOME) as phone:
+        assert (await login(phone))["power"] == ["lock", "sleep", "restart", "shutdown"]
 
 
 async def test_message_types_added_later_are_refused(serve: Factory, monkeypatch: pytest.MonkeyPatch) -> None:

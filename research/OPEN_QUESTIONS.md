@@ -114,6 +114,20 @@ Do steps 1 and 2 above first. Before and after each try, note which screens are 
 7. **PcRemote ended.** Start a change and end PcRemote in Task Manager during the countdown. Nobody goes back now. Check that Win+P brings the old layout back.
 8. **On the phone:** with the keyboard open, start a change. The question is above the keyboard, turning the phone keeps the countdown, and Back means Revert.
 
+<a id="r8-d-m84"></a>
+
+### R8-D: what to try for M8.4 and Power (not yet run)
+
+Needs the new PcRemote.exe and the new phone app.
+
+1. **Controls.** The sliders button in the header opens it. Displays and Windows, Power and Settings are there. Each one opens, Back returns, Close leaves.
+2. **One thumb.** Hold the phone as on the couch. Can you reach every entry? Is the pad still easy to use?
+3. **Windows.** With a normal window, then a maximized one: **Move window left** / **right** moves it to the other screen. **Previous app** switches once.
+4. **Drag Lock.** Lock a drag, then open Controls. The PC's button is released.
+5. **Power.** **Lock** from Controls, then sign in at the PC. **Restart** and **Shut down** ask first: try **Cancel**, and each one for real when nothing is unsaved.
+6. **Quick button.** Settings > Quick buttons > **Controls**. It opens the panel and does nothing on the PC.
+7. **TalkBack.** Turn it on and walk through Controls. Every entry says what it is.
+
 <a id="r8-n-m83"></a>
 
 ### R8-N: what to try for M8.3 (not yet run)

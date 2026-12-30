@@ -46,6 +46,8 @@ internal object Glyphs {
     val ZoomOut = glyph("Zoom out", LENS + "M8 10.5h5")
     val ZoomOff = glyph("Zoom off", LENS + "M8.7 8.7l3.6 3.6M12.3 8.7l-3.6 3.6")
 
+    val Controls = glyph("Controls", "M21 5h-7M10 5H3M21 12h-9M8 12H3M21 19h-5M12 19H3M14 3v4M8 10v4M16 17v4")
+    val Windows = glyph("Windows", "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM2 9h20M10 4v5")
     val Power = glyph("Power", "M12 3v8.5M7 6.3a8 8 0 1 0 10 0")
     val Lock = glyph("Lock", "M7 10.5h10a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-5.5a2 2 0 0 1 2-2z" +
         "M8 10.5V7.5a4 4 0 0 1 8 0v3")

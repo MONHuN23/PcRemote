@@ -55,7 +55,7 @@ class ShellTest {
         }
         for (pane in sizes) for (font in listOf(1f, 1.5f, 2f)) {
             rule.runOnIdle { size = pane; scale = font }
-            for (tag in listOf("btn_media", "btn_settings", "btn_displays", "btn_keyboard", "double_click", "quick_playback")) {
+            for (tag in listOf("btn_media", "btn_controls", "btn_displays", "btn_keyboard", "double_click", "quick_playback")) {
                 rule.onNodeWithTag(tag).assertIsDisplayed().assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
             }
             rule.onNodeWithTag("btn_media").assertContentDescriptionEquals("Media")

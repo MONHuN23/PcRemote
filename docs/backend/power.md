@@ -21,5 +21,6 @@ The phone's Power menu: lock, sleep, restart and shut down. `PowerControl` runs 
 
 * The phone can't unlock, wake or start the PC. After a restart PcRemote is back once someone signed in to Windows, if it starts with Windows.
 * A logged-in session is enough, as for every other command. With the PIN off, any device on the home network can use it.
+* Home network only. Over the [remote route](networking.md#remote-route-m83) the phone gets no `power` list and no `lock_state`, and a `power` message is refused.
 
 Tests use fake DLLs and `MockPower`. Nothing in them may lock, suspend or shut down a real PC or a CI machine.

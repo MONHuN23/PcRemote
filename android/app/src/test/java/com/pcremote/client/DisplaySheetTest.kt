@@ -79,7 +79,7 @@ class DisplaySheetTest {
                                 displays = displays,
                             ),
                             onOpenConnectionSheet = {},
-                            onOpenSettingsSheet = {},
+                            onToggleControls = {},
                             onToggleKeyboard = {},
                             onSendMessage = { true },
                         )

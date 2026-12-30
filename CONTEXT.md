@@ -413,6 +413,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * The PC never closes apps by force, so an app with unsaved work can stop a restart or shutdown.
    * The PC answers with `power_result` (§6.5 item 7). One command runs at a time.
    * It needs no more than a logged-in session, like all input. With the PIN turned off, any device on the home network can send it.
+   * *(M8.3)* Home network only: a remote connection gets no `power` in `auth_ok` and no `lock_state`, and a `power` it sends anyway is answered with `UNAUTHORIZED`.
 
 ### 6.5 Server -> Client Status & Error Messages
 
@@ -640,6 +641,8 @@ PcRemote/
 ## 10. Current Project Status
 
 **M8.3 — Remote access over Tailscale, off by default (30 December 2026).** The PC used to accept `100.64.0.0/10` like the home network. It now refuses that range until the owner opens **Settings > Tailscale**, approves one phone address and turns it on; the PIN is always required there. The phone saves a second, separate address with its own PIN entry, opens it only through the VPN and never falls back. Clipboard and display names need a permission each, layout changes stay at home. **Whoever already uses PcRemote over Tailscale has to allow it once on the PC and enter the PIN again.** Additive wire changes: `can_switch`, `result: "not_allowed"`, close reason `REMOTE_ACCESS_OFF`, `403` for the shared range (§6.2, §6.4, §6.5); `PROTOCOL_VERSION` stays 1. Automated tests and a loopback run only; the real network check (3a) is open ([steps](research/OPEN_QUESTIONS.md#r8-n-m83)).
+
+**M8.4 — One Controls panel (30 December 2026).** The phone's Settings button became **Controls**, after the approved prototype: Displays, the three window moves, Power and Settings, each only where this PC can do it. The last quick button can open it. M7.12 (Power) is part of this stack and stays off over the Tailscale route. No wire change. Automated tests and rendered screens only; the [hands-on steps](research/OPEN_QUESTIONS.md#r8-d-m84) are open.
 
 **M8.2 — Honest display changes (30 December 2026).** The PC reads the displays back after every change, save and undo, and reports only that. Windows calls never overlap, also after a timeout. Keep is refused after the deadline and after a hot-plug. Phone and PC window ask Keep / Revert above everything else, with the PC's remaining time, and keep a note while something is wrong. Additive wire fields `remaining_ms` and `change_detail` (§6.4 item 16, §6.5 item 6); `PROTOCOL_VERSION` stays 1, and phones and PCs from before M8.2 work with the new ones (live dry run, with and without PIN). Automated tests only, no real display was changed; the [hands-on steps](research/OPEN_QUESTIONS.md#r8-d-m82) are open.
 

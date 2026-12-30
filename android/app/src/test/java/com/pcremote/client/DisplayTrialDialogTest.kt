@@ -60,7 +60,7 @@ class DisplayTrialDialogTest {
                     if (withScreen) TouchpadScreen(
                         uiState = UiState(connectionState = ConnectionState.Connected("LIVINGROOM-PC", "s1"),
                             isDisplaySheetOpen = true, displays = state),
-                        onOpenConnectionSheet = {}, onOpenSettingsSheet = {}, onToggleKeyboard = {},
+                        onOpenConnectionSheet = {}, onToggleControls = {}, onToggleKeyboard = {},
                         onSendMessage = { true },
                     )
                     DisplaySheet(state, false, { true }, { _, _ -> true }, { _, _ -> }, {},

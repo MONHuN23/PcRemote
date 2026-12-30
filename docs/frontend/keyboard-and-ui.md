@@ -39,7 +39,7 @@ Tap the status in the header to open **Connect to PC**. Use **Reconnect** after 
 
 **Remote access (`RemoteAccess.kt`, M8.3):** a collapsed section for the PC's Tailscale address and port, with **Connect via Tailscale**, **Forget remote address** and short help. Once both a home and a remote PC are saved, the card at the top shows **Local / Tailscale**. A tap switches at once; nothing switches by itself. The status says "Connected · Tailscale", and a name also shows the address behind it. A `RouteProblem` is shown as the status (`title`) with what to do (`help`). Manual connection keeps showing the home address. Over Tailscale the Displays card replaces the setup buttons with a note when the PC sends `can_switch: false`.
 
-**Settings** applies touchpad, gesture, keyboard and fullscreen preferences immediately. The two sliders save once, on release. **Keyboard shortcuts** keeps a local draft until Save. Cancel and Back discard edits. **Displays** also works with a single monitor. **Switch PC** opens the connection sheet.
+**Settings** (in [Controls](#controls-panel-m84)) applies touchpad, gesture, keyboard and fullscreen preferences immediately. The two sliders save once, on release. **Keyboard shortcuts** keeps a local draft until Save. Cancel and Back discard edits. **Displays** also works with a single monitor. **Switch PC** opens the connection sheet.
 
 ---
 
@@ -55,7 +55,7 @@ While connected in the foreground, the app polls the PC for media state: every 1
 **Main screen** (`ui/touchpad/TouchpadScreen.kt`, `ui/media/QuickRow.kt`)
 * The **quick row** under the pad has −15 s, play / pause, +15 s, fullscreen and **Jump to media** in one group. With more than one place to go, Jump has a second half with their number, which opens the [list](#jump-list-uimediajumplistkt) on the pad. The row wraps on very narrow screens and at large type.
 * A short note on the pad says where the cursor went after a jump, and that the magnifier is on.
-* The **last button** is a double click, or the magnifier with **Settings → Quick buttons → Zoom 2×**. It sends Win+Plus and Win+Esc. The PC opens the Magnifier at 200 %. `UiState.zoomed` only remembers what the phone sent.
+* The **last button** is a double click, or with **Settings → Quick buttons** the magnifier (**Zoom 2×**) or **Controls**, which only opens that panel. The magnifier sends Win+Plus and Win+Esc. The PC opens the Magnifier at 200 %. `UiState.zoomed` only remembers what the phone sent.
 * With nothing playing the media parts disappear and the pad takes their place, with the last button in its corner.
 * In a window lower than 480 dp the header is 48 dp, the quick row lies inside the pad and the Media panel opens beside it.
 
@@ -65,6 +65,23 @@ While connected in the foreground, the app polls the PC for media state: every 1
 * Previous, −15 s, play / pause, +15 s and next follow the player's capabilities.
 * **Jump to this tab** (or player) moves the cursor there. **Video** opens the video card on the pad (`VideoCard`): fullscreen and Windows Magnifier.
 * `VolumeSection`: **Whole PC** (the volume keys) or only the playing app (a slider). The app's mute button needs `app_muted`, the PC's mute state needs `system_muted`. A tap shows the new state at once, and the PC is asked 0.4 s later.
+
+### Controls panel (M8.4)
+
+`ui/controls/ControlsSheet.kt`, `isControlsSheetOpen` / `controlsPage` / `fromControls` in `RemoteViewModel.kt`. The header's **Controls** button stands where Settings was. It is a `WorkPanel` like Displays, so the dock and the quick row make room and the pad above stays usable.
+
+| Entry | Shown when | Opens |
+|---|---|---|
+| **Displays** | the PC lists its screens (also one) or the cursor is locked | the Displays card |
+| **Windows** | the PC can be controlled | a page with Previous app and Move window left / right (the M8.1 `key` messages). The moves are off with one screen |
+| **Power** | `auth_ok` offered power actions (never over Tailscale) | the same rows as the header's Power menu. Restart and Shut down ask first |
+| **Connect to PC** | the PC can't be controlled: offline, locked or going off | the connection sheet |
+| **Settings** | always | Settings |
+
+* Displays and Settings opened from here have a Back arrow that returns. System Back does the same, then closes the panel. Close leaves everything.
+* Opening it releases a held or locked drag once, like every panel. A `focus` hint does not open the keyboard over it.
+* A display trial closes it, and Controls can't be opened until Keep / Revert is answered. The Power button, Media and Keyboard replace it.
+* It stays open over a rotation and a lost connection. Favorites, the sleep timer and a TV entry come with their own milestones (M8.5, M8.6); no empty sections are shown before.
 
 ### Power menu (M7.12)
 

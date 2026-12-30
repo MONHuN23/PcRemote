@@ -232,7 +232,7 @@ class MediaSheetTest {
                 TouchpadScreen(
                     uiState = state.value,
                     onOpenConnectionSheet = {},
-                    onOpenSettingsSheet = {},
+                    onToggleControls = {},
                     onToggleKeyboard = {},
                     onAutoJumpMedia = { screen.jumps += "auto"; true },
                     onSendMessage = { padMessages += it; true },

@@ -54,6 +54,7 @@ import com.pcremote.client.protocol.SetAppVolumeMessage
 import com.pcremote.client.protocol.SetBrightnessMessage
 import com.pcremote.client.ui.media.autoJumpPreview
 import com.pcremote.client.ui.media.jumpRows
+import com.pcremote.client.ui.controls.ControlsPage
 import com.pcremote.client.ui.power.PowerStage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -201,6 +202,10 @@ data class UiState(
     val media: MediaUiState = MediaUiState(),
     val mediaVolumeTarget: MediaVolumeTarget = MediaVolumeTarget.SYSTEM,
     val isDisplaySheetOpen: Boolean = false,
+    val isControlsSheetOpen: Boolean = false,
+    val controlsPage: ControlsPage = ControlsPage.HOME,
+    /** Displays or Settings was opened from Controls: Back returns there. */
+    val fromControls: Boolean = false,
     val displays: DisplayUiState = DisplayUiState(),
     val power: PowerUiState = PowerUiState(),
     /** Bumped each time the PC reports a focused text field: re-shows the soft keyboard. */
@@ -322,7 +327,9 @@ class RemoteViewModel(
         if (sessionId == null) return false
         if (state.connectionState !is ConnectionState.Connected) return false
         if (!state.media.supported || !state.media.available) return false
-        if (state.isDisplaySheetOpen || state.isConnectionSheetOpen || state.isSettingsSheetOpen) return false
+        if (state.isDisplaySheetOpen || state.isConnectionSheetOpen || state.isSettingsSheetOpen ||
+            state.isControlsSheetOpen
+        ) return false
         return state.media.sessions.any { it.id == sessionId && it.isEligibleForJump }
     }
 
@@ -653,7 +660,7 @@ class RemoteViewModel(
         if (state.keyboardPopupMode != KeyboardPopupMode.SMART || msg.intent != FocusIntent.OPEN) return
         if (state.connectionState !is ConnectionState.Connected ||
             state.isConnectionSheetOpen || state.isSettingsSheetOpen ||
-            state.isDisplaySheetOpen || state.power != PowerUiState()
+            state.isDisplaySheetOpen || state.isControlsSheetOpen || state.power != PowerUiState()
         ) {
             return
         }
@@ -767,7 +774,8 @@ class RemoteViewModel(
             reportedDisplays = emptyList()
             _uiState.update {
                 it.copy(media = MediaUiState(), displays = DisplayUiState(), power = PowerUiState(), isKeyboardSheetOpen = false,
-                    isMediaSheetOpen = false, isDisplaySheetOpen = false, clipboardAvailable = false)
+                    isMediaSheetOpen = false, isDisplaySheetOpen = false, isControlsSheetOpen = false, fromControls = false,
+                    clipboardAvailable = false)
             }
         }
         wasPausedByLifecycle = false
@@ -850,7 +858,10 @@ class RemoteViewModel(
 
     fun openConnectionSheet() {
         leaveContext()
-        _uiState.update { it.copy(isConnectionSheetOpen = true, isSettingsSheetOpen = false, power = it.power.closed()) }
+        _uiState.update {
+            it.copy(isConnectionSheetOpen = true, isSettingsSheetOpen = false, isControlsSheetOpen = false,
+                fromControls = false, power = it.power.closed())
+        }
         discoverHosts()
     }
 
@@ -861,11 +872,51 @@ class RemoteViewModel(
     fun openSettingsSheet() {
         if (_uiState.value.displays.pendingRevertSeconds != null) return // it would cover Keep / Revert
         leaveContext()
-        _uiState.update { it.copy(isSettingsSheetOpen = true, isConnectionSheetOpen = false, power = it.power.closed()) }
+        _uiState.update {
+            it.copy(isSettingsSheetOpen = true, isConnectionSheetOpen = false, isControlsSheetOpen = false,
+                fromControls = false, power = it.power.closed())
+        }
     }
 
     fun dismissSettingsSheet() {
-        _uiState.update { it.copy(isSettingsSheetOpen = false) }
+        _uiState.update { it.copy(isSettingsSheetOpen = false, fromControls = false) }
+    }
+
+    // -- controls: one place for displays, windows, power and settings -------------------
+
+    fun toggleControls() {
+        if (_uiState.value.isControlsSheetOpen) closeControls() else openControls()
+    }
+
+    /** Opens the list, also as the way back from a panel that was opened from it. */
+    fun openControls() {
+        // Keep / Revert must stay reachable until the PC has answered.
+        if (_uiState.value.displays.pendingRevertSeconds != null) return
+        closePanels()
+        _uiState.update {
+            it.copy(isControlsSheetOpen = true, controlsPage = ControlsPage.HOME, isSettingsSheetOpen = false,
+                isConnectionSheetOpen = false, power = it.power.closed())
+        }
+    }
+
+    fun closeControls() {
+        leaveContext()
+        _uiState.update { it.copy(isControlsSheetOpen = false, fromControls = false) }
+    }
+
+    fun showControlsPage(page: ControlsPage) {
+        leaveContext()
+        _uiState.update { it.copy(controlsPage = page) }
+    }
+
+    fun openDisplaysFromControls() {
+        setDisplaySheetOpen(true)
+        _uiState.update { it.copy(fromControls = it.isDisplaySheetOpen) }
+    }
+
+    fun openSettingsFromControls() {
+        openSettingsSheet()
+        _uiState.update { it.copy(fromControls = it.isSettingsSheetOpen) }
     }
 
     fun toggleKeyboardSheet() = setKeyboardSheetOpen(!_uiState.value.isKeyboardSheetOpen)
@@ -885,6 +936,8 @@ class RemoteViewModel(
                 isKeyboardSheetOpen = open,
                 isMediaSheetOpen = if (open) false else (restoreMedia || it.isMediaSheetOpen),
                 isDisplaySheetOpen = it.isDisplaySheetOpen && !open,
+                isControlsSheetOpen = it.isControlsSheetOpen && !open,
+                fromControls = it.fromControls && !open,
                 power = it.power.closed(),
             )
         }
@@ -906,6 +959,8 @@ class RemoteViewModel(
                 isMediaSheetOpen = open,
                 isKeyboardSheetOpen = it.isKeyboardSheetOpen && !open,
                 isDisplaySheetOpen = it.isDisplaySheetOpen && !open,
+                isControlsSheetOpen = it.isControlsSheetOpen && !open,
+                fromControls = it.fromControls && !open,
                 power = it.power.closed(),
                 media = if (open) it.media.copy(loading = it.media.receivedAtMs == 0L, lastResult = null) else it.media,
             )
@@ -1222,6 +1277,8 @@ class RemoteViewModel(
                 isDisplaySheetOpen = open,
                 isKeyboardSheetOpen = it.isKeyboardSheetOpen && !open,
                 isMediaSheetOpen = it.isMediaSheetOpen && !open,
+                isControlsSheetOpen = it.isControlsSheetOpen && !open,
+                fromControls = false,
                 power = it.power.closed(),
                 displays = if (open) {
                     it.displays.copy(loading = it.displays.displays.isEmpty(), lastResult = null, lastDetail = null)
@@ -1354,6 +1411,7 @@ class RemoteViewModel(
                 isSettingsSheetOpen = false, isConnectionSheetOpen = false,
                 isDisplaySheetOpen = true, // where the result and a way out appear afterwards
                 isKeyboardSheetOpen = false, isMediaSheetOpen = false,
+                isControlsSheetOpen = false, fromControls = false,
                 power = it.power.closed(),
                 displays = it.displays.withoutTrial().copy(switching = null, lastResult = null, lastDetail = null,
                     note = null, pendingRevertSeconds = secondsLeft(total)),
@@ -1481,7 +1539,10 @@ class RemoteViewModel(
         restoreMediaSessionId = null
         keyboardAutoOpened = false
         noteKeyboardClosedByUser(_uiState.value.isKeyboardSheetOpen, false)
-        _uiState.update { it.copy(isKeyboardSheetOpen = false, isMediaSheetOpen = false, isDisplaySheetOpen = false) }
+        _uiState.update {
+            it.copy(isKeyboardSheetOpen = false, isMediaSheetOpen = false, isDisplaySheetOpen = false,
+                isControlsSheetOpen = false, fromControls = false)
+        }
     }
 
     /** Picked in the menu. Restart and shut down can't be undone from the phone, so they ask first. */

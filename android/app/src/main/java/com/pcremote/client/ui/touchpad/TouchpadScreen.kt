@@ -47,7 +47,7 @@ import kotlinx.coroutines.launch
 fun TouchpadScreen(
     uiState: UiState,
     onOpenConnectionSheet: () -> Unit,
-    onOpenSettingsSheet: () -> Unit,
+    onToggleControls: () -> Unit,
     onToggleKeyboard: () -> Unit,
     onSendMessage: (ClientMessage) -> Boolean,
     modifier: Modifier = Modifier,
@@ -80,7 +80,7 @@ fun TouchpadScreen(
     val session = (uiState.connectionState as? ConnectionState.Connected)?.sessionId.takeIf { stage == null }
     val overlays = listOf(
         uiState.isKeyboardSheetOpen, uiState.isSettingsSheetOpen, uiState.isConnectionSheetOpen,
-        uiState.isMediaSheetOpen, uiState.isDisplaySheetOpen,
+        uiState.isMediaSheetOpen, uiState.isDisplaySheetOpen, uiState.isControlsSheetOpen,
     )
     val gestureProcessor = remember(
         displayMetrics.xdpi, displayMetrics.ydpi, uiState.dragLockEnabled, uiState.gestures, session, overlays,
@@ -173,7 +173,8 @@ fun TouchpadScreen(
     val media = uiState.media
     val playback = media.targetSession?.takeIf { session != null && media.supported && media.available && it.isEligibleForJump }
     val cards = remember(session, overlays) { PadCards() }
-    val panelOpen = uiState.isKeyboardSheetOpen || uiState.isMediaSheetOpen || uiState.isDisplaySheetOpen
+    val panelOpen = uiState.isKeyboardSheetOpen || uiState.isMediaSheetOpen || uiState.isDisplaySheetOpen ||
+        uiState.isControlsSheetOpen
     fun tap(sent: Boolean) {
         if (sent) dispatchEvents(listOf(GestureEvent.Haptic(HapticCue.TAP_LIGHT)))
     }
@@ -181,8 +182,13 @@ fun TouchpadScreen(
         val double = uiState.lastButton == LastButton.DOUBLE_CLICK
         LastButtonTile(uiState.lastButton, uiState.zoomed, place) {
             // A tap that still waits for a second one would make this a triple click.
-            tap(reset(flushPending = !double) &&
-                send(if (double) ClickMessage(MouseButton.LEFT, 2) else if (uiState.zoomed) ZOOM_OFF else ZOOM_IN))
+            val ready = reset(flushPending = !double)
+            when (uiState.lastButton) {
+                // Only opens the panel: nothing there acts on the PC by itself.
+                LastButton.CONTROLS -> if (ready) onToggleControls()
+                LastButton.DOUBLE_CLICK -> tap(ready && send(ClickMessage(MouseButton.LEFT, 2)))
+                LastButton.ZOOM -> tap(ready && send(if (uiState.zoomed) ZOOM_OFF else ZOOM_IN))
+            }
         }
     }
     val quickRow: @Composable (Modifier) -> Unit = { place ->
@@ -219,7 +225,8 @@ fun TouchpadScreen(
                 connectionState = uiState.connectionState,
                 currentHost = uiState.hostname,
                 onOpenConnectionSheet = onOpenConnectionSheet,
-                onOpenSettingsSheet = onOpenSettingsSheet,
+                isControlsOpen = uiState.isControlsSheetOpen,
+                onToggleControls = onToggleControls,
                 isMediaOpen = uiState.isMediaSheetOpen,
                 onToggleMedia = onToggleMedia,
                 displays = uiState.displays,

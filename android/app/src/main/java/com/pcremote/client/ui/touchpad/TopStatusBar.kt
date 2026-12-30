@@ -7,7 +7,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,7 +36,8 @@ internal fun TopStatusBar(
     connectionState: ConnectionState,
     currentHost: String?,
     onOpenConnectionSheet: () -> Unit,
-    onOpenSettingsSheet: () -> Unit,
+    isControlsOpen: Boolean,
+    onToggleControls: () -> Unit,
     isMediaOpen: Boolean,
     onToggleMedia: () -> Unit,
     displays: DisplayUiState,
@@ -57,8 +57,7 @@ internal fun TopStatusBar(
             DisplaysButton(displays, isDisplaysOpen, onToggleDisplays)
         }
         HeaderButton("Media", Glyphs.Media, isMediaOpen, Modifier.testTag("btn_media"), onToggleMedia)
-        ActionTile("Settings", Modifier.testTag("btn_settings"), Icons.Outlined.Settings,
-            flat = true, click = onOpenSettingsSheet)
+        HeaderButton("Controls", Glyphs.Controls, isControlsOpen, Modifier.testTag("btn_controls"), onToggleControls)
         if (connected && connectionState.power.isNotEmpty()) {
             HeaderButton("Power", Glyphs.Power, isPowerOpen, Modifier.testTag("btn_power"), onTogglePower)
         }

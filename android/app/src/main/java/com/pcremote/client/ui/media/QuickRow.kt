@@ -148,7 +148,14 @@ internal fun CountButton(
     }
 }
 
-/** Double click or Zoom 2×, as chosen in Settings. [outlined] marks it in the preview there. */
+internal val LastButton.icon
+    get() = when (this) {
+        LastButton.DOUBLE_CLICK -> Glyphs.DoubleClick
+        LastButton.ZOOM -> Glyphs.Zoom
+        LastButton.CONTROLS -> Glyphs.Controls
+    }
+
+/** Double click, Zoom 2× or Controls, as chosen in Settings. [outlined] marks it in the preview there. */
 @Composable
 internal fun LastButtonTile(
     kind: LastButton,
@@ -160,19 +167,28 @@ internal fun LastButtonTile(
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val zoom = kind == LastButton.ZOOM
+    val name = when (kind) {
+        LastButton.DOUBLE_CLICK -> "Double click"
+        LastButton.ZOOM -> "Zoom 2×"
+        LastButton.CONTROLS -> "Controls"
+    }
     val lit = pressed || outlined || (zoom && zoomed)
     Box(
         modifier.size(48.dp, 56.dp).clip(controlShape).background(if (lit) Selected else ControlSurface)
             .then(if (outlined) Modifier.border(2.dp, AccentBlue, controlShape) else Modifier)
-            .testTag(if (zoom) "zoom_2x" else "double_click")
+            .testTag(when (kind) {
+                LastButton.DOUBLE_CLICK -> "double_click"
+                LastButton.ZOOM -> "zoom_2x"
+                LastButton.CONTROLS -> "quick_controls"
+            })
             .semantics {
-                contentDescription = if (zoom) "Zoom 2×" else "Double click"
+                contentDescription = name
                 if (zoom) selected = zoomed
             }
             .clickable(source, null, role = Role.Button, onClick = click),
         Alignment.Center,
     ) {
-        Icon(if (zoom) Glyphs.Zoom else Glyphs.DoubleClick, null, Modifier.size(24.dp),
+        Icon(kind.icon, null, Modifier.size(24.dp),
             if (lit) OnSelectedBlue else TextPrimary)
     }
 }

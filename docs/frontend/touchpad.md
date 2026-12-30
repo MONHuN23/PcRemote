@@ -29,7 +29,7 @@ Pure Kotlin class (zero Compose imports) converting raw Android pointer events i
 
 ## 2. Touchpad Surface (`ui/touchpad/TouchpadScreen.kt`)
 
-* Fills the space between the 48 dp header and the controls. At 360 × 800 dp with playback visible the pad is 584 dp tall. Opening Keyboard, Media or Displays removes the dock and playback row. The exposed pad stays usable.
+* Fills the space between the 48 dp header and the controls. At 360 × 800 dp with playback visible the pad is 584 dp tall. Opening Keyboard, Media, Displays or Controls removes the dock and playback row. The exposed pad stays usable.
 * Uses `Modifier.pointerInput` with `awaitPointerEventScope`, iterating `change.historical` first and calling `change.consume()`.
 * Applies `Modifier.systemGestureExclusion()` on side edges so near-edge pointer drags don't trigger Android's system Back gesture.
 * Shows the PC name over its connection status. Tap either line to open **Connect to PC**.

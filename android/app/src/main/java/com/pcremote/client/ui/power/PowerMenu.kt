@@ -77,14 +77,22 @@ internal fun PowerMenu(actions: List<PowerAction>, top: Dp, onPick: (PowerAction
                 .clip(shape).background(CardSurface).border(1.dp, CardEdge, shape)
                 .verticalScroll(rememberScrollState()).padding(6.dp).testTag("power_menu"),
         ) {
-            val quick = QUICK.filter { it.action in actions }
-            val askFirst = ASK_FIRST.filter { it.action in actions }
-            quick.forEach { MenuRow(it, onPick) }
-            if (quick.isNotEmpty() && askFirst.isNotEmpty()) {
-                Box(Modifier.padding(horizontal = 14.dp, vertical = 6.dp).fillMaxWidth().height(1.dp).background(CardEdge))
-            }
-            askFirst.forEach { MenuRow(it, onPick) }
+            PowerRows(actions, onPick)
         }
+    }
+}
+
+/** The offered actions, the two that ask first under a line. Also the Power page of Controls. */
+@Composable
+internal fun PowerRows(actions: List<PowerAction>, onPick: (PowerAction) -> Unit) {
+    val quick = QUICK.filter { it.action in actions }
+    val askFirst = ASK_FIRST.filter { it.action in actions }
+    Column {
+        quick.forEach { MenuRow(it, onPick) }
+        if (quick.isNotEmpty() && askFirst.isNotEmpty()) {
+            Box(Modifier.padding(horizontal = 14.dp, vertical = 6.dp).fillMaxWidth().height(1.dp).background(CardEdge))
+        }
+        askFirst.forEach { MenuRow(it, onPick) }
     }
 }
 

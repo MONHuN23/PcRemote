@@ -39,6 +39,8 @@ import com.pcremote.client.protocol.MediaMessage
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.connection.ConnectionSheet
 import com.pcremote.client.ui.connection.SettingsSheet
+import com.pcremote.client.ui.controls.ControlsPage
+import com.pcremote.client.ui.controls.ControlsSheet
 import com.pcremote.client.ui.display.DisplaySheet
 import com.pcremote.client.ui.display.DisplayTrialDialog
 import com.pcremote.client.ui.keyboard.KeyboardSheet
@@ -118,7 +120,8 @@ class MainActivity : ComponentActivity() {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val session = (uiState.connectionState as? ConnectionState.Connected)?.sessionId
                 val modal = uiState.isConnectionSheetOpen || uiState.isSettingsSheetOpen
-                val panel = uiState.isKeyboardSheetOpen || uiState.isMediaSheetOpen || uiState.isDisplaySheetOpen
+                val panel = uiState.isKeyboardSheetOpen || uiState.isMediaSheetOpen || uiState.isDisplaySheetOpen ||
+                    uiState.isControlsSheetOpen
                 var notice by remember(session) { mutableStateOf<String?>(null) }
                 var revision by remember(session) { mutableIntStateOf(0) }
                 val timeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
@@ -142,7 +145,14 @@ class MainActivity : ComponentActivity() {
                         CardBackHandler(
                             uiState, onKeyboardClose = { viewModel.setKeyboardSheetOpen(false) },
                             onMediaClose = { viewModel.setMediaSheetOpen(false) },
-                            onDisplayClose = { viewModel.setDisplaySheetOpen(false) },
+                            onDisplayClose = {
+                                if (uiState.fromControls) viewModel.openControls()
+                                else viewModel.setDisplaySheetOpen(false)
+                            },
+                            onControlsBack = {
+                                if (uiState.controlsPage == ControlsPage.HOME) viewModel.closeControls()
+                                else viewModel.showControlsPage(ControlsPage.HOME)
+                            },
                         )
                         key(session) {
                             TouchpadScreen(
@@ -152,7 +162,7 @@ class MainActivity : ComponentActivity() {
                                 onReleaseFailure = { viewModel.releaseFailed(session) },
                                 uiState = uiState,
                                 onOpenConnectionSheet = viewModel::openConnectionSheet,
-                                onOpenSettingsSheet = viewModel::openSettingsSheet,
+                                onToggleControls = viewModel::toggleControls,
                                 onMediaCommand = { action, offset -> viewModel.sendMediaCommand(action, offset, session) },
                                 onToggleKeyboard = viewModel::toggleKeyboardSheet,
                                 onSendMessage = { viewModel.sendTransportMessage(it, session) },
@@ -205,6 +215,31 @@ class MainActivity : ComponentActivity() {
                                         viewModel.sendTransportMessage(it, session)
                                     },
                                     onClose = { viewModel.setDisplaySheetOpen(false) },
+                                    modifier = Modifier.align(Alignment.BottomCenter),
+                                    onBack = if (uiState.fromControls) viewModel::openControls else null,
+                                )
+                            }
+
+                            if (uiState.isControlsSheetOpen) {
+                                val stage = uiState.power.stage
+                                val connected = session != null && stage == null
+                                ControlsSheet(
+                                    page = uiState.controlsPage,
+                                    connected = connected,
+                                    status = stage?.status ?: uiState.status,
+                                    displays = uiState.displays,
+                                    power = (uiState.connectionState as? ConnectionState.Connected)?.power.orEmpty(),
+                                    hapticsEnabled = uiState.hapticsEnabled,
+                                    onPage = viewModel::showControlsPage,
+                                    onOpenDisplays = viewModel::openDisplaysFromControls,
+                                    onOpenSettings = viewModel::openSettingsFromControls,
+                                    onConnect = viewModel::openConnectionSheet,
+                                    onPower = viewModel::choosePower,
+                                    onKey = {
+                                        viewModel.resetPad?.invoke(true)
+                                        viewModel.sendTransportMessage(it, session)
+                                    },
+                                    onClose = viewModel::closeControls,
                                     modifier = Modifier.align(Alignment.BottomCenter),
                                 )
                             }
@@ -268,6 +303,7 @@ class MainActivity : ComponentActivity() {
                             onReconnect = viewModel::reconnect,
                             onSwitchPc = viewModel::openConnectionSheet,
                             onDismiss = viewModel::dismissSettingsSheet,
+                            onBack = if (uiState.fromControls) viewModel::openControls else null,
                         )
                     }
                 }
@@ -284,14 +320,17 @@ internal fun CardBackHandler(
     onKeyboardClose: () -> Unit,
     onMediaClose: () -> Unit,
     onDisplayClose: () -> Unit,
+    onControlsBack: () -> Unit = {},
     imeVisible: Boolean = WindowInsets.ime.getBottom(LocalDensity.current) > 0,
 ) {
-    val cardOpen = state.isKeyboardSheetOpen || state.isMediaSheetOpen || state.isDisplaySheetOpen
+    val cardOpen = state.isKeyboardSheetOpen || state.isMediaSheetOpen || state.isDisplaySheetOpen ||
+        state.isControlsSheetOpen
     BackHandler(enabled = cardOpen && !imeVisible && !state.isSettingsSheetOpen && !state.isConnectionSheetOpen) {
         when {
             state.isKeyboardSheetOpen -> onKeyboardClose()
             state.isMediaSheetOpen -> onMediaClose()
             state.isDisplaySheetOpen -> onDisplayClose()
+            state.isControlsSheetOpen -> onControlsBack()
         }
     }
 }

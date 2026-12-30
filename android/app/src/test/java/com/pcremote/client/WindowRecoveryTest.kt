@@ -107,7 +107,7 @@ class WindowRecoveryTest {
                         connectionState = ConnectionState.Connected("PC", "s1"),
                         displays = DisplayUiState(available = true, displays = listOf(desk)),
                     ),
-                    onOpenConnectionSheet = {}, onOpenSettingsSheet = {}, onToggleKeyboard = {},
+                    onOpenConnectionSheet = {}, onToggleControls = {}, onToggleKeyboard = {},
                     onSendMessage = { true },
                 )
             }

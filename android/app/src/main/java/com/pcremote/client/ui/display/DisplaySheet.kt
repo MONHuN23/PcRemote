@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -133,6 +134,8 @@ fun DisplaySheet(
     onSwitch: (String, String?) -> Boolean = { _, _ -> false },
     onRefresh: () -> Unit = {},
     onKey: (KeyMessage) -> Boolean = { false },
+    /** Set when the panel was opened from Controls. */
+    onBack: (() -> Unit)? = null,
 ) {
     val haptic = LocalHapticFeedback.current
     val currentHaptics by rememberUpdatedState(hapticsEnabled)
@@ -197,6 +200,10 @@ fun DisplaySheet(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        if (onBack != null) {
+                            ActionTile("Back", Modifier.testTag("display_back"), Icons.AutoMirrored.Filled.ArrowBack,
+                                flat = true, click = onBack)
+                        }
                         Column(Modifier.weight(1f)) {
                             Text(
                                 "Displays",

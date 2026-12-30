@@ -7,6 +7,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -44,15 +45,17 @@ fun SettingsSheet(
     onDragLockChange: (Boolean) -> Unit = {},
     onFocusVideoForFullscreenChange: (Boolean) -> Unit = {},
     onLastButtonChange: (LastButton) -> Unit = {},
+    /** Set when Settings was opened from Controls: Back and a swipe down return there. */
+    onBack: (() -> Unit)? = null,
 ) {
-    ModalPanel(onDismiss) {
+    ModalPanel(onBack ?: onDismiss) {
         SettingsSheetContent(uiState, onSensitivityChange, onScrollSpeedChange, onNaturalScrollChange,
             onHapticsEnabledChange, onReconnect, { onDismiss(); onSwitchPc() },
             onKeyboardPopupModeChange = onKeyboardPopupModeChange,
             onOpenDisplays = { onDismiss(); onOpenDisplays() }, onShortcutsChange = onShortcutsChange,
             onGesturesChange = onGesturesChange, onDragLockChange = onDragLockChange,
             onFocusVideoForFullscreenChange = onFocusVideoForFullscreenChange,
-            onLastButtonChange = onLastButtonChange, close = onDismiss)
+            onLastButtonChange = onLastButtonChange, close = onDismiss, back = onBack)
     }
 }
 
@@ -74,6 +77,7 @@ fun SettingsSheetContent(
     onFocusVideoForFullscreenChange: (Boolean) -> Unit = {},
     onLastButtonChange: (LastButton) -> Unit = {},
     close: () -> Unit = {},
+    back: (() -> Unit)? = null,
 ) {
     var detail by rememberSaveable { mutableStateOf(false) }
     val scroll = rememberScrollState()
@@ -83,6 +87,10 @@ fun SettingsSheetContent(
     }
     Column(modifier.testTag("settings_sheet")) {
         PanelHeader {
+            if (back != null) {
+                ActionTile("Back", Modifier.testTag("settings_back"), Icons.AutoMirrored.Filled.ArrowBack,
+                    flat = true, click = back)
+            }
             Text("Settings", Modifier.weight(1f), style = Title)
             Close("close_settings", close)
         }

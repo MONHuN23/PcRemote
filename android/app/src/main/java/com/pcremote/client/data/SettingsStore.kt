@@ -44,7 +44,7 @@ enum class MediaVolumeTarget {
 }
 
 /** The button at the end of the quick row on the touchpad. */
-enum class LastButton { DOUBLE_CLICK, ZOOM }
+enum class LastButton { DOUBLE_CLICK, ZOOM, CONTROLS }
 
 /** The PC paired over Tailscale. Its PIN is only ever sent to [ip], and never to the home address. */
 data class RemoteEndpoint(
