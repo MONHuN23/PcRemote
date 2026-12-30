@@ -69,7 +69,7 @@
 | D2 · Extend is not an all-target guarantee | [apply_change](../backend/src/pcremote/win32_display_switch.py) passes `SDC_APPLY + SDC_TOPOLOGY_EXTEND` directly. Windows requests the [last extended configuration](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setdisplayconfig). [The guard](../backend/src/pcremote/display_switch.py) compares before/after signatures, not the available target set. The mock models every target returning. | M8.2 and 7c. Start from two desk monitors extended, TV connected but inactive. Simulate unchanged, partial and full driver results. Capture actual target sets before claiming the cause on hardware. **M8.2:** an unchanged Extend is `no_change`, and the phone says that a connected screen can still be off. Which screens Windows leaves out is still a 7c question. |
 | D3 · False success after rollback or save errors | `DisplayChangeGuard._restore` and `_commit` log exceptions without propagating a failed outcome. `confirm` can still return `reverted` or `confirmed`. [Server](../backend/src/pcremote/server.py) timeout and takeover paths can also report a rollback after an error. On failed apply the pre-change listing can be reused. | M8.2. Fail each call or delay it beyond its timeout, then compare the real model state with the reported state for manual undo, auto-revert and takeover. A saved layout, temporary layout and unknown layout need different feedback. **Fixed in M8.2** with fakes; hardware open. |
 | D4 · Deadline drift and possible late mutation | The guard arms its timer before the post-apply listing. The server sends a fresh full interval after that listing. [RemoteViewModel](../android/app/src/main/java/com/pcremote/client/ui/RemoteViewModel.kt) counts from receipt. Cancellation before a native call cannot stop an already running call. | M8.2. Delay the listing and the native operation separately. Verify expired Keep is refused, no stale pending message overtakes rollback, and restoration runs after the final native mutation. Timing risk, no field incident established. **Fixed in M8.2** with fakes; hardware open. |
-| N1 · LAN boundary is broader than home Wi-Fi | [net_policy.py](../backend/src/pcremote/net_policy.py) accepts the shared IPv4 range and private peers. [The test](../backend/tests/test_auth_throttle.py) explicitly accepts `100.64.1.1`. No interface or tailnet ownership check exists. An allowed route plus disabled PIN can grant control. | M8.3. Test the address matrix with mocks. Check firewall and actual permissions with a PIN-enabled isolated dry run. Never expose a no-PIN listener to test this. |
+| N1 · LAN boundary is broader than home Wi-Fi | [net_policy.py](../backend/src/pcremote/net_policy.py) accepts the shared IPv4 range and private peers. [The test](../backend/tests/test_auth_throttle.py) explicitly accepts `100.64.1.1`. No interface or tailnet ownership check exists. An allowed route plus disabled PIN can grant control. | M8.3. Test the address matrix with mocks. Check firewall and actual permissions with a PIN-enabled isolated dry run. Never expose a no-PIN listener to test this. **M8.3:** the shared range is refused until the owner allows one phone on the PC, always with the PIN. Tested with fakes and with real sockets in an isolated network namespace; the real network is open ([steps](#r8-n-m83)). |
 | P1 · New action dispatch hazard in an open PR | [M7.12 PowerControl.run](https://github.com/MONHuN23/PcRemote/blob/960ee2966623c6f45355f50212b5fdd29a865363/backend/src/pcremote/power.py) uses a final branch calling `end(action == "restart")`. Today the provider limits the action list. Simply adding hibernate or screen sleep to it could trigger shutdown. | M8.5. Future extension hazard only. Test exhaustive dispatch and unknown actions with a fake before expanding the list. |
 
 ### Device evidence sheets
@@ -113,3 +113,48 @@ Do steps 1 and 2 above first. Before and after each try, note which screens are 
 6. **Extend with a screen that stays off.** Two desk screens on and the TV connected but off the desktop: **Extend all**. If Windows changes nothing, the phone must not say that every screen is on.
 7. **PcRemote ended.** Start a change and end PcRemote in Task Manager during the countdown. Nobody goes back now. Check that Win+P brings the old layout back.
 8. **On the phone:** with the keyboard open, start a change. The question is above the keyboard, turning the phone keeps the countdown, and Back means Revert.
+
+<a id="r8-n-m83"></a>
+
+### R8-N: what to try for M8.3 (not yet run)
+
+Nothing here was tried on a real tailnet. Needs the official Tailscale app on the PC and the phone, signed in to the same account, and the M8.3 versions of both PcRemote apps. Keep **Require PIN** on the whole time. Note pass, fail or not tried for each step.
+
+**Prepare**
+
+1. In the Tailscale app write down both addresses: the PC's and the phone's (`100.x.y.z`), and the PC's full name (`….ts.net`). Check whether PcRemote is left out in the phone's Tailscale settings (app split tunneling). It must not be.
+2. In the Tailscale admin console look at the access rules. A new account lets every device reach every other one. A narrow rule only helps once that broad one is gone: allow the phone to reach the PC on TCP 9876 and nothing more. Rules add up.
+3. On the PC check the Windows Firewall rule for PcRemote. Tailscale's adapter normally counts as a **private** network, so the usual rule covers it. Tighter: allow remote address = the phone's `100.x.y.z` on that adapter. No port forwarding, no Funnel.
+
+**At home, Tailscale off**
+
+4. Open both apps. The phone connects exactly as before. **Local / Tailscale** is not shown, and **Remote access** says "not set up".
+
+**Allow and pair**
+
+5. Turn Tailscale on. Before allowing anything, enter the PC's `100.x.y.z` in **Connect to PC > Remote access**. The phone must say **Refused by the PC**, and the PC window under **Settings > Tailscale** must name the phone's address.
+6. On that page enter the phone's address, tap **Approve** and turn on **Allow remote access**. Connect again. The phone asks for the PIN once, although it is saved for home. Then it shows **Connected · Tailscale**.
+7. **Forget remote address**, then pair with the full `….ts.net` name instead. The sheet also shows the `100.x.y.z` it leads to: compare it with step 1.
+
+**Away from home**
+
+8. Phone on mobile data, Wi-Fi off: connect. Move the cursor, type, play and pause. Note how long connecting takes and how the touchpad feels. The Tailscale app shows whether the connection is direct or relayed.
+9. Turn Tailscale off on the phone while connected. Within a few seconds the phone says **Tailscale is off**. No mouse button may stay pressed on the PC. Turn it on and go back to PcRemote: it connects by itself.
+10. Name does not work: turn off **Use Tailscale DNS** on the phone and connect by name. Expected: **PC name not found**. The `100.x.y.z` address still works.
+11. Wrong port, for example 9999: the phone keeps saying Reconnecting and never uses the home address by itself. Go back to the right port.
+12. A second device of yours that is not allowed (another phone, or a laptop opening `http://100.x.y.z:9876/health`) gets no answer or `403`.
+
+**Limits and going back**
+
+13. Over Tailscale: no **From PC** / **To PC** buttons, no pencil at the displays, and the display setup says that it works at home only. Turn on **Text transfer** on the PC's Tailscale page (and **Allow text transfer** in Settings): after the phone reconnects, the buttons are there.
+14. While connected over Tailscale, turn off **Allow remote access**. The phone is cut off at once and then says **Refused by the PC**.
+15. Back home choose **Local**. It connects without asking for the PIN. Turn Tailscale off everywhere and repeat step 4.
+
+**What this can't promise**
+
+- **An address is not proof of who is there.** The PC compares addresses. Who may use the address is up to Tailscale, its access rules and the firewall. The phone does not check the PC's identity either: it only notices when the name, the address or the PC's name changes.
+- **`100.64.0.0/10` is not Tailscale's alone.** Mobile providers and some routers use it too. Tailscale on Linux drops such traffic from other networks; [Windows does not](https://tailscale.com/docs/reference/cgnat-interoperability). That is why the firewall rule should name the phone or the Tailscale adapter.
+- **A subnet router looks like home.** If a device at home shares the home network through Tailscale, its visitors [arrive with that device's home address](https://tailscale.com/docs/features/subnet-routers), so the PC treats them as Local. Don't use a subnet router or exit node for PcRemote, or turn on Require PIN and limit it in Tailscale.
+- **Require PIN off** still means: anyone on the home network has full control. It closes the Tailscale route completely.
+- **Tailscale encrypts its own route only.** At home the connection stays unencrypted, and both routes use the PC's one PIN. A PIN overheard at home would also work remotely from the allowed phone's address.
+- **Lost phone:** remove it in the Tailscale admin console, clear the approved address on the PC and create a new PIN.
