@@ -105,6 +105,12 @@ class DisplayChangeGuard:
         return left if left > 0 else None
 
     @property
+    def asking(self) -> Layout | None:
+        """The new layout, from the start of the countdown until it is saved or undone."""
+        trial = self._trial
+        return None if trial is None or trial.deadline is None else trial.wanted
+
+    @property
     def detail(self) -> str | None:
         """The lasting note about the displays (none while the user looks at a new layout)."""
         if self._trial is not None and self._trial.late:

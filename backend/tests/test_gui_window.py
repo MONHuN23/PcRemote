@@ -9,7 +9,8 @@ from typing import Any
 import pytest
 
 from pcremote.config import ServerConfig
-from pcremote.desktop import ServerStatus
+from pcremote.desktop import DisplayTrial, ServerStatus
+from pcremote.display_backend import MOCK_DISPLAYS
 
 ctk = pytest.importorskip("customtkinter")
 tk = pytest.importorskip("tkinter")
@@ -44,6 +45,9 @@ class FakeActions:
 
     def set_focus_detection(self, enabled: bool) -> None:
         self.calls.append(("focus", enabled))
+
+    def answer_display_change(self, keep: bool) -> None:
+        self.calls.append(("display", keep))
 
     def set_autostart(self, enabled: bool) -> None:
         raise OSError("registry says no")
@@ -509,3 +513,85 @@ if os.environ.get("PCREMOTE_CAPTURE_DIR") and sys.platform == "win32":
         root.update()
         win.fit_window()
         save("desktop-window.png")
+
+
+# ---- display changes (M8.2) ------------------------------------------------------------------
+
+def asked(seconds: int, displays: Any = MOCK_DISPLAYS, note: str | None = None) -> ServerStatus:
+    return ServerStatus("running", 9876, client="192.168.1.50",
+                        trial=DisplayTrial(seconds, tuple(displays)), display_note=note)
+
+
+@pytest.mark.parametrize("size", ["400x500", "480x800", "900x720"])
+def test_display_question_covers_the_window_and_fits(root: Any, size: str) -> None:
+    win = window(root)
+    root.deiconify()
+    root.geometry(size)
+    win.show_status(asked(15))
+    root.update()
+    question = win.question
+    assert question.visible and question.cover.winfo_width() == root.winfo_width()
+    assert question.cover.winfo_height() == root.winfo_height()
+    for button in (question.revert, question.keep):
+        bottom = button.winfo_rooty() + button.winfo_height()
+        assert root.winfo_rooty() < button.winfo_rooty() and bottom < root.winfo_rooty() + root.winfo_height()
+    assert question.countdown.cget("text") == "Reverting in 15 s"
+    assert question.summary.cget("text") == "Primary · LG 27GL850\n3 active"
+    win.show_status(asked(9))
+    assert question.countdown.cget("text") == "Reverting in 9 s"
+    win.show_status(ServerStatus("running", 9876, client="192.168.1.50"))
+    root.update()
+    assert not question.visible and not question.cover.winfo_ismapped()
+
+
+@pytest.mark.parametrize(("keep", "text"), [(True, "Saving…"), (False, "Going back…")])
+def test_display_question_is_answered_once(root: Any, keep: bool, text: str) -> None:
+    win = window(root)
+    win.show_status(asked(15))
+    button = win.question.keep if keep else win.question.revert
+    button.invoke()
+    assert win.question.countdown.cget("text") == text
+    win.show_status(asked(14))  # an old countdown value doesn't bring the buttons back
+    win.question.revert.invoke()
+    win.question.keep.invoke()
+    assert win.actions.calls == [("display", keep)]
+    assert win.question.keep.cget("state") == win.question.revert.cget("state") == "disabled"
+    win.show_status(asked(0))
+    win.show_status(ServerStatus("running", 9876))
+    win.show_status(asked(15))  # the next change is asked about again
+    assert win.question.keep.cget("state") == "normal"
+
+
+def test_display_question_when_the_phone_answered(root: Any) -> None:
+    win = window(root)
+    win.show_status(asked(12))
+    win.show_status(asked(0))
+    assert win.question.countdown.cget("text") == "One moment…"
+    win.question.keep.invoke()
+    assert win.actions.calls == []
+
+
+def test_display_note_stays_on_top_until_it_is_settled(root: Any) -> None:
+    win = window(root)
+    root.deiconify()
+    root.update()
+    assert not win.display_note.card.winfo_ismapped()
+    for note, words in (("temporary", "could not save"), ("not_restored", "Win+P"),
+                        ("unverified", "can't tell")):
+        win.show_status(ServerStatus("running", 9876, display_note=note))
+        root.update()
+        assert words in win.display_note.text.cget("text")
+        assert win.display_note.card.winfo_rooty() < win.status_card.winfo_rooty()
+    win.show_status(ServerStatus("running", 9876))
+    root.update()
+    assert not win.display_note.card.winfo_ismapped()
+
+
+def test_layout_rects_keep_the_shape_inside_the_box() -> None:
+    from pcremote.gui_display import layout_rects
+
+    rects = layout_rects(MOCK_DISPLAYS, 284, 88)
+    assert [r[0] for r in rects] == sorted(r[0] for r in rects)
+    assert all(x >= 0 and y >= 0 and x + w <= 284 and y + h <= 88 for x, y, w, h in rects)
+    assert rects[2][2] > rects[0][2]  # the 4K TV is wider
+    assert layout_rects([], 284, 88) == []

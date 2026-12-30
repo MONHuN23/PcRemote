@@ -15,6 +15,7 @@ from . import __version__
 from .app_icon import make_ui_icon
 from .config import ServerConfig
 from .desktop import ServerStatus, SettingsActions
+from .gui_display import DisplayNote, DisplayQuestion
 
 # Palette aligned with PcRemote UI Design Reference.html
 BG = "#090B10"
@@ -132,6 +133,7 @@ class PcRemoteWindow:
         self._area: tuple[Any, ...] | None = None
         fam = _family(root)
         self.f_title = ctk.CTkFont(fam, 22, "bold")
+        self.f_question = ctk.CTkFont(fam, 17, "bold")
         self.f_section = ctk.CTkFont(fam, 14, "bold")
         self.f_body = ctk.CTkFont(fam, 13)
         self.f_bold = ctk.CTkFont(fam, 13, "bold")
@@ -158,6 +160,8 @@ class PcRemoteWindow:
         self._build_status_card()
         self._pairing()
         self._settings()
+        self.display_note = DisplayNote(self)
+        self.question = DisplayQuestion(self, actions.answer_display_change)
         self._copy_labels = {self.copy_addr: "Copy", self.copy_pin: "Copy"}
         self._render_pin()
         self.show_status(ServerStatus("starting"))
@@ -629,7 +633,7 @@ class PcRemoteWindow:
                     stroke = max(2, round(2 * self.root._get_window_scaling()))
                     bg.create_rectangle(1, 1, bg.winfo_width() - 1, bg.winfo_height() - 1,
                                         outline=ACCENT, width=stroke, tags="focus")
-            if active and (self._compact or widget.master is not self.footer):
+            if active and str(widget).startswith(str(self.scroll)):
                 self._reveal(row or widget)
 
         def key(_: Any) -> str:
@@ -789,6 +793,9 @@ class PcRemoteWindow:
         if status == self._status:
             return
         port_changed = self._status is None or status.port != self._status.port
+        if self._status is None or status.display_note != self._status.display_note:
+            self.display_note.show(status.display_note)
+        self.question.show(status.trial)
         self._status = status
         if status.state == "error":
             detail = ("Close other copies of PcRemote. This one tries again by itself."

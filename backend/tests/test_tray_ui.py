@@ -150,7 +150,8 @@ def test_gui_loop(available: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPat
     root.destroy.assert_called_once_with()
 
 
-def run_loop(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, simulate: Any) -> SimpleNamespace:
+def run_loop(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, simulate: Any,
+             tray: Any = None) -> SimpleNamespace:
     """The real window loop with fake Tk; ``simulate(ui)`` plays the mainloop."""
     ui = SimpleNamespace(root=Mock(), window=Mock(), server=Mock(), jobs={}, events=queue.Queue())
     monkeypatch.setitem(sys.modules, "customtkinter",
@@ -161,7 +162,7 @@ def run_loop(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, simulate: Any) -> 
     monkeypatch.setattr(gui, "_set_window_icon", Mock())
     monkeypatch.setattr(gui, "autostart_supported", lambda: False)
     monkeypatch.setattr(gui, "ServerThread", Mock(return_value=ui.server))
-    monkeypatch.setattr(gui, "start_tray", Mock(return_value=None))
+    monkeypatch.setattr(gui, "start_tray", Mock(return_value=tray))
     ui.root.after.side_effect = lambda delay, job: ui.jobs.update({delay: job})
     ui.root.state.return_value = "normal"
     ui.server.status.return_value = ServerStatus("running", 9876)
@@ -187,6 +188,28 @@ def test_one_failed_poll_does_not_stop_the_loop(tmp_path: Path,
         assert 300 not in ui.jobs  # quitting: not re-armed
 
     run_loop(monkeypatch, tmp_path, simulate)
+
+
+def test_failed_display_undo_is_told_from_the_tray_once(tmp_path: Path,
+                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    icon = Mock()
+
+    def simulate(ui: SimpleNamespace) -> None:
+        ui.root.state.return_value = "withdrawn"
+
+        def poll(note: str | None) -> None:
+            ui.server.status.return_value = ServerStatus("running", 9876, display_note=note)
+            ui.jobs[gui.POLL_MS if gui.POLL_MS in ui.jobs else 0]()
+
+        poll("temporary")
+        poll("not_restored")
+        poll("not_restored")
+        poll(None)
+
+    ui = run_loop(monkeypatch, tmp_path, simulate, tray=icon)
+    icon.notify.assert_called_once()
+    assert "did not come back" in icon.notify.call_args.args[0]
+    ui.server.recheck_displays.assert_called_once_with()  # at most every few seconds
 
 
 def test_addresses_are_looked_up_off_the_window_thread(tmp_path: Path,

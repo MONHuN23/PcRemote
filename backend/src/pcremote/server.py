@@ -36,6 +36,7 @@ from .display_backend import (
     display_center,
     display_rect,
     find_display,
+    sort_displays,
 )
 from .focus import DEFAULT_CHECK_DELAYS, FocusProbe, FocusWatcher
 from .focus_rules import effective_popup_mode, is_popup_shortcut, is_text_input
@@ -1041,6 +1042,20 @@ class PcRemoteServer:
                                change_detail=self.display_guard.detail)
 
     # -- display switching with auto-revert (M5.3) ----------------------------------
+
+    def trial_displays(self) -> tuple[DisplayInfo, ...] | None:
+        """The displays the user is asked about (for the PC's own window, any thread)."""
+        layout = self.display_guard.asking
+        if layout is None:
+            return None
+        names = dict(self._display_label_cache.values())
+        return tuple(sort_displays([
+            DisplayInfo(d[0], names.get(d[0], "Display"), d[1] or 0, d[2] or 0, d[3] or 1, d[4] or 1,
+                        primary=d[1:3] == (0, 0))
+            for d in layout]))
+
+    def recheck_displays(self) -> None:
+        self._spawn(self.display_guard.recheck())
 
     async def _display_change_request(
         self, conn: ServerConnection, msg: SetDisplayConfigMessage | ConfirmDisplayChangeMessage,

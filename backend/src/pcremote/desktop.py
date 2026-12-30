@@ -8,6 +8,7 @@ import asyncio
 import errno
 import ipaddress
 import logging
+import math
 import socket
 import threading
 from collections.abc import Callable, Coroutine
@@ -18,6 +19,7 @@ from typing import Any
 from .autostart import Autostart
 from .config import ServerConfig, generate_pin, update_config_file
 from .input_backend import InputBackend
+from .protocol import DisplayInfo
 from .server import PcRemoteServer
 
 log = logging.getLogger("pcremote.desktop")
@@ -26,8 +28,24 @@ STOP_TIMEOUT_S = 5.0
 DISPLAY_RESTORE_STOP_TIMEOUT_S = 25.0  # an unconfirmed display change is undone on quit
 RETRY_DELAYS_S = (5.0, 10.0, 20.0, 30.0)  # after a failed start; the last one repeats
 
+DISPLAY_RESCUE = "Press Win+P to choose a setup, or open Windows Settings > System > Display."
+DISPLAY_NOTES = {
+    "temporary": "Temporary display setup: Windows could not save it. "
+                 "It may be gone after a restart or when a screen is unplugged.",
+    "not_restored": f"The previous display setup did not come back. {DISPLAY_RESCUE}",
+    "unverified": f"PcRemote can't tell which display setup is on. Check the screens. {DISPLAY_RESCUE}",
+}
+
 # pcremote.__main__.run: (cfg, backend, *, stop, on_ready) -> serve until ``stop`` is set
 Runner = Callable[..., Coroutine[Any, Any, None]]
+
+
+@dataclass(frozen=True)
+class DisplayTrial:
+    """A new display setup that waits for Keep or Revert."""
+
+    seconds: int  # until the PC goes back by itself; 0: it is being saved or undone
+    displays: tuple[DisplayInfo, ...]
 
 
 @dataclass(frozen=True)
@@ -37,6 +55,8 @@ class ServerStatus:
     client: str | None = None  # address of the connected phone
     error: str | None = None
     discovery: bool = True   # False: phones can't find this PC by themselves
+    trial: DisplayTrial | None = None
+    display_note: str | None = None  # "temporary" | "not_restored" | "unverified"
 
     @property
     def headline(self) -> str:
@@ -141,7 +161,15 @@ class ServerThread:
         """A switch changed ``cfg``: reconnect the phone only if it has to notice."""
         self._call_server(PcRemoteServer.settings_changed)
 
-    def _call_server(self, method: Callable[[PcRemoteServer], None]) -> None:
+    def answer_display_change(self, keep: bool) -> None:
+        """Keep / Revert, pressed on the PC."""
+        self._call_server(lambda server: server.display_guard.confirm(keep))
+
+    def recheck_displays(self) -> None:
+        """Is the lasting note about the displays still true?"""
+        self._call_server(PcRemoteServer.recheck_displays)
+
+    def _call_server(self, method: Callable[[PcRemoteServer], object]) -> None:
         loop, server = self._loop, self.server
         if loop is None or server is None:
             return  # not up: it reads the new settings when it starts
@@ -193,6 +221,7 @@ class ServerThread:
         server = self.server
         port = client = None
         discovery = True
+        trial = note = None
         if server is not None and self._state == "running":
             try:
                 port = server.port
@@ -203,7 +232,11 @@ class ServerThread:
             if conn is not None:
                 addr = conn.remote_address
                 client = str(addr[0]) if addr else "phone"
-        return ServerStatus(self._state, port, client, self._error, discovery)
+            guard = server.display_guard
+            displays, note = server.trial_displays(), guard.detail
+            if displays is not None:
+                trial = DisplayTrial(math.ceil(guard.remaining or 0), displays)
+        return ServerStatus(self._state, port, client, self._error, discovery, trial, note)
 
 
 def local_ipv4_addresses(hostname: str | None = None) -> list[str]:
@@ -270,6 +303,9 @@ class SettingsActions:
         update_config_file(self.config_path, {"keyboard_popup_mode": mode})
         self.cfg.keyboard_popup_mode = mode
         self.server.settings_changed()
+
+    def answer_display_change(self, keep: bool) -> None:
+        self.server.answer_display_change(keep)
 
     def set_autostart(self, enabled: bool) -> None:
         if self.autostart is None:

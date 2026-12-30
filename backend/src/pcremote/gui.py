@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from .autostart import Autostart
 from .autostart import is_supported as autostart_supported
 from .config import ServerConfig
 from .desktop import (
+    DISPLAY_NOTES,
     DISPLAY_RESTORE_STOP_TIMEOUT_S,
     Runner,
     ServerStatus,
@@ -40,6 +42,7 @@ Event = str | tuple[str, list[str]]
 
 POLL_MS = 300
 ADDRESS_LOOKUP_S = 10.0  # while the window is visible
+NOTE_RECHECK_S = 5.0
 APP_ID = "PcRemote.Desktop"
 
 
@@ -149,11 +152,7 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
         root.withdraw()
         if not state["hidden_once"]:
             state["hidden_once"] = True
-            try:
-                tray.notify("PcRemote keeps running here. Right-click the icon to quit.",
-                            "PcRemote")
-            except Exception:  # notifications are optional per backend
-                pass
+            _notify(tray, "PcRemote keeps running here. Right-click the icon to quit.")
 
     next_lookup: float | None = 0.0  # None while a lookup is running
 
@@ -200,6 +199,8 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
     )
     window.set_tray_available(tray is not None)
     last_menu: tuple[ServerStatus, str | None] | None = None
+    last_note: str | None = None
+    next_recheck = 0.0
 
     def tick() -> None:
         # Always re-arm: one failed poll must never leave the window and tray dead.
@@ -212,7 +213,7 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
 
     def poll() -> bool:
         """One round of tray events + status. True when the app is quitting."""
-        nonlocal last_menu, next_lookup
+        nonlocal last_menu, last_note, next_lookup, next_recheck
         while True:
             try:
                 event = events.get_nowait()
@@ -233,8 +234,15 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
         server.retry_if_failed(now)
         status = server.status()
         window.show_status(status)
+        if status.display_note is not None and now >= next_recheck:
+            next_recheck = now + NOTE_RECHECK_S  # someone may have used Win+P
+            server.recheck_displays()
+        if status.display_note != last_note:
+            last_note = status.display_note
+            if tray is not None and last_note in ("not_restored", "unverified") and root.state() == "withdrawn":
+                _notify(tray, DISPLAY_NOTES[last_note])
         connected = status.client is not None
-        menu = status, cfg.pin if cfg.auth_enabled else None
+        menu = replace(status, trial=None), cfg.pin if cfg.auth_enabled else None
         if tray is not None and menu != last_menu:
             _update_tray(tray, connected if connected != state["connected"] else None)
         last_menu = menu
@@ -266,6 +274,13 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
         except Exception:
             pass
     return 0
+
+
+def _notify(tray: Any, text: str) -> None:
+    try:
+        tray.notify(text, "PcRemote")
+    except Exception:  # notifications are optional per backend
+        pass
 
 
 def _tray_status(status: ServerStatus) -> str:

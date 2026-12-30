@@ -107,6 +107,36 @@ def test_server_thread_reports_connected_client() -> None:
         st.stop()
 
 
+def test_display_change_is_shown_and_answered_on_the_pc() -> None:
+    from websockets.sync.client import connect
+
+    st = ServerThread(local_cfg(auth_enabled=False, dry_run=True), LoggingMockInputController(), cli.run)
+    st.start()
+    try:
+        assert wait_for(lambda: st.status().state == "running")
+        assert st.status().trial is None and st.status().display_note is None
+        st.answer_display_change(True)  # nothing to answer
+        with connect(f"ws://127.0.0.1:{st.status().port}/ws", proxy=None) as ws:
+            def result() -> str:
+                while (msg := json.loads(ws.recv(5)))["type"] != "displays":
+                    pass
+                return msg["result"]
+
+            for keep, outcome in ((False, "reverted"), (True, "confirmed")):
+                ws.send(json.dumps({"type": "set_display_config", "action": "only", "id": "mock-tv"}))
+                assert result() == "pending"
+                assert st.needs_time()
+                trial = st.status().trial
+                assert trial is not None and 10 < trial.seconds <= 15
+                assert [(d.name, d.primary) for d in trial.displays] == [("TCL TV", True)]
+                st.answer_display_change(keep)
+                assert result() == outcome  # the phone is told what the PC answered
+                assert wait_for(lambda: st.status().trial is None)
+        st.recheck_displays()
+    finally:
+        st.stop()
+
+
 def test_server_thread_port_in_use_is_reported_not_raised() -> None:
     blocker = socket.socket()
     blocker.bind(("127.0.0.1", 0))
