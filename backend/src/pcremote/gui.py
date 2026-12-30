@@ -35,6 +35,7 @@ from .input_backend import InputBackend
 from .single_instance import INSTANCE_PORT, SingleInstance, notify_running_instance
 from .timer_text import TimerStatus
 from .tray import start_tray
+from .win32_files import pc_files
 
 log = logging.getLogger("pcremote.gui")
 
@@ -142,7 +143,7 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
     autostart = Autostart() if autostart_supported() else None
     if autostart is not None and getattr(sys, "frozen", False):
         autostart.repair()
-    actions = SettingsActions(cfg, config_path, server, autostart)
+    actions = SettingsActions(cfg, config_path, server, autostart, pc_files(cfg.dry_run))
     tray: Any | None = None
     state = {"hidden_once": False, "connected": False}
 

@@ -16,5 +16,7 @@
   "keyboard_popup_mode": "smart",
   "media_control_enabled": true,
   "timer_enabled": false,
+  "launcher_enabled": false,
+  "apps": [],
   "display_names": {}
 }

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .apps import AppEntry, AppError, PcFiles, approve, apps_to_json, find_app, problem, MAX_APPS
 from .autostart import Autostart
 from .config import ServerConfig, generate_pin, shared_ipv4, update_config_file
 from .input_backend import InputBackend
@@ -301,11 +302,12 @@ class SettingsActions:
     """What the window's PIN button and switches do (saved to config.json, applied live)."""
 
     def __init__(self, cfg: ServerConfig, config_path: Path, server: ServerThread,
-                 autostart: Autostart | None = None) -> None:
+                 autostart: Autostart | None = None, files: PcFiles | None = None) -> None:
         self.cfg = cfg
         self.config_path = config_path
         self.server = server
         self.autostart = autostart  # None: not on Windows
+        self.files = files  # None: this PC can't open apps for the phone
 
     def regenerate_pin(self) -> str:
         """New PIN; the connected phone is disconnected and has to enter it."""
@@ -341,6 +343,56 @@ class SettingsActions:
 
     def set_remote_rename(self, enabled: bool) -> None:
         self._set_switch("remote_rename_enabled", enabled)
+
+    def set_remote_launcher(self, enabled: bool) -> None:
+        self._set_switch("remote_launcher_enabled", enabled)
+
+    def set_launcher_enabled(self, enabled: bool) -> None:
+        self._set_switch("launcher_enabled", enabled)
+
+    def suggested_apps(self) -> list[AppEntry]:
+        from .win32_files import suggested_apps
+
+        return suggested_apps(self.files) if self.files is not None else []
+
+    def save_app(self, draft: AppEntry, before: AppEntry | None = None) -> AppEntry:
+        """Approve ``draft``, as a new entry or instead of ``before``. AppError says what is wrong."""
+        if self.files is None:
+            raise AppError("Apps can only be approved on Windows.")
+        apps = list(self.cfg.apps)
+        entry = approve(draft, self.files, before)
+        if before is not None:
+            apps[apps.index(before)] = entry
+        elif len(apps) >= MAX_APPS:
+            raise AppError(f"Only {MAX_APPS} apps can be approved. Remove one first.")
+        else:
+            apps.append(entry)
+        self._save_apps(apps)
+        return entry
+
+    def app_problems(self) -> dict[str, str]:
+        """Approved apps that wouldn't open now: ``missing`` or ``changed``, by ID."""
+        files = self.files
+        if files is None:
+            return {}
+        found = {app.id: problem(app, files) for app in self.cfg.apps}
+        return {app_id: what for app_id, what in found.items() if what is not None}
+
+    def remove_app(self, app_id: str) -> None:
+        self._save_apps([app for app in self.cfg.apps if app.id != app_id])
+
+    def move_app(self, app_id: str, step: int) -> None:
+        apps, app = list(self.cfg.apps), find_app(self.cfg.apps, app_id)
+        if app is None:
+            return
+        place = apps.index(app)
+        apps.insert(max(0, min(len(apps) - 1, place + step)), apps.pop(place))
+        self._save_apps(apps)
+
+    def _save_apps(self, apps: list[AppEntry]) -> None:
+        update_config_file(self.config_path, {"apps": apps_to_json(apps)})
+        self.cfg.apps = tuple(apps)
+        self.server.settings_changed()
 
     def _set_switch(self, name: str, enabled: bool) -> None:
         update_config_file(self.config_path, {name: enabled})

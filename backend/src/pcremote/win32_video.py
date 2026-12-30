@@ -215,7 +215,8 @@ class _WindowApi:
         finally:
             self.kernel32.CloseHandle(process)
 
-    def _read_executable(self, pid: int) -> str:
+    def image_path(self, pid: int) -> str:
+        """The full path of a process's program, asked now. "" if Windows doesn't say."""
         process = self.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not process:
             return ""
@@ -223,10 +224,13 @@ class _WindowApi:
             path = ctypes.create_unicode_buffer(32768)
             count = wintypes.DWORD(len(path))
             if self.kernel32.QueryFullProcessImageNameW(process, 0, path, ctypes.byref(count)):
-                return ntpath.basename(path.value).casefold()
+                return path.value
             return ""
         finally:
             self.kernel32.CloseHandle(process)
+
+    def _read_executable(self, pid: int) -> str:
+        return ntpath.basename(self.image_path(pid)).casefold()
 
 
 @cache

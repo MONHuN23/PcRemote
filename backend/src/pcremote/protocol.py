@@ -63,6 +63,10 @@ TIMER_OUTCOMES = frozenset({  # how a timer ended (CONTEXT.md §6.5 item 9)
     "done", "accepted", "blocked", "unverified", "failed", "other_users", "locked", "canceled",
     "interrupted", "missed", "revoked", "display_trial", "busy", "not_saved", "unavailable",
 })
+APP_RESULTS = frozenset({  # CONTEXT.md §6.5 item 10
+    "focused", "opened", "started", "focus_denied", "multiple", "missing", "changed", "stale",
+    "disabled", "locked", "admin", "busy", "failed", "unverified",
+})
 JUMP_DETAILS = frozenset({"tab_activated", "focused", "window_only", "focus_denied", "cursor_only"})
 # Phone keyboard popup modes, least to most automatic (order matters: see focus_rules).
 KEYBOARD_POPUP_MODES = ("disabled", "manual", "smart")
@@ -274,6 +278,20 @@ class TimerCancelMessage:
 
 TimerMessage = Union[TimerGetMessage, TimerSetMessage, TimerCancelMessage]
 
+
+@dataclass(frozen=True)
+class AppsGetMessage:
+    request_id: str
+
+
+@dataclass(frozen=True)
+class AppLaunchMessage:
+    """Open one app that the owner approved on the PC. There is no other field on purpose."""
+
+    request_id: str
+    id: str
+
+
 ClientMessage = Union[
     ClipboardGetMessage, ClipboardSetMessage,
     AuthMessage, MoveMessage, ClickMessage, MouseButtonMessage, ScrollMessage,
@@ -281,7 +299,7 @@ ClientMessage = Union[
     MediaSessionMessage, GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage,
     SetBrightnessMessage, SetAppVolumeMessage, SetDisplayConfigMessage,
     ConfirmDisplayChangeMessage, PowerMessage,
-    TimerGetMessage, TimerSetMessage, TimerCancelMessage,
+    TimerGetMessage, TimerSetMessage, TimerCancelMessage, AppsGetMessage, AppLaunchMessage,
 ]
 
 # ---- server -> client ----------------------------------------------------
@@ -299,6 +317,7 @@ class AuthOkMessage:
     clipboard_text: bool = False
     power: tuple[str, ...] = ()  # the power actions this PC offers
     timer: tuple[str, ...] | None = None  # what the sleep timer offers; None: no timer here
+    apps: bool | None = None  # may this phone open the approved apps; None: not here
 
 
 @dataclass(frozen=True)
@@ -485,7 +504,33 @@ class TimerStateMessage:
     result: str | None = None  # one of TIMER_RESULTS, only for timer_set and timer_cancel
 
 
+@dataclass(frozen=True)
+class AppInfo:
+    """All that a phone learns about an approved app."""
+
+    id: str
+    name: str
+    icon: str
+    pin: bool
+    running: bool | None = None
+
+
+@dataclass(frozen=True)
+class AppsStateMessage:
+    allowed: bool
+    apps: tuple[AppInfo, ...] = ()
+    request_id: str | None = None  # None: the PC reports a change by itself
+
+
+@dataclass(frozen=True)
+class AppResultMessage:
+    request_id: str
+    id: str
+    result: str  # one of APP_RESULTS
+
+
 ServerMessage = Union[
+    AppsStateMessage, AppResultMessage,
     DisplayChangePendingMessage, PowerResultMessage, LockStateMessage, TimerStateMessage,
     ClipboardResultMessage,
     HelloMessage, AuthOkMessage, PongMessage, ErrorMessage, FocusMessage, MediaStateMessage,
@@ -792,6 +837,19 @@ def _timer(d: dict[str, Any]) -> TimerMessage:
     raise _invalid("Invalid timer payload")
 
 
+def _app(d: dict[str, Any]) -> AppsGetMessage | AppLaunchMessage:
+    """Exact field sets: nobody may believe that a path or a parameter was used."""
+    rid = _request_id(d)
+    extra = set(d) - {"type", "request_id"}
+    if d["type"] == "apps_get" and not extra:
+        return AppsGetMessage(rid)
+    app_id = d.get("id")
+    if (d["type"] == "app_launch" and extra == {"id"} and isinstance(app_id, str)
+            and re.fullmatch(r"[a-zA-Z0-9-]{1,64}", app_id)):
+        return AppLaunchMessage(rid, app_id)
+    raise _invalid("Invalid app payload")
+
+
 _PARSERS: dict[str, Callable[[dict[str, Any]], ClientMessage]] = {
     "clipboard_get": _clipboard, "clipboard_set": _clipboard,
     "auth": _p_auth, "move": _p_move, "click": _p_click,
@@ -804,6 +862,7 @@ _PARSERS: dict[str, Callable[[dict[str, Any]], ClientMessage]] = {
     "confirm_display_change": lambda d: ConfirmDisplayChangeMessage(_bool(d, "keep", True)),
     "focus_display": _p_focus_display, "rename_display": _p_rename_display,
     "timer_get": _timer, "timer_set": _timer, "timer_cancel": _timer,
+    "apps_get": _app, "app_launch": _app,
     "power": lambda d: PowerMessage(_choice(d, "action", POWER_ACTIONS, "power action")),
 }
 
@@ -889,7 +948,8 @@ def serialize_server_message(msg: ServerMessage) -> str:
         return _dumps({"type": "auth_ok", "session_id": msg.session_id,
                        **({"clipboard_text": True} if msg.clipboard_text else {}),
                        **({"power": list(msg.power)} if msg.power else {}),
-                       **({"timer": list(msg.timer)} if msg.timer is not None else {})})
+                       **({"timer": list(msg.timer)} if msg.timer is not None else {}),
+                       **({"apps": msg.apps} if msg.apps is not None else {})})
     if isinstance(msg, ClipboardResultMessage):
         payload = {"type": "clipboard_result", "request_id": msg.request_id, "result": msg.result}
         if msg.result == "ok" and msg.text is not None:
@@ -933,6 +993,15 @@ def serialize_server_message(msg: ServerMessage) -> str:
             "actions": list(msg.actions),
             "timer": asdict(msg.timer) if msg.timer is not None else None,
             "last": asdict(msg.last) if msg.last is not None else None})
+    if isinstance(msg, AppsStateMessage):
+        return _dumps({
+            "type": "apps_state",
+            **({"request_id": msg.request_id} if msg.request_id is not None else {}),
+            "allowed": msg.allowed,
+            "apps": [{"id": a.id, "name": a.name, "icon": a.icon, "pin": a.pin,
+                      **({"running": a.running} if a.running is not None else {})} for a in msg.apps]})
+    if isinstance(msg, AppResultMessage):
+        return _dumps({"type": "app_result", **asdict(msg)})
     if isinstance(msg, PowerResultMessage):
         return _dumps({"type": "power_result", "action": msg.action, "result": msg.result})
     if isinstance(msg, LockStateMessage):
@@ -1026,6 +1095,9 @@ def serialize_client_message(msg: ClientMessage) -> str:
                        "seconds": msg.seconds, **named})
     if isinstance(msg, TimerCancelMessage):
         return _dumps({"type": "timer_cancel", **asdict(msg)})
+    if isinstance(msg, (AppsGetMessage, AppLaunchMessage)):
+        return _dumps({"type": "apps_get" if isinstance(msg, AppsGetMessage) else "app_launch",
+                       **asdict(msg)})
     raise TypeError(f"Not a client message: {type(msg).__name__}")
 
 
@@ -1043,7 +1115,7 @@ def parse_server_message(raw: str) -> ServerMessage:
             return HelloMessage(hostname=d["hostname"], auth_required=d["auth_required"], version=d["version"])
         if t == "auth_ok":
             return AuthOkMessage(d["session_id"], d.get("clipboard_text") is True, tuple(d.get("power", ())),
-                                 tuple(d["timer"]) if "timer" in d else None)
+                                 tuple(d["timer"]) if "timer" in d else None, d.get("apps"))
         if t == "clipboard_result":
             result = d["result"]
             if result not in ("ok", "disabled", "empty", "not_text", "too_large", "busy", "failed"):
@@ -1082,6 +1154,13 @@ def parse_server_message(raw: str) -> ServerMessage:
                 tuple(d["actions"]), None if d["timer"] is None else TimerInfo(**d["timer"]),
                 None if d["last"] is None else TimerOutcome(**d["last"]),
                 d.get("request_id"), d.get("result"))
+        if t == "apps_state":
+            return AppsStateMessage(d["allowed"], tuple(AppInfo(**a) for a in d["apps"]),
+                                    d.get("request_id"))
+        if t == "app_result":
+            if d["result"] not in APP_RESULTS:
+                raise _invalid("Invalid result")
+            return AppResultMessage(_request_id(d), d["id"], d["result"])
         if t == "lock_state":
             return LockStateMessage(d["locked"])
         if t == "displays":

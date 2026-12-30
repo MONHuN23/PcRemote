@@ -23,6 +23,7 @@ from websockets.asyncio.server import Server, ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 
+from .app_service import AppService
 from .auth_throttle import AuthThrottle
 from .browser_tabs import TabJump
 from .ballistics import PointerBallistics
@@ -45,6 +46,7 @@ from .fullscreen_button import Rect, center
 from .fullscreen_flow import enter_fullscreen
 from .input_backend import InputBackend
 from .clipboard import Clipboard, ClipboardWorker
+from .launcher import AppLauncher
 from .media import MediaController, VideoWindow, fullscreen_reply
 from .net_policy import Route, client_route, is_shared_address
 from .power import PowerControl, PowerProvider
@@ -52,6 +54,9 @@ from .sleep_clock import Clock
 from .sleep_timer import SleepTimer
 from .protocol import (
     PROTOCOL_VERSION,
+    AppLaunchMessage,
+    AppResultMessage,
+    AppsGetMessage,
     AuthMessage,
     AuthOkMessage,
     BrowserTab,
@@ -158,17 +163,19 @@ def local_ip(connection: ServerConnection) -> str:
 BACKGROUND_MESSAGES = (ClipboardGetMessage, ClipboardSetMessage, MediaSessionMessage,
                        GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage,
                        SetDisplayConfigMessage, PowerMessage,
-                       TimerGetMessage, TimerSetMessage, TimerCancelMessage)
+                       TimerGetMessage, TimerSetMessage, TimerCancelMessage,
+                       AppsGetMessage, AppLaunchMessage)
 
 
 # All that a phone on the remote route may send. Whatever is added to the protocol later is
-# refused there until it gets its own permission. The last three rows check theirs.
+# refused there until it gets its own permission. The last four rows check theirs.
 REMOTE_MESSAGES = (MoveMessage, ScrollMessage, ClickMessage, MouseButtonMessage, TextMessage,
                    KeyMessage, MediaMessage, ConfigMessage, PingMessage, AuthMessage,
                    MediaSessionMessage, SetAppVolumeMessage, SetBrightnessMessage,
                    GetDisplaysMessage, FocusDisplayMessage,
                    ClipboardGetMessage, ClipboardSetMessage,
                    RenameDisplayMessage,
+                   AppsGetMessage, AppLaunchMessage,
                    SetDisplayConfigMessage, ConfirmDisplayChangeMessage)
 
 
@@ -237,6 +244,7 @@ class PcRemoteServer:
         power: PowerProvider | None = None,
         throttle: AuthThrottle | None = None,
         clock: Clock | None = None,
+        launcher: AppLauncher | None = None,
     ) -> None:
         if config.auth_enabled and not config.pin:
             raise ValueError("auth is enabled but no PIN is configured")
@@ -281,6 +289,12 @@ class PcRemoteServer:
         self._levels: dict[type, dict[str, SetBrightnessMessage | SetAppVolumeMessage]] = {}
         self.locked_display: str | None = None  # id the cursor is locked to (this session)
         self.display_guard = DisplayChangeGuard(displays, on_outcome=self._display_outcome)
+        self.apps = AppService(
+            launcher, config,
+            route=lambda: None if not self._pin_verified else "remote" if self.remote else "lan",
+            in_the_way=lambda: self.display_guard.pending or self._entering_fullscreen)
+        self._apps_listener: ServerConnection | None = None  # knows the app messages
+        self._apps_told: ServerConnection | None = None  # heard about them in auth_ok
         self._lock_rect: tuple[int, int, int, int] | None = None
         self._lock_task: asyncio.Task[None] | None = None
         self._display_busy = asyncio.Lock()  # requests apply in arrival order (lock, unlock...)
@@ -354,6 +368,7 @@ class PcRemoteServer:
             pass
         for task in list(self._bg):
             task.cancel()
+        self.apps.close()
         self.media.close()
         self._end_session()
         self._display_pool.shutdown(wait=False, cancel_futures=True)
@@ -517,10 +532,14 @@ class PcRemoteServer:
         elif self.auth_required and not self._pin_verified:
             self._disconnect(CLOSE_GOING_AWAY, "PIN_REQUIRED")
         elif (self.clipboard and self._clipboard_allowed()
-              and self._clipboard_owner is not self.active):
-            # The app learns about text transfer only while it connects.
+              and self._clipboard_owner is not self.active) or (
+                  self.active is not None and self.apps.offered() is not None
+                  and self._apps_told is not self.active):
+            # The app learns about text transfer, and away from home about apps, only while it connects.
             self._disconnect(CLOSE_GOING_AWAY, "SETTINGS_CHANGED")
         self._timer_changed()  # what the phone may do with it, too
+        if self._apps_listener is not None and self._apps_listener is self.active:
+            self._spawn(self._send_apps_state(self._apps_listener))
 
     def _disconnect(self, code: int, reason: str) -> None:
         """End the active session now; its connection closes in the background."""
@@ -554,11 +573,15 @@ class PcRemoteServer:
         session_id = secrets.token_hex(4)
         log.info("authenticated %s (%r) session=%s%s", conn.remote_address,
                  client_name or "unnamed", session_id, " (remote route)" if self.remote else "")
+        apps = self.apps.offered()
+        if apps is not None:
+            self._apps_told = conn
         # No Power menu and no timer over the remote route: it gets no actions and no lock state.
         await self._send(conn, AuthOkMessage(session_id, self._clipboard_owner is conn,
                                              () if self.remote else self.power.actions,
                                              None if self.remote or not self.timer.supported
-                                             else self._timer_actions()))
+                                             else self._timer_actions(),
+                                             apps))
         if not self.remote:
             self._spawn(self.power.watch(lambda: self.active is conn, partial(self._send_to_active, conn)))
 
@@ -645,6 +668,19 @@ class PcRemoteServer:
         if self.active is conn:
             await self._send_quietly(conn, self._timer_state(request_id, result))
 
+    # -- approved apps -----------------------------------------------------------------
+
+    async def _send_apps_state(self, conn: ServerConnection, request_id: str | None = None) -> None:
+        reply = await self.apps.state(request_id)
+        if self.active is conn:
+            await self._send_quietly(conn, reply)
+
+    async def _app_request(self, conn: ServerConnection, msg: AppLaunchMessage,
+                           call: asyncio.Task[str]) -> None:
+        result = await asyncio.shield(call)
+        if self.active is conn:
+            await self._send_quietly(conn, AppResultMessage(msg.request_id, msg.id, result))
+
     async def _serve_session(self, conn: ServerConnection) -> None:
         requests: dict[str, None] = {}  # recent clipboard request ids, oldest first
         timer_calls: dict[str, tuple[TimerMessage, asyncio.Task[str | None]]] = {}
@@ -680,6 +716,15 @@ class PcRemoteServer:
                 if isinstance(msg, (TimerGetMessage, TimerSetMessage, TimerCancelMessage)):
                     call = self._timer_call(conn, msg, timer_calls)
                     self._spawn(self._timer_request(conn, msg.request_id, call))
+                    continue
+                if isinstance(msg, AppsGetMessage):
+                    self._apps_listener = conn
+                    self._spawn(self._send_apps_state(conn, msg.request_id))
+                    continue
+                if isinstance(msg, AppLaunchMessage):
+                    self._apps_listener = conn
+                    launch = self.apps.launch(msg, lambda: self.active is conn)
+                    self._spawn(self._app_request(conn, msg, launch))
                     continue
                 if isinstance(msg, (SetDisplayConfigMessage, ConfirmDisplayChangeMessage)):
                     self._spawn(self._display_change_request(conn, msg))
@@ -785,6 +830,7 @@ class PcRemoteServer:
         confirm any more (in the background, it can take seconds). Never raises."""
         self.display_guard.abort()
         self._clipboard_owner = self._timer_listener = None
+        self._apps_listener = self._apps_told = None
         self._levels.clear()
         try:
             self.input.release_all()

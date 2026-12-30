@@ -8,11 +8,13 @@ from typing import Any
 
 import pytest
 
+from pcremote.apps import SOUND_SETTINGS, AppEntry, approve
 from pcremote.config import ServerConfig
 from pcremote.desktop import DisplayTrial, ServerStatus
 from pcremote.display_backend import MOCK_DISPLAYS
 from pcremote.protocol import TimerOutcome
 from pcremote.timer_text import TimerStatus
+from pcremote.win32_files import AnyFiles
 
 ctk = pytest.importorskip("customtkinter")
 tk = pytest.importorskip("tkinter")
@@ -71,6 +73,39 @@ class FakeActions:
     def set_remote_phone(self, phone: str, address: str) -> None:
         self.cfg.remote_phone, self.cfg.remote_address = phone, address
         self.calls.append(("phone", (phone, address)))
+
+    def set_remote_launcher(self, enabled: bool) -> None:
+        self.cfg.remote_launcher_enabled = enabled
+
+    def set_launcher_enabled(self, enabled: bool) -> None:
+        self.cfg.launcher_enabled = enabled
+        self.calls.append(("launcher", enabled))
+
+    files = AnyFiles()
+
+    def suggested_apps(self) -> list[AppEntry]:
+        return [AppEntry("draft", "VLC", r"C:\Programs\VLC\vlc.exe"),
+                AppEntry("draft", "Sound settings", SOUND_SETTINGS)]
+
+    def app_problems(self) -> dict[str, str]:
+        return {}
+
+    def save_app(self, draft: AppEntry, before: AppEntry | None = None) -> AppEntry:
+        entry = approve(draft, self.files, before)
+        self.cfg.apps = tuple(entry if app is before else app for app in self.cfg.apps)
+        if before is None:
+            self.cfg.apps += (entry,)
+        return entry
+
+    def remove_app(self, app_id: str) -> None:
+        self.cfg.apps = tuple(app for app in self.cfg.apps if app.id != app_id)
+
+    def move_app(self, app_id: str, step: int) -> None:
+        self.calls.append(("move", (app_id, step)))
+        apps = list(self.cfg.apps)
+        place = next(i for i, app in enumerate(apps) if app.id == app_id)
+        apps.insert(place + step, apps.pop(place))
+        self.cfg.apps = tuple(apps)
 
     def set_autostart(self, enabled: bool) -> None:
         raise OSError("registry says no")
@@ -618,6 +653,95 @@ def test_layout_rects_keep_the_shape_inside_the_box() -> None:
     assert all(x >= 0 and y >= 0 and x + w <= 284 and y + h <= 88 for x, y, w, h in rects)
     assert rects[2][2] > rects[0][2]  # the 4K TV is wider
     assert layout_rects([], 284, 88) == []
+
+
+def test_approved_apps_page(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pcremote import gui_apps, gui_window
+
+    errors: list[str] = []
+    monkeypatch.setattr(gui_window.messagebox, "showerror", lambda *a, **k: errors.append(a[1]))
+    win = window(root)
+    page, cfg = win.apps, win.cfg
+    root.deiconify()
+    root.update()
+    assert page.summary.cget("text").startswith("Off.") and not page.visible
+    page.open()
+    root.update()
+    assert page.frame.winfo_ismapped() and not win.body.winfo_ismapped()
+    page.switch.toggle()
+    assert cfg.launcher_enabled and "no app is allowed yet" in page.summary.cget("text")
+
+    page.add.invoke()  # a new one: nothing is allowed by itself
+    editor = page.editor
+    editor.approve.invoke()
+    assert errors and cfg.apps == () and page.editor is editor
+    editor._suggested("VLC")
+    root.update()
+    assert editor.name.get() == "VLC" and not editor.draft.allowed and not editor.sw_allowed.get()
+    assert editor.sw_remote.cget("state") == "disabled" and editor.approve.cget("text") == "Save"
+    editor._choose_preset("Fullscreen")
+    editor.sw_allowed.toggle()
+    editor.sw_remote.toggle()
+    assert editor.approve.cget("text") == "Approve"
+    editor.approve.invoke()
+    root.update()
+    (vlc,) = cfg.apps
+    assert vlc.allowed and vlc.remote and vlc.preset == "fullscreen" and page.editor is None
+    assert page.summary.cget("text") == "The phone can open 1 app."
+    assert "VLC" not in page._window.actions.calls
+
+    page.edit(None)
+    page.editor._suggested("Sound settings")
+    root.update()
+    assert not page.editor.details.winfo_ismapped()  # nothing to choose there
+    page.editor.approve.invoke()
+    sound = cfg.apps[1]
+    page.row_buttons[sound.id, "up"].invoke()
+    assert cfg.apps == (sound, vlc)
+    assert page.row_buttons[sound.id, "up"].cget("state") == "disabled"
+
+    # Another program: both permissions have to be given again, and the ID is a new one.
+    page.edit(vlc)
+    monkeypatch.setattr(gui_apps.filedialog, "askopenfilename",
+                        lambda **k: "D:/Zen\u00e9k/M\u00e1sik lej\u00e1tsz\u00f3.exe")
+    page.editor._browse_program()
+    assert not page.editor.draft.allowed and not page.editor.draft.remote
+    assert "Allow it again" in page.editor.sw_allowed.detail.cget("text")
+    assert page.editor.name.get() == "M\u00e1sik lej\u00e1tsz\u00f3" and page.editor.draft.preset == ""
+    root.focus_force()
+    root.event_generate("<Escape>")
+    root.update()
+    assert page.editor is None and page.visible and cfg.apps == (sound, vlc)  # nothing was saved
+
+    page.edit(vlc)
+    page.editor.remove.invoke()
+    assert cfg.apps == (sound,)
+    page.close()
+    root.update()
+    assert win.body.winfo_ismapped()
+    win.sw_pin.toggle()
+    assert page.switch.cget("state") == "disabled" and "Require PIN is off" in page.summary.cget("text")
+
+
+def test_approved_apps_page_shows_what_is_broken_and_resizes(root: Any) -> None:
+    cfg = ServerConfig(pin="0123", launcher_enabled=True, apps=tuple(
+        AppEntry(f"a{i}", "W" * 32, rf"C:\Apps\app{i}.exe", identity="x", allowed=i % 2 == 0) for i in range(12)))
+    win = window(root, cfg)
+    win.actions.app_problems = lambda: {"a3": "changed", "a4": "missing"}
+    root.geometry("400x500")
+    root.deiconify()
+    win.apps.open()
+    root.update()
+    assert win.apps.add.cget("state") == "disabled"  # 12 of 12
+    lines = [label.cget("text") for label in win._wrap if str(label).startswith(str(win.apps.rows))]
+    assert sum("Edit" in line for line in lines) == 2
+    win.apps.edit(cfg.apps[0])
+    root.geometry("640x700")
+    root.update()
+    win.apps.escape()
+    root.geometry("480x700")
+    root.update()  # texts that are gone must not be laid out any more
+    assert all(label.winfo_exists() for label in win._wrap)
 
 
 def test_tailscale_page_allows_one_phone(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:

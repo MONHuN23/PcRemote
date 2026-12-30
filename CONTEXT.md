@@ -197,6 +197,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    ```
    Optional `power` *(M7.12)*: the power actions this PC offers, e.g. `["lock","sleep","restart","shutdown"]` (§6.4 item 17). Missing on older PCs and when the PC offers none; clients then show no Power button. Ignore unknown names.
    Optional `timer` *(M8.5)*: the actions the PC's sleep timer offers this connection, e.g. `["sleep","shutdown","hibernate"]` (§6.4 item 18). `[]` means that the PC has the timer but doesn't allow it now. Missing on older PCs and over the remote route; clients then show no timer. Ignore unknown names.
+   Optional `apps` *(M8.6, boolean)*: `true`: this phone may open the apps that the owner approved (§6.4 item 19). `false`: the PC can do it, but doesn't allow it now. Missing on older PCs, and over the remote route unless it is allowed there; clients then show no apps.
    *(On wrong PIN: server delays 500 ms, sends `error` with `"code": "AUTH_FAILED"`, and closes with WebSocket code `4001` after 3 failed attempts or auth timeout. Wrong PINs are also counted across connections: an address that must wait gets the same code, a `message` with the remaining seconds, and `4001`, even for the right PIN.)*
 
 ### 6.4 Client -> Server Input & Control Messages
@@ -435,6 +436,22 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * Home network only, like Power: over the remote route all three are answered with `UNAUTHORIZED`.
    * Each is answered with `timer_state` (§6.5 item 9).
 
+19. **Approved apps (`apps_get`, `app_launch`)** *(M8.6; optional, backward compatible)*
+
+   ```json
+   {"type":"apps_get","request_id":"a1"}
+   {"type":"app_launch","request_id":"a2","id":"5b0c9e1f7a2d4c68"}
+   ```
+
+   * The owner picks and approves up to 12 programs in the PC window. The phone can only name one of them by its `id`. A path, a parameter or any other field is `INVALID_PAYLOAD`.
+   * `app_launch` brings the program's one window forward, or starts the program once if it has none. It never picks among several windows and never starts a second copy because something was unclear.
+   * It needs the opt-in on the PC (`launcher_enabled`, default false), the PIN turned on, a session that logged in with it, the entry's own **Allow launch**, and an unlocked PC whose own screen this user is signed in to. The PC checks this again right before it acts.
+   * Over the remote route it also needs `remote_launcher_enabled` and the entry's own **Allow over Tailscale**, both off by default. Entries without it are not listed there and are `stale`.
+   * Changing what an entry starts gives it a new `id`. Old ones are never used again.
+   * `request_id` as for the timer. The same request again gets the first answer and is not carried out twice, also after a reconnect. The same id with other content is `INVALID_PAYLOAD`.
+   * After a lost answer clients send `apps_get` only, never the launch again. Nothing starts by itself after a reconnect or wake-up.
+   * Answers: `apps_state` and `app_result` (§6.5 item 10).
+
 ### 6.5 Server -> Client Status & Error Messages
 
 **Clipboard results.** Only a successful get includes text. Other results are disabled, empty, not_text, too_large, busy or failed with no payload. Use generic validation errors for malformed frames. UNKNOWN_TYPE disables transfers for this session. Ignore unmatched or late replies. Timeout cannot establish whether a write happened.
@@ -454,7 +471,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    ```
 
 2. **Error Notification (`error`)**
-   * Over the remote route the PC accepts pointer, keyboard, text, media, volume, brightness, `get_displays` and `focus_display`. Clipboard and `rename_display` need their own permission on the PC. Every message type that is not on the server's list, including future ones, returns `UNAUTHORIZED` ("Not allowed over the remote route") without closing the session *(M8.3)*.
+   * Over the remote route the PC accepts pointer, keyboard, text, media, volume, brightness, `get_displays` and `focus_display`. Clipboard, `rename_display` and the approved apps *(M8.6)* need their own permission on the PC. Every message type that is not on the server's list, including future ones, returns `UNAUTHORIZED` ("Not allowed over the remote route") without closing the session *(M8.3)*.
    * `code`: `"AUTH_FAILED" | "UNAUTHORIZED" | "INVALID_JSON" | "UNKNOWN_TYPE" | "INVALID_PAYLOAD"`
    * Non-auth errors (`INVALID_JSON`, `UNKNOWN_TYPE`, `INVALID_PAYLOAD`) return `error` **without** closing an authenticated WebSocket session.
    ```json
@@ -608,6 +625,41 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
      | `not_saved`, `unavailable` | Skipped: the start of the action could not be saved, or the PC no longer offers it. |
 
      Treat an unknown one as "did not run". Nothing on this list is ever made up for later.
+
+10. **Approved apps (`apps_state`, `app_result`)** *(M8.6)*
+
+   ```json
+   {
+     "type": "apps_state",
+     "request_id": "a1",
+     "allowed": true,
+     "apps": [{"id": "5b0c9e1f7a2d4c68", "name": "Brave", "icon": "browser", "pin": true, "running": true}]
+   }
+   {"type": "app_result", "request_id": "a2", "id": "5b0c9e1f7a2d4c68", "result": "focused"}
+   ```
+
+   * `apps_state` answers `apps_get`. Without `request_id` the PC reports a change of the list or the permission, only to a session that has sent `apps_get` or `app_launch`. `allowed: false` comes with an empty list.
+   * `apps`: what this phone may open on this route, in the owner's order. Paths, parameters and window titles are never sent. `icon`: `browser`, `player`, `calculator`, `sound`, `editor` or `app`; treat an unknown one as `app`. `pin`: the owner allows it among the phone's favorites. `running`: it has a window now; missing when the PC didn't look or can't tell.
+   * `app_result.result`:
+
+     | `result` | Meaning |
+     |---|---|
+     | `focused` | Its open window is in front now. |
+     | `opened` | It was started, and its window is in front. |
+     | `started` | Windows accepted the start. No window in front was seen yet. |
+     | `focus_denied` | It is open, but Windows didn't let its window come forward. |
+     | `multiple` | Several windows fit, or the PC can't tell. Nothing was done. |
+     | `missing` | The program or its folder isn't there. |
+     | `changed` | Something else is at that place now. The owner has to approve it again. |
+     | `stale` | No such approved app (any more). |
+     | `disabled` | The PC doesn't allow it now. |
+     | `locked` | The PC is locked, or another user or a remote desktop has the screen. |
+     | `admin` | It asks for administrator rights, or PcRemote itself has them. Neither is passed on. |
+     | `busy` | Another launch, a display change or a fullscreen switch is under way. |
+     | `failed` | Windows refused. |
+     | `unverified` | No answer from Windows in time. It may still open. |
+
+     The answer can take up to 12 s. Treat an unknown result as `failed`.
 
 ### 6.6 Mock Backend & Independent Testing Strategy
 * **Backend `--dry-run` Mode:** `python -m pcremote --dry-run` runs the full UDP discovery + WebSocket server using `LoggingMockInputController` instead of `Win32InputController`, allowing automated integration tests and Android emulator testing on the developer's PC without hijacking the physical cursor.

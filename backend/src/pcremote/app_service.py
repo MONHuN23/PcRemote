@@ -1,0 +1,80 @@
+"""Which approved apps the connected phone may see and open, and its requests for them (M8.6)."""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+
+from .apps import AppEntry, find_app
+from .config import ServerConfig
+from .launcher import AppLauncher
+from .net_policy import Route
+from .protocol import AppInfo, AppLaunchMessage, AppsStateMessage, ProtocolError
+
+MAX_REMEMBERED_LAUNCHES = 256
+
+
+class AppService:
+    def __init__(self, launcher: AppLauncher | None, config: ServerConfig, route: Callable[[], Route | None],
+                 in_the_way: Callable[[], bool]) -> None:
+        self._launcher, self._config = launcher, config
+        self._route = route  # of the connected phone; None: it didn't log in with the PIN
+        self._in_the_way = in_the_way  # something else is changing windows or displays
+        self._calls: dict[str, tuple[AppLaunchMessage, asyncio.Task[str]]] = {}
+
+    def allowed(self) -> bool:
+        """May the phone that is connected now open apps at all?"""
+        cfg, route = self._config, self._route()
+        return (self._launcher is not None and route is not None and cfg.auth_enabled
+                and cfg.launcher_enabled and (route == "lan" or cfg.remote_launcher_enabled))
+
+    def offered(self) -> bool | None:
+        """``auth_ok.apps``. Away from home nothing is said about it unless it is allowed there."""
+        if self._launcher is None or (self._route() == "remote" and not self.allowed()):
+            return None
+        return self.allowed()
+
+    def entries(self) -> tuple[AppEntry, ...]:
+        if not self.allowed():
+            return ()
+        home = self._route() == "lan"
+        return tuple(app for app in self._config.apps if app.allowed and (home or app.remote))
+
+    async def state(self, request_id: str | None = None) -> AppsStateMessage:
+        running: dict[str, bool] = {}
+        if self._launcher is not None and self.entries():
+            running = await self._launcher.running(self.entries())
+        # Read again: the owner may have changed the list meanwhile.
+        return AppsStateMessage(self.allowed(), tuple(
+            AppInfo(app.id, app.name, app.icon, app.pin, running.get(app.id)) for app in self.entries()),
+            request_id)
+
+    def launch(self, msg: AppLaunchMessage, still: Callable[[], bool]) -> asyncio.Task[str]:
+        """Carry out ``msg`` once, however often it comes, also over a new connection."""
+        known = self._calls.get(msg.request_id)
+        if known is not None:
+            if known[0] != msg:
+                raise ProtocolError("INVALID_PAYLOAD", "Duplicate request ID")
+            return known[1]
+        task = asyncio.create_task(self._launch(msg.id, still))
+        self._calls[msg.request_id] = msg, task
+        if len(self._calls) > MAX_REMEMBERED_LAUNCHES:
+            del self._calls[next(iter(self._calls))]
+        return task
+
+    async def _launch(self, app_id: str, still: Callable[[], bool]) -> str:
+        if self._launcher is None or not still() or not self.allowed():
+            return "disabled"
+        entry = find_app(self.entries(), app_id)
+        if entry is None:
+            return "stale"
+        if self._in_the_way():
+            return "busy"
+        # Asked on the worker thread, right before each step: is it the same phone, and does the
+        # owner still allow exactly this entry on its route?
+        return await self._launcher.launch(entry, lambda: (
+            still() and find_app(self.entries(), app_id) is not None and not self._in_the_way()))
+
+    def close(self) -> None:
+        for _, task in self._calls.values():
+            task.cancel()
+        self._calls.clear()

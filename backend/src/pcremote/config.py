@@ -15,6 +15,7 @@ from tempfile import NamedTemporaryFile
 from threading import Lock
 from typing import Any, Sequence
 
+from .apps import AppEntry, apps_to_json, read_apps
 from .net_policy import is_shared_address
 from .protocol import KEYBOARD_POPUP_MODES, normalize_display_nickname
 
@@ -54,6 +55,9 @@ class ServerConfig:
     keyboard_popup_mode: str = "smart"
     media_control_enabled: bool = True
     display_names: dict[str, str] = field(default_factory=dict)
+    # Approved apps (M8.6): off, needs the PIN; each entry has its own permissions, too.
+    launcher_enabled: bool = False
+    apps: tuple[AppEntry, ...] = ()
     timer_enabled: bool = False  # the sleep timer (M8.5); needs the PIN, never on the remote route
     # Remote route (Tailscale, M8.3): off until the owner allows one phone, PIN only.
     remote_enabled: bool = False
@@ -61,6 +65,7 @@ class ServerConfig:
     remote_address: str = ""  # this PC's own address on that network
     remote_clipboard_enabled: bool = False
     remote_rename_enabled: bool = False
+    remote_launcher_enabled: bool = False
     # Runtime fields (never persisted)
     dry_run: bool = False
     verbose: bool = False
@@ -102,7 +107,8 @@ def _check_port(name: str, value: Any) -> int:
     return value
 
 
-REMOTE_SWITCHES = ("remote_enabled", "remote_clipboard_enabled", "remote_rename_enabled")
+REMOTE_SWITCHES = ("remote_enabled", "remote_clipboard_enabled", "remote_rename_enabled",
+                   "remote_launcher_enabled")
 
 
 def shared_ipv4(name: str, value: Any) -> str:
@@ -202,6 +208,12 @@ def config_from_dict(data: dict[str, Any]) -> ServerConfig:
         if not isinstance(data["timer_enabled"], bool):
             raise ConfigError("timer_enabled must be a boolean")
         cfg.timer_enabled = data["timer_enabled"]
+    if "launcher_enabled" in data:
+        if not isinstance(data["launcher_enabled"], bool):
+            raise ConfigError("launcher_enabled must be a boolean")
+        cfg.launcher_enabled = data["launcher_enabled"]
+    if "apps" in data:
+        cfg.apps = read_apps(data["apps"])
     if "display_names" in data:
         cfg.display_names = _read_display_names(data["display_names"])
     for name in REMOTE_SWITCHES:
@@ -219,6 +231,7 @@ def config_to_dict(cfg: ServerConfig) -> dict[str, Any]:
     d = asdict(cfg)
     for k in _RUNTIME_ONLY:
         d.pop(k, None)
+    d["apps"] = apps_to_json(cfg.apps)
     d["display_names"] = _read_display_names(d["display_names"])
     return d
 

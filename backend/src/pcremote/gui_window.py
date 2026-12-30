@@ -15,6 +15,7 @@ from . import __version__
 from .app_icon import make_ui_icon
 from .config import ServerConfig
 from .desktop import ServerStatus, SettingsActions, split_addresses
+from .gui_apps import AppsPage
 from .gui_display import DisplayNote, DisplayQuestion
 from .gui_remote import RemotePage
 from .gui_timer import TimerCard, TimerSwitch
@@ -167,6 +168,7 @@ class PcRemoteWindow:
         self.display_note = DisplayNote(self)
         self.question = DisplayQuestion(self, actions.answer_display_change)
         self.remote.bind_escape(root)
+        self.apps.bind_escape(root)
         self._copy_labels = {self.copy_addr: "Copy", self.copy_pin: "Copy"}
         self._render_pin()
         self.show_status(ServerStatus("starting"))
@@ -428,6 +430,7 @@ class PcRemoteWindow:
             warn_row, TRANSFER, self.f_small, inset=42, color=WARN_TEXT)
 
         self.timer = TimerSwitch(self, settings)
+        self.apps = AppsPage(self, settings)
         self.remote = RemotePage(self, settings)
 
         # Info note: what a switch does to the current connection
@@ -766,9 +769,21 @@ class PcRemoteWindow:
             text="Enable clipboard transfers between devices." if on else
             "Require PIN is off. Transfers are unavailable.")
         self.timer.render()
+        self.apps.render()
         self.remote.render()
         if self._compact is not None:
             self._resize_idle_if_needed()
+
+    def forget_lines(self, parent: Any) -> None:
+        """Before ``parent`` is destroyed: its texts no longer follow the window's width."""
+        inside = str(parent) + "."
+        for label in [label for label in self._wrap if str(label).startswith(inside)]:
+            del self._wrap[label]
+
+    def wrap_lines(self) -> None:
+        """After new texts were added."""
+        self._layout_key = None
+        self._resize_idle_if_needed()
 
     def _resize_idle_if_needed(self) -> None:
         if self._layout_job is None:

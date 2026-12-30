@@ -5,13 +5,13 @@ takes the place of the window's normal content; the header and the bottom button
 """
 from __future__ import annotations
 
-import tkinter as tk
 from typing import TYPE_CHECKING, Any
 
 import customtkinter as ctk  # type: ignore[import-not-found, import-untyped, unused-ignore]
 
 from .config import ServerConfig
 from .desktop import ServerStatus
+from .gui_page import SubPage
 
 if TYPE_CHECKING:
     from .gui_window import PcRemoteWindow
@@ -53,28 +53,13 @@ def remote_state(cfg: ServerConfig, shared: list[str] | None, refused: str | Non
     return f"{cfg.remote_phone} may connect with the PIN.", False
 
 
-class RemotePage:
+class RemotePage(SubPage):
     def __init__(self, window: PcRemoteWindow, settings: Any) -> None:
-        from . import gui_window as gw
-
-        self._gw, self._window, self._cfg = gw, window, window.cfg
+        super().__init__(window, settings, section="REMOTE ACCESS", icon="route", title="Tailscale")
+        gw = self._gw
         self._shared: list[str] | None = None
         self._refused: str | None = None
-        self.visible = False
-        self._entry_row(settings)
-
-        self.frame = gw._frame(window.scroll)
-        top = gw._frame(self.frame)
-        top.pack(fill="x", pady=(0, 9))
-        self.back = window._button(top, "Back", self.close, width=76, height=32, icon="back")
-        self.back.pack(side="left", padx=(0, 10))
-        ctk.CTkLabel(top, text="Tailscale", font=window.f_question, text_color=gw.TEXT,
-                     height=32).pack(side="left")
-        card = gw._frame(self.frame, fg_color=gw.CARD, corner_radius=10, border_width=1,
-                         border_color=gw.CARD_BORDER)
-        card.pack(fill="x")
-        content = gw._frame(card)
-        content.pack(fill="x", padx=12, pady=10)
+        content = self._card(self.frame)
 
         actions = window.actions
         self.sw_remote = window._switch_row(
@@ -112,36 +97,10 @@ class RemotePage:
         self.sw_rename = window._switch_row(
             content, "monitor", "Display nicknames", LAYOUT_HINT, self._cfg.remote_rename_enabled,
             lambda on: self._apply(actions.set_remote_rename, on))
+        self.sw_apps = window._switch_row(
+            content, "apps", "Approved apps", "", self._cfg.remote_launcher_enabled,
+            lambda on: self._apply(actions.set_remote_launcher, on))
         self.render()
-
-    def _entry_row(self, settings: Any) -> None:
-        gw, window = self._gw, self._window
-        window._divider(settings, pady=(7, 0))
-        window._eyebrow(settings, "REMOTE ACCESS", gap=8)
-        row = gw._frame(settings)
-        row.pack(fill="x", pady=(6, 1))
-        window._icon_label(row, "route", gw.MUTED, 18, 20, 20).pack(side="left", padx=(0, 9))
-        self.open_button = window._button(row, "Open", self.open, width=66, height=30)
-        self.open_button.pack(side="right", padx=(8, 0))
-        texts = gw._frame(row)
-        texts.pack(fill="x", expand=True)
-        window._line(texts, "Tailscale", window.f_bold, inset=106)
-        self.summary = window._line(texts, "", gap=2, inset=106)
-
-    def open(self) -> None:
-        self._switch(True)
-        self.back._canvas.focus_set()
-
-    def close(self) -> None:
-        self._switch(False)
-        self.open_button._canvas.focus_set()
-
-    def _switch(self, visible: bool) -> None:
-        self.visible = visible
-        hide, show = (self._window.body, self.frame) if visible else (self.frame, self._window.body)
-        hide.grid_remove()
-        show.grid(row=1, column=0, sticky="ew")
-        self._window.scroll._parent_canvas.yview_moveto(0)
 
     def _apply(self, action: Any, on: bool) -> None:
         action(on)  # a failure flips the switch back (``_switch_row``)
@@ -187,10 +146,7 @@ class RemotePage:
         self._window._enable(self.sw_remote, pin)
         for switch in (self.sw_clipboard, self.sw_rename):
             self._window._enable(switch, pin and cfg.remote_enabled)
-
-    def bind_escape(self, root: tk.Misc) -> None:
-        def escape(_: Any) -> None:
-            if self.visible and not self._window.question.visible:
-                self.close()
-
-        root.bind("<Escape>", escape, add="+")
+        self._window._enable(self.sw_apps, pin and cfg.remote_enabled and cfg.launcher_enabled)
+        self.sw_apps.detail.configure(
+            text="Also allow each app separately." if cfg.launcher_enabled else
+            "Turn on Approved apps in Settings first.")
