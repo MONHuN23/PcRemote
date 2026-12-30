@@ -604,6 +604,8 @@ PcRemote/
 
 ## 10. Current Project Status
 
+**M8.1 — Window recovery (30 December 2026).** Displays says “Disconnect from desktop” instead of “Turn off”, stays reachable with one active screen, and can move the front window. Previous app and Move window left/right are pinnable shortcuts. No wire change (existing `key`). Automated tests only; the hands-on check (1c) is open.
+
 **30 December 2026 — Research checkpoint only.** [M8 candidates](IMPLEMENTATION_PLAN.md#m8) cover [couch controls](research/CONVENIENCE_AND_REMOTE_ACCESS_RESEARCH.md) and [remote access](research/REMOTE_ACCESS_RESEARCH.md). The [findings and hardware checks](research/OPEN_QUESTIONS.md#r8) remain open. The baseline is `v1.1.1`, with M7.12 reviewed separately in [PR #29](https://github.com/MONHuN23/PcRemote/pull/29). No feature, §6 contract, dependency, scope exclusion or milestone status changed.
 
 **M7.11 — Media controls v2 (24 December 2026).** The phone's main screen and Media panel follow the approved "Media controls v2" mockup: one row under the pad with playback, fullscreen and Jump, a list of places and a video card that open on the pad, a draggable timeline, a mute button for one app and mute states that stay visible. Additive wire changes (§6): `fullscreen` also works on `jump`, `set_app_volume.muted`, `app_muted`, `system_muted`, and `seek` accepts up to one day. Older PCs and phones keep working without them. Checked with automated tests, rendered screens and the dry-run server. Not yet tried on a real phone and PC.

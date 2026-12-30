@@ -181,6 +181,10 @@ class MainActivity : ComponentActivity() {
                                     onRename = viewModel::renameDisplay,
                                     onSwitch = viewModel::switchDisplays,
                                     onConfirmChange = viewModel::confirmDisplayChange,
+                                    onKey = {
+                                        viewModel.resetPad?.invoke(true)
+                                        viewModel.sendTransportMessage(it, session)
+                                    },
                                     onClose = { viewModel.setDisplaySheetOpen(false) },
                                     modifier = Modifier.align(Alignment.BottomCenter),
                                 )

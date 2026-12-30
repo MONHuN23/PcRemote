@@ -79,7 +79,8 @@ The tab list works with Chromium browsers such as Brave, Chrome and Edge.
 * **Map of your monitors.** See where the cursor is, plus each monitor's resolution, refresh rate and scaling.
 * **Jump and lock.** Move the cursor to another monitor with one tap, or keep the phone's cursor on one monitor. Your normal mouse stays free.
 * **Brightness.** Adjust each monitor from the phone, if the monitor supports it (DDC/CI).
-* **Switch displays.** Use one screen, change the main display or remove a screen from the Windows desktop. “Turn off” leaves the panel's power controls alone. The PC tries to restore the previous layout after 15 seconds unless you confirm.
+* **Switch displays.** Use one screen, change the main display or remove a screen from the Windows desktop (“Disconnect from desktop”). This leaves the panel's power controls alone. The PC tries to restore the previous layout after 15 seconds unless you confirm.
+* **Bring a window back.** With more than one screen, Displays can move the front window left or right. “Previous app”, “Move window left” and “Move window right” can also be pinned as keyboard shortcuts.
 * **Bring a display back.** Open Settings → Displays → Extend all. Windows may recall an earlier layout. If a screen stays missing, check its power and input, then enable it in Windows Display settings.
 * **Nicknames.** Give monitors names you recognise, such as "Living room TV".
 

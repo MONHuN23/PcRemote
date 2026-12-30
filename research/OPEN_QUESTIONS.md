@@ -84,3 +84,18 @@ For each run record date, build, OS/firmware, relevant client versions, initial 
 | R8-W · Wake | Check firmware, NIC, standby power and network segment. With existing tools test short and overnight S3, explicit S4, hybrid shutdown, S5 and Modern Standby only where available. Repeat locally before remote. | For each supported state record sender, wired/Wi-Fi, requests, successful wakes, tailnet reachable, sign-in needed, health and auth times. Report unsupported and untested states separately, including no relay. |
 | R8-T · TV | Record TCL model, region, firmware, Remote Service version, setup mode, Ethernet/Wi-Fi, network standby, CEC and speaker/eARC output. Pair, forget and re-pair. Test Home, mute, volume, HDMI from Home and another input, TV timer and standby with PC off. | Repeat each action from both relevant states. Verify picture and sound directly. Test wake after 1 min, 30 min and overnight plus full shutdown. Reject a standby action that can wake the TV. Record partial outcomes of TV-first/PC-last trials separately. |
 | R8-S · Codex | Pair the desktop host once. Try sleep and resume with the host running, then try one approved favorite if needed. Record Windows lock and sign-in state. | Switch manually to ChatGPT, close PcRemote and verify a disposable local file edit. No duplicate host or automatic login. |
+
+<a id="r8-d-steps"></a>
+
+### R8-D: what to try for M8.1 (not yet run)
+
+Do this at the PC, with a screen you can always see and the normal mouse in reach. Note pass, fail or not tried for each step.
+
+1. **Before anything else** check that Windows Settings → System → Display (or Win+P → Extend) brings a missing screen back. Write down which one worked.
+2. Write down GPU, cables, scaling, main display and which screens are on.
+3. With two screens extended, open a throwaway window on the TV. From the phone use **Move window left** and **right**, once on a normal and once on a maximized window. Then **Previous app**.
+4. Open Displays, choose the TV, tap **Disconnect from desktop**. Try each of **Revert**, waiting 15 s, and **Keep**.
+5. After Keep with one screen left: is the Displays button still in the header, and Displays still in Settings? Does **Extend all** bring the screen back?
+6. If a screen stays dark or missing, note which case it is: not listed by Windows (missing target), listed but off the desktop (inactive path), TV on another input (wrong input), or panel asleep (panel sleep). Note what brought it back.
+7. If you have them, repeat with two desk screens plus the TV. List the combinations you did not try.
+

@@ -45,7 +45,8 @@ internal fun TopStatusBar(
     Row(Modifier.height(height).fillMaxWidth().padding(start = 12.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         PcStatus(connectionState, currentHost, onOpenConnectionSheet, Modifier.weight(1f))
-        if (connected && (displays.hasChoice || displays.locked != null)) {
+        // Also with one screen: after "Disconnect from desktop" this is the way back.
+        if (connected && (displays.hasList || displays.locked != null)) {
             DisplaysButton(displays, isDisplaysOpen, onToggleDisplays)
         }
         val ink = if (isMediaOpen) OnSelectedBlue else TextPrimary
@@ -103,7 +104,7 @@ private fun DisplaysButton(displays: DisplayUiState, open: Boolean, onClick: () 
                 selected = open
                 contentDescription = when {
                     lock != null -> "Cursor locked to ${lock.label}"
-                    count > 0 -> "$count displays"
+                    count > 0 -> if (count == 1) "1 display" else "$count displays"
                     else -> "Displays"
                 }
             }.padding(horizontal = if (lock != null) 6.dp else 9.dp),

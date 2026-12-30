@@ -26,7 +26,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.pcremote.client.data.KeyboardShortcut
 import com.pcremote.client.protocol.DisplayInfo
+import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.theme.*
 import kotlin.math.max
@@ -90,6 +92,7 @@ internal fun resolveSelectedDisplayId(
  * arranges them), jumps the cursor to one, or locks it there so touchpad flicks can't push it
  * onto another screen. The PC's own mouse is never locked.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DisplaySheet(
     state: DisplayUiState,
@@ -103,6 +106,7 @@ fun DisplaySheet(
     onBrightness: (String, Int) -> Unit = { _, _ -> },
     onSwitch: (String, String?) -> Boolean = { _, _ -> false },
     onConfirmChange: (Boolean) -> Unit = {},
+    onKey: (KeyMessage) -> Boolean = { false },
 ) {
     val haptic = LocalHapticFeedback.current
     val currentHaptics by rememberUpdatedState(hapticsEnabled)
@@ -256,10 +260,12 @@ fun DisplaySheet(
                     }
                 }
 
+                if (state.displays.size > 1) WindowMoves { if (onKey(it)) tick() }
+
                 // Windows display setup (changes ask for confirmation; the PC undoes them after 15 s).
                 val picked = state.displays.firstOrNull { it.id == selectedId }
                 Text("Display setup", style = Detail.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { if (onSwitch("extend_all", null)) tick() }, Modifier.testTag("display_extend_all")) {
                         Text("Extend all")
                     }
@@ -273,10 +279,17 @@ fun DisplaySheet(
                             }
                         }
                         OutlinedButton(onClick = { if (onSwitch("disable", picked.id)) tick() }, Modifier.testTag("display_disable")) {
-                            Text("Turn off")
+                            Text("Disconnect from desktop")
                         }
                     }
                 }
+                Text(
+                    "These change the Windows layout only, not a screen's power. Extend all may bring back just " +
+                        "the last extended layout. If a screen is missing, use Windows display settings on the PC.",
+                    Modifier.testTag("display_setup_hint"),
+                    color = TextSecondary,
+                    style = Detail.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                )
 
             }
         }
@@ -390,6 +403,27 @@ private fun DisplayMap(
             }
         }
     }
+}
+
+/** The same two moves as the keyboard shortcuts. The PC never says where the window went. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WindowMoves(send: (KeyMessage) -> Unit) {
+    Text("Front window", style = Detail.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (move in listOf(KeyboardShortcut.MOVE_WINDOW_LEFT, KeyboardShortcut.MOVE_WINDOW_RIGHT)) {
+            OutlinedButton(
+                onClick = { send(move.message) },
+                modifier = Modifier.testTag("display_${move.name.lowercase()}"),
+                enabled = !LocalBlocked.current,
+            ) { Text(move.label) }
+        }
+    }
+    Text(
+        "Moves the window that is in front on the PC. Check where it landed.",
+        color = TextSecondary,
+        style = Detail.copy(fontSize = 12.sp, lineHeight = 17.sp),
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

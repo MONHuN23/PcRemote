@@ -117,7 +117,8 @@ data class DisplayUiState(
     val resultCount: Int = 0,
 ) {
     /** More than one display: worth a button in the top bar. */
-    val hasChoice: Boolean get() = supported && available && displays.size > 1
+    val hasList: Boolean get() = supported && available && displays.isNotEmpty()
+    val hasChoice: Boolean get() = hasList && displays.size > 1
     val lockedDisplay: DisplayInfo? get() = displays.firstOrNull { it.id == locked }
 }
 

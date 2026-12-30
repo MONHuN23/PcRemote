@@ -517,6 +517,23 @@ def test_win_modifier_is_extended_lwin() -> None:
                               vk(0x5B, up=True, ext=True)]]
 
 
+@pytest.mark.parametrize("key,modifiers,expected", [
+    # Previous app
+    ("tab", ["alt"], [vk(0x12), vk(0x09), vk(0x09, up=True), vk(0x12, up=True)]),
+    # Move window left / right
+    ("left", ["win", "shift"], [vk(0x5B, ext=True), vk(0x10), vk(0x25, ext=True),
+                                vk(0x25, up=True, ext=True), vk(0x10, up=True),
+                                vk(0x5B, up=True, ext=True)]),
+    ("right", ["win", "shift"], [vk(0x5B, ext=True), vk(0x10), vk(0x27, ext=True),
+                                 vk(0x27, up=True, ext=True), vk(0x10, up=True),
+                                 vk(0x5B, up=True, ext=True)]),
+])
+def test_window_recovery_shortcuts_release_in_reverse(key, modifiers, expected) -> None:
+    c, u = make()
+    c.send_key(key, modifiers)
+    assert u.key_batches == [expected]
+
+
 @pytest.mark.parametrize("key,code", [("enter", 0x0D), ("backspace", 0x08)])
 def test_plain_enter_and_backspace(key: str, code: int) -> None:
     c, u = make()

@@ -193,7 +193,7 @@ fun SettingsSheetContent(
                     Text("Targeting unavailable on this PC.", color = TextSecondary, style = Detail)
                 if (uiState.displays.supported) {
                     val summary = uiState.displays.lockedDisplay?.let { "Cursor locked to ${it.label}" }
-                        ?: "${uiState.displays.displays.size} displays"
+                        ?: uiState.displays.displays.size.let { if (it == 1) "1 display" else "$it displays" }
                     PreferenceRow("Displays", summary,
                         Modifier.testTag("btn_open_displays").clickable(role = Role.Button, onClick = onOpenDisplays)) {
                         Icon(Icons.Default.ChevronRight, null, tint = TextSecondary)
