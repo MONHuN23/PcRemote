@@ -29,8 +29,10 @@ import com.pcremote.client.protocol.ClipboardResultMessage
 import com.pcremote.client.protocol.ConfigMessage
 import com.pcremote.client.protocol.DisplayChangeDetail
 import com.pcremote.client.protocol.DisplayInfo
+import com.pcremote.client.protocol.DisplayProfile
 import com.pcremote.client.protocol.ConfirmDisplayChangeMessage
 import com.pcremote.client.protocol.DisplayChangePendingMessage
+import com.pcremote.client.protocol.DisplaySetupMessage
 import com.pcremote.client.protocol.DisplaysMessage
 import com.pcremote.client.protocol.SetDisplayConfigMessage
 import com.pcremote.client.protocol.ErrorMessage
@@ -60,6 +62,10 @@ import com.pcremote.client.protocol.TimerStateMessage
 import com.pcremote.client.ui.media.autoJumpPreview
 import com.pcremote.client.ui.media.jumpRows
 import com.pcremote.client.ui.controls.ControlsPage
+import com.pcremote.client.ui.display.DEFAULT_SAVED
+import com.pcremote.client.ui.display.DisplayPage
+import com.pcremote.client.ui.display.DisplaySetupLink
+import com.pcremote.client.ui.display.DisplaySetupState
 import com.pcremote.client.ui.power.PowerStage
 import com.pcremote.client.ui.apps.AppsLink
 import com.pcremote.client.ui.apps.AppsUiState
@@ -138,6 +144,8 @@ data class DisplayUiState(
     val lastDetail: String? = null,
     /** The display change [lastResult] is about. */
     val lastAction: String? = null,
+    /** The profile whose default primary display Keep changes, too. */
+    val newDefaultFor: String? = null,
     /** A display change was sent and the PC hasn't answered yet: the action. */
     val switching: String? = null,
     /**
@@ -217,6 +225,7 @@ data class UiState(
     /** Displays or Settings was opened from Controls: Back returns there. */
     val fromControls: Boolean = false,
     val displays: DisplayUiState = DisplayUiState(),
+    val displaySetup: DisplaySetupState = DisplaySetupState(),
     val power: PowerUiState = PowerUiState(),
     val timer: TimerUiState = TimerUiState(),
     val apps: AppsUiState = AppsUiState(),
@@ -285,6 +294,12 @@ class RemoteViewModel(
         update = { apps -> _uiState.update { it.copy(apps = apps) } },
         // The Controls panel shows it until the next try.
         failed = { if (!_uiState.value.isControlsSheetOpen) _videoFeedback.tryEmit(it) },
+    )
+
+    private val displaySetupLink = DisplaySetupLink(
+        viewModelScope, { sendTransportMessage(it) }, { _uiState.value.displaySetup },
+        update = { setup -> _uiState.update { it.copy(displaySetup = setup) } },
+        notify = { _videoFeedback.tryEmit(it) },
     )
 
     fun dragLockChanged(active: Boolean) {
@@ -565,6 +580,7 @@ class RemoteViewModel(
                 if (changed) {
                     timerLink.sessionChanged(connected)
                     appsLink.sessionChanged(connected)
+                    displaySetupLink.sessionChanged(connected, _uiState.value.isDisplaySheetOpen)
                     showPins()
                 }
                 updateMediaPolling()
@@ -647,6 +663,9 @@ class RemoteViewModel(
                 }
                 if (msg is DisplaysMessage) {
                     onDisplays(msg)
+                }
+                if (msg is DisplaySetupMessage) {
+                    displaySetupLink.onSetup(msg)
                 }
                 if (msg is DisplayChangePendingMessage) {
                     onDisplayChangePending(msg)
@@ -816,7 +835,8 @@ class RemoteViewModel(
             restoreMediaSessionId = null
             reportedDisplays = emptyList()
             _uiState.update {
-                it.copy(media = MediaUiState(), displays = DisplayUiState(), power = PowerUiState(), timer = TimerUiState(), apps = AppsUiState(),
+                it.copy(media = MediaUiState(), displays = DisplayUiState(), displaySetup = DisplaySetupState(),
+                    power = PowerUiState(), timer = TimerUiState(), apps = AppsUiState(),
                     isKeyboardSheetOpen = false,
                     isMediaSheetOpen = false, isDisplaySheetOpen = false, isControlsSheetOpen = false, fromControls = false,
                     clipboardAvailable = false)
@@ -853,7 +873,8 @@ class RemoteViewModel(
             candidatePin = latestSettings.savedPin.takeIf { _uiState.value.localHost != null }
             _uiState.update {
                 it.copy(currentHost = it.localHost, currentPort = it.localPort, onRemote = false, remoteIp = null,
-                    errorMessage = null, media = MediaUiState(), displays = DisplayUiState(), timer = TimerUiState(), apps = AppsUiState())
+                    errorMessage = null, media = MediaUiState(), displays = DisplayUiState(), displaySetup = DisplaySetupState(),
+                    timer = TimerUiState(), apps = AppsUiState())
             }
         }
         viewModelScope.launch { settingsStore.forgetRemote() }
@@ -1036,6 +1057,12 @@ class RemoteViewModel(
     fun openDisplaysFromControls() {
         setDisplaySheetOpen(true)
         _uiState.update { it.copy(fromControls = it.isDisplaySheetOpen) }
+    }
+
+    /** Back to the desk: shows the saved Desktop profile, which the user then tries. */
+    fun openDesktopFromControls() {
+        openDisplaysFromControls()
+        openDisplayProfiles(DisplayProfile.DESKTOP)
     }
 
     fun openSettingsFromControls() {
@@ -1404,6 +1431,7 @@ class RemoteViewModel(
                 isControlsSheetOpen = it.isControlsSheetOpen && !open,
                 fromControls = false,
                 power = it.power.closed(),
+                displaySetup = it.displaySetup.copy(page = DisplayPage.DISPLAYS, preview = null),
                 displays = if (open) {
                     it.displays.copy(loading = it.displays.displays.isEmpty(), lastResult = null, lastDetail = null)
                 } else {
@@ -1413,6 +1441,7 @@ class RemoteViewModel(
         }
         if (open && _uiState.value.displays.supported) {
             sendTransportMessage(GetDisplaysMessage) // fresh list: a TV may have been switched on
+            displaySetupLink.refresh()
         }
     }
 
@@ -1497,16 +1526,29 @@ class RemoteViewModel(
     fun refreshDisplays() {
         if (sendTransportMessage(GetDisplaysMessage)) {
             _uiState.update { it.copy(displays = it.displays.copy(loading = true, lastResult = null, lastDetail = null)) }
+            displaySetupLink.refresh()
         }
     }
 
-    /** Switch the Windows display setup; the PC reverts it unless [confirmDisplayChange] follows. */
-    fun switchDisplays(action: String, id: String? = null): Boolean {
+    /**
+     * Switch the Windows display setup; the PC reverts it unless [confirmDisplayChange] follows.
+     * [primary] is for `profile` only: another primary display than the profile's own.
+     */
+    fun switchDisplays(action: String, id: String? = null, primary: String? = null): Boolean {
         val d = _uiState.value.displays
         if (!d.supported || !d.available || !d.canSwitch || d.pendingRevertSeconds != null || d.switching != null) return false
-        if (!sendTransportMessage(SetDisplayConfigMessage(action, id))) return false
+        val setup = _uiState.value.displaySetup
+        val fromSetup = action == "enable" || action == "profile"
+        if (fromSetup && !setup.ready) return false
+        if (!sendTransportMessage(SetDisplayConfigMessage(action, id, setup.setup?.revision.takeIf { fromSetup }, primary))) return false
         lateAnswer = false
-        _uiState.update { it.copy(displays = it.displays.copy(switching = action, lastResult = null, lastDetail = null)) }
+        _uiState.update {
+            it.copy(
+                displaySetup = it.displaySetup.copy(preview = null),
+                displays = it.displays.copy(switching = action, lastResult = null, lastDetail = null,
+                    newDefaultFor = setup.profiles.find { p -> primary != null && p.id == id }?.name),
+            )
+        }
         switchTimeout?.cancel()
         switchTimeout = viewModelScope.launch {
             delay(DISPLAY_CHANGE_TIMEOUT_MS)
@@ -1514,6 +1556,36 @@ class RemoteViewModel(
         }
         return true
     }
+
+    /** The profiles, with the [preview] of one of them once the PC has told what it looks like now. */
+    fun openDisplayProfiles(preview: String? = null) {
+        val state = _uiState.value
+        if (!state.isDisplaySheetOpen || !state.displaySetup.offered) return
+        _uiState.update { it.copy(displaySetup = it.displaySetup.copy(page = DisplayPage.PROFILES, preview = preview)) }
+        if (!state.displaySetup.ready && !state.displaySetup.loading) displaySetupLink.refresh()
+    }
+
+    /** null closes the preview. */
+    fun previewProfile(id: String?) =
+        _uiState.update { it.copy(displaySetup = it.displaySetup.copy(preview = id)) }
+
+    /** One page up; from the first one back to where the panel was opened. */
+    fun displaysBack() {
+        val state = _uiState.value
+        when {
+            state.displaySetup.page == DisplayPage.PROFILES ->
+                _uiState.update { it.copy(displaySetup = it.displaySetup.copy(page = DisplayPage.DISPLAYS, preview = null)) }
+            state.fromControls -> openControls()
+            else -> setDisplaySheetOpen(false)
+        }
+    }
+
+    fun saveProfile(name: String, id: String?, primary: String?, capture: Boolean) =
+        displaySetupLink.save(name, id, primary, capture)
+
+    fun deleteProfile(id: String) = displaySetupLink.delete(id)
+
+    fun refreshDisplaySetup() = displaySetupLink.refresh()
 
     /** Keep the changed layout, or undo it right now. The PC's answer ends the countdown. */
     fun confirmDisplayChange(keep: Boolean) {
@@ -1539,6 +1611,7 @@ class RemoteViewModel(
                 power = it.power.closed(),
                 displays = it.displays.withoutTrial().copy(switching = null, lastResult = null, lastDetail = null,
                     note = null, pendingRevertSeconds = secondsLeft(total)),
+                displaySetup = it.displaySetup.copy(preview = null),
             )
         }
         revertCountdown = viewModelScope.launch {
@@ -1560,7 +1633,8 @@ class RemoteViewModel(
         _uiState.update {
             it.copy(displays = it.displays.withoutTrial().copy(switching = null, lastResult = "failed",
                 lastDetail = DisplayChangeDetail.UNVERIFIED, note = DisplayChangeDetail.UNVERIFIED,
-                resultCount = it.displays.resultCount + 1))
+                newDefaultFor = null, resultCount = it.displays.resultCount + 1),
+                displaySetup = it.displaySetup.copy(page = DisplayPage.DISPLAYS)) // where the way out is
         }
         sendTransportMessage(GetDisplaysMessage)
     }
@@ -1586,15 +1660,27 @@ class RemoteViewModel(
                 lateAnswer = msg.result == "reverted"
             }
         }
-        if (msg.result != null && msg.result != "ok") switchTimeout?.cancel()
+        // "ok" can belong to a jump. It ends a profile only where the PC had just its default to save.
+        val saved = msg.result == "ok" && before.switching == "profile" && before.newDefaultFor != null
+        if (saved) detail = DEFAULT_SAVED
+        val answered = saved || (msg.result != null && msg.result != "ok")
+        if (answered) switchTimeout?.cancel()
         _uiState.update {
             val d = if (finished) it.displays.withoutTrial() else it.displays
-            it.copy(displays = d.copy(
-                note = lasting,
-                switching = d.switching.takeIf { msg.result == null || msg.result == "ok" },
-                pendingListed = d.pendingListed || (d.pendingRevertSeconds != null && msg.result == "pending"),
-            ))
+            it.copy(
+                displays = d.copy(
+                    note = lasting,
+                    switching = d.switching.takeIf { !answered },
+                    newDefaultFor = d.newDefaultFor.takeIf { !answered || msg.result == "pending" },
+                    pendingListed = d.pendingListed || (d.pendingRevertSeconds != null && msg.result == "pending"),
+                ),
+                // Only the list of displays says what is wrong, and has a way out.
+                displaySetup = if (lasting == null || lasting == DisplayChangeDetail.TEMPORARY) it.displaySetup
+                    else it.displaySetup.copy(page = DisplayPage.DISPLAYS, preview = null),
+            )
         }
+        val changeOver = finished || (before.switching != null && answered && msg.result != "pending")
+        if (changeOver && _uiState.value.isDisplaySheetOpen) displaySetupLink.refresh()
         val result = msg.result.takeUnless { answeredTooLate }
         if (!msg.available && msg.result == "failed" && before.displays.isNotEmpty()) {
             _uiState.update { it.copy(displays = it.displays.copy(loading = false, lastResult = "failed",

@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.pcremote.client.protocol.DisplayChangeDetail
 import com.pcremote.client.protocol.DisplayInfo
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.theme.*
@@ -39,10 +40,13 @@ internal fun DisplayTrialDialog(state: DisplayUiState, onAnswer: (Boolean) -> Un
                     Arrangement.spacedBy(if (short) 6.dp else 12.dp)) {
                     Text("Keep this display setup?", Modifier.semantics { heading() }, style = Headline)
                     if (state.pendingListed && state.displays.isNotEmpty()) {
-                        if (!short) TrialMap(state.displays)
+                        if (!short) LayoutMap(state.displays, "New arrangement", "display_trial_map")
                         Text(listOfNotNull(
                             state.displays.firstOrNull { it.primary }?.let { "Primary · ${it.label}" },
                             "${state.displays.size} active",
+                            "Windows chose other sizes or positions than the profile has."
+                                .takeIf { state.lastResult == "pending" && state.lastDetail == DisplayChangeDetail.ADJUSTED },
+                            state.newDefaultFor?.let { "Keep also makes it the primary display of $it." },
                         ).joinToString("\n"), Modifier.testTag("display_trial_summary"), TextSecondary, style = Detail)
                     }
                     Text("Check the screens before keeping. If the picture is missing, wait for the previous setup.",
@@ -70,14 +74,14 @@ internal fun DisplayTrialDialog(state: DisplayUiState, onAnswer: (Boolean) -> Un
     }
 }
 
-/** The new arrangement, only to look at. The bar marks the primary display. */
+/** An arrangement, only to look at. The bar marks the primary display. */
 @Composable
-private fun TrialMap(displays: List<DisplayInfo>) {
+internal fun LayoutMap(displays: List<DisplayInfo>, what: String, tag: String) {
     val primary = displays.firstOrNull { it.primary }?.label
     Layout(
         modifier = Modifier.fillMaxWidth().background(OledBackground, RoundedCornerShape(12.dp)).padding(10.dp)
-            .height(88.dp).testTag("display_trial_map").clearAndSetSemantics {
-                contentDescription = "New arrangement: " + displays.joinToString(", ") { it.label } +
+            .height(88.dp).testTag(tag).clearAndSetSemantics {
+                contentDescription = "$what: " + displays.joinToString(", ") { it.label } +
                     if (primary != null) ". $primary is the primary display" else ""
             },
         content = {

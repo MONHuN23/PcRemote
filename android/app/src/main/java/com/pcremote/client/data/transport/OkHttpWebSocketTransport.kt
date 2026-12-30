@@ -7,6 +7,7 @@ import com.pcremote.client.protocol.AppResultMessage
 import com.pcremote.client.protocol.AppsStateMessage
 import com.pcremote.client.protocol.AuthOkMessage
 import com.pcremote.client.protocol.ClientMessage
+import com.pcremote.client.protocol.DisplaySetupMessage
 import com.pcremote.client.protocol.DisplaysMessage
 import com.pcremote.client.protocol.ErrorMessage
 import com.pcremote.client.protocol.FocusMessage
@@ -448,6 +449,7 @@ class OkHttpWebSocketTransport(
                             power = msg.power.mapNotNull(PowerAction::of).distinct(),
                             timer = msg.timer?.mapNotNull(TimerAction::of)?.distinct(),
                             apps = msg.apps,
+                            displaySetup = msg.displaySetup,
                         )
                         startPingLocked(webSocket)
                     }
@@ -456,7 +458,7 @@ class OkHttpWebSocketTransport(
 
                     is ClipboardResultMessage, is FocusMessage, is MediaStateMessage,
                     is MediaTabsMessage, is DisplaysMessage, is PowerResultMessage, is LockStateMessage,
-                    is TimerStateMessage, is AppsStateMessage, is AppResultMessage,
+                    is TimerStateMessage, is AppsStateMessage, is AppResultMessage, is DisplaySetupMessage,
                     is com.pcremote.client.protocol.DisplayChangePendingMessage -> Unit
                 }
                 _incomingMessages.tryEmit(gen to msg)

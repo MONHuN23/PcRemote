@@ -40,8 +40,10 @@ import com.pcremote.client.ui.*
 import com.pcremote.client.ui.connection.ConnectionSheet
 import com.pcremote.client.ui.connection.SettingsSheet
 import com.pcremote.client.ui.controls.ControlsSheet
+import com.pcremote.client.ui.display.DisplayPage
 import com.pcremote.client.ui.display.DisplaySheet
 import com.pcremote.client.ui.display.DisplayTrialDialog
+import com.pcremote.client.ui.display.ProfilesSheet
 import com.pcremote.client.ui.keyboard.KeyboardSheet
 import com.pcremote.client.ui.media.MediaSheet
 import com.pcremote.client.ui.power.PowerStage
@@ -145,10 +147,7 @@ class MainActivity : ComponentActivity() {
                         CardBackHandler(
                             uiState, onKeyboardClose = { viewModel.setKeyboardSheetOpen(false) },
                             onMediaClose = { viewModel.setMediaSheetOpen(false) },
-                            onDisplayClose = {
-                                if (uiState.fromControls) viewModel.openControls()
-                                else viewModel.setDisplaySheetOpen(false)
-                            },
+                            onDisplayClose = viewModel::displaysBack,
                             onControlsBack = viewModel::controlsBack,
                         )
                         key(session) {
@@ -198,7 +197,22 @@ class MainActivity : ComponentActivity() {
                                 },
                             )
 
-                            if (uiState.isDisplaySheetOpen) {
+                            val profiles = session != null && uiState.displaySetup.offered &&
+                                uiState.displaySetup.page == DisplayPage.PROFILES
+                            if (uiState.isDisplaySheetOpen && profiles) {
+                                ProfilesSheet(
+                                    state = uiState.displaySetup,
+                                    displays = uiState.displays,
+                                    onSwitch = viewModel::switchDisplays,
+                                    onPreview = viewModel::previewProfile,
+                                    onSave = viewModel::saveProfile,
+                                    onDelete = viewModel::deleteProfile,
+                                    onRefresh = viewModel::refreshDisplaySetup,
+                                    onBack = viewModel::displaysBack,
+                                    onClose = { viewModel.setDisplaySheetOpen(false) },
+                                    modifier = Modifier.align(Alignment.BottomCenter),
+                                )
+                            } else if (uiState.isDisplaySheetOpen) {
                                 DisplaySheet(
                                     connected = session != null,
                                     onBrightness = viewModel::setBrightness,
@@ -207,7 +221,7 @@ class MainActivity : ComponentActivity() {
                                     onJump = viewModel::jumpToDisplay,
                                     onLock = viewModel::setDisplayLock,
                                     onRename = viewModel::renameDisplay,
-                                    onSwitch = viewModel::switchDisplays,
+                                    onSwitch = { action, id -> viewModel.switchDisplays(action, id) },
                                     onRefresh = viewModel::refreshDisplays,
                                     onKey = {
                                         viewModel.resetPad?.invoke(true)
@@ -216,6 +230,8 @@ class MainActivity : ComponentActivity() {
                                     onClose = { viewModel.setDisplaySheetOpen(false) },
                                     modifier = Modifier.align(Alignment.BottomCenter),
                                     onBack = if (uiState.fromControls) viewModel::openControls else null,
+                                    setup = uiState.displaySetup,
+                                    onProfiles = { viewModel.openDisplayProfiles() },
                                 )
                             }
 
@@ -251,6 +267,7 @@ class MainActivity : ComponentActivity() {
                                     onOpenApp = viewModel::openApp,
                                     onFavorites = viewModel::setFavorites,
                                     onRefreshApps = viewModel::refreshApps,
+                                    onDesktop = if (uiState.displaySetup.offered) viewModel::openDesktopFromControls else null,
                                 )
                             }
                         }

@@ -307,12 +307,42 @@ data class FocusDisplayMessage(
  * Change the Windows display setup (M5.3). [action]: `only` (just [id] stays on), `extend_all`
  * (every connected display on; no [id]), `set_primary`, `disable`. The PC undoes the change
  * after 15 s unless [ConfirmDisplayChangeMessage] arrives.
+ *
+ * Only for a PC that sent [AuthOkMessage.displaySetup]: `enable` (turns on [id], a display that is
+ * off) and `profile` (exactly the displays of the profile [id], with [primary] or its own). Both
+ * name the [revision] the user was looking at.
  */
 @Serializable
 @SerialName("set_display_config")
 data class SetDisplayConfigMessage(
     val action: String,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val id: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val revision: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val primary: String? = null,
+) : ClientMessage
+
+/** Only for a PC that sent [AuthOkMessage.displaySetup], like the two below; answered with [DisplaySetupMessage]. */
+@Serializable
+@SerialName("display_setup_get")
+data class DisplaySetupGetMessage(@SerialName("request_id") val requestId: String) : ClientMessage
+
+/** A new profile ([id] = null) or a changed one. [capture] saves the layout that is on now; a new one needs it. */
+@Serializable
+@SerialName("display_profile_save")
+data class DisplayProfileSaveMessage(
+    @SerialName("request_id") val requestId: String,
+    val revision: String,
+    val name: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val id: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val primary: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val capture: Boolean = false,
+) : ClientMessage
+
+@Serializable
+@SerialName("display_profile_delete")
+data class DisplayProfileDeleteMessage(
+    @SerialName("request_id") val requestId: String,
+    val id: String,
 ) : ClientMessage
 
 /** Keep ([keep] = true) or undo right now the display change that is waiting for confirmation. */
@@ -454,6 +484,9 @@ data class AuthOkMessage(
     /** May this phone open the PC's approved apps; null: this PC has none for us. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val apps: Boolean? = null,
+    /** The PC lists displays that are off and keeps display profiles. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("display_setup") val displaySetup: Boolean = false,
 ) : ServerMessage
 
 @Serializable
@@ -713,6 +746,8 @@ data class DisplayChangePendingMessage(
 
 /** Values of [DisplaysMessage.changeDetail]. The last three stay until they are no longer true. */
 object DisplayChangeDetail {
+    /** Comes with "pending": the right displays, but Windows chose other sizes or positions. */
+    const val ADJUSTED = "adjusted"
     const val EXPIRED = "expired"
     const val SCREENS_CHANGED = "screens_changed"
     const val TEMPORARY = "temporary"
@@ -742,4 +777,61 @@ data class DisplaysMessage(
     /** False when the PC doesn't let this connection change its display setup (remote route). */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("can_switch") val canSwitch: Boolean = true,
+) : ServerMessage
+
+/** One connected display, on or off. Position and size are null when the PC doesn't know them. */
+@Serializable
+data class DisplayTarget(
+    val id: String,
+    val name: String,
+    val nickname: String? = null,
+    /** active | available (off, can be turned on) | busy | ambiguous */
+    val state: String,
+    val primary: Boolean = false,
+    val x: Int? = null,
+    val y: Int? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+) {
+    val label: String get() = nickname ?: name
+}
+
+@Serializable
+data class ProfilePlace(val id: String, val x: Int, val y: Int, val width: Int, val height: Int)
+
+/** A saved set of displays. [displays] is what applying it would turn on. */
+@Serializable
+data class DisplayProfile(
+    /** "all" always exists and can't be deleted; "desktop" is the one the Desktop shortcut opens. */
+    val id: String,
+    val name: String,
+    /** ready | missing | ambiguous | busy; only a ready one can be applied */
+    val state: String,
+    val active: Boolean = false,
+    val primary: String? = null,
+    val displays: List<ProfilePlace> = emptyList(),
+    /** Names of its displays that can't be used now. */
+    val missing: List<String> = emptyList(),
+) {
+    val ready: Boolean get() = state == "ready" && displays.isNotEmpty()
+
+    companion object {
+        const val ALL = "all"
+        const val DESKTOP = "desktop"
+        const val MAX_NAME_LENGTH = 30
+    }
+}
+
+/** Reply to [DisplaySetupGetMessage], [DisplayProfileSaveMessage] and [DisplayProfileDeleteMessage]. */
+@Serializable
+@SerialName("display_setup")
+data class DisplaySetupMessage(
+    @SerialName("request_id") val requestId: String,
+    val available: Boolean,
+    /** null for a plain question */
+    val result: String? = null,
+    /** Stands for exactly this answer: a change names it, and the PC refuses if anything moved on. */
+    val revision: String = "",
+    val targets: List<DisplayTarget> = emptyList(),
+    val profiles: List<DisplayProfile> = emptyList(),
 ) : ServerMessage

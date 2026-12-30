@@ -74,6 +74,8 @@ internal fun ControlsSheet(
     /** The visible favorites in their new order. */
     onFavorites: (List<String>) -> Unit = {},
     onRefreshApps: () -> Unit = {},
+    /** Opens the preview of the PC's Desktop profile; null: this PC has no profiles for us. */
+    onDesktop: (() -> Unit)? = null,
 ) {
     // A page that the PC no longer offers falls back to the list.
     val shown = when (page) {
@@ -108,7 +110,7 @@ internal fun ControlsSheet(
                 if (timer.running != null && timer.stale != timerReachable) {
                     TimerCard(timer, timerClock, onEdit = { openTimer(true) }, onCancelTimer)
                 }
-                Home(connected, status, displays, power, timer, apps, onOpenApp, onPage, onOpenDisplays, onOpenSettings, onConnect)
+                Home(connected, status, displays, power, timer, apps, onOpenApp, onPage, onOpenDisplays, onDesktop, onOpenSettings, onConnect)
             }
             ControlsPage.APPS -> AppsPanel(apps, onOpenApp, { onPage(ControlsPage.FAVORITES) }, onRefreshApps)
             ControlsPage.FAVORITES -> FavoritesPanel(apps, onFavorites)
@@ -135,6 +137,7 @@ private fun Home(
     onOpenApp: (AppInfo) -> Unit,
     onPage: (ControlsPage) -> Unit,
     onOpenDisplays: () -> Unit,
+    onDesktop: (() -> Unit)?,
     onOpenSettings: () -> Unit,
     onConnect: () -> Unit,
 ) {
@@ -155,6 +158,9 @@ private fun Home(
                 add { Tile("Windows", Glyphs.Windows, it.testTag("controls_windows")) { onPage(ControlsPage.WINDOWS) } }
             }
             Pairs(tiles)
+            if (onDesktop != null) {
+                Entry("Desktop", "Back to the saved desk layout", Icons.Default.DesktopWindows, "controls_desktop", onDesktop)
+            }
             if (power.isNotEmpty()) {
                 Entry(if (timer.actions != null) "Power & timer" else "Power",
                     if (timer.actions != null) "Now or later" else "Lock, sleep, restart, shut down",

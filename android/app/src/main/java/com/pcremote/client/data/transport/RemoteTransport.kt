@@ -24,6 +24,8 @@ sealed interface ConnectionState {
         val timer: List<TimerAction>? = null,
         /** May this phone open the PC's approved apps; null = this PC has none for us. */
         val apps: Boolean? = null,
+        /** The PC lists displays that are off and keeps display profiles. */
+        val displaySetup: Boolean = false,
     ) : ConnectionState
     data class PinRequired(
         val hostname: String? = null,

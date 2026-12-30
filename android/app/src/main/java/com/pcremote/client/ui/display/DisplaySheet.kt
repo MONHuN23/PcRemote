@@ -56,6 +56,7 @@ fun displayResultHint(result: String?, detail: String? = null, action: String? =
             "The screens changed in the meantime. The PC went back to the previous display setup."
         result == "reverted" -> "Back to the previous display setup."
         action == "extend_all" -> "Windows changed nothing. A connected screen can still be off."
+        action == "profile" -> "This layout is already on."
         else -> "Nothing to change."
     }
     "failed" -> when (detail) {
@@ -63,7 +64,10 @@ fun displayResultHint(result: String?, detail: String? = null, action: String? =
         DisplayChangeDetail.UNVERIFIED -> "Display setup unverified. Check the picture on the PC."
         else -> "The PC couldn't complete the display action. Try again."
     }
-    "not_found" -> "That display is gone (switched off?). The list is up to date now."
+    "ok" -> if (detail == DEFAULT_SAVED) "Default primary display saved." else null
+    "stale" -> "The displays changed in the meantime. Look at the list, then try again."
+    "not_found" -> if (action == "profile") "That profile can’t be used any more. The list is up to date now."
+        else "That display is gone (switched off?). The list is up to date now."
     "unsupported" -> "The PC can't rename this display."
     "unavailable" -> "This PC can't list its displays."
     "last_display" -> "At least one display has to stay on."
@@ -71,6 +75,20 @@ fun displayResultHint(result: String?, detail: String? = null, action: String? =
     "not_allowed" -> "The PC doesn't allow that over Tailscale."
     "busy" -> "The last display change isn't finished yet."
     else -> null
+}
+
+/** [displayResultHint], for as long as it takes to read it. */
+@Composable
+internal fun displayNotice(state: DisplayUiState): String? {
+    val result = displayResultHint(state.lastResult, state.lastDetail, state.lastAction)
+    var shown by remember(result, state.resultCount) { mutableStateOf(result) }
+    val timeout = androidx.compose.ui.platform.LocalAccessibilityManager.current
+        ?.calculateRecommendedTimeoutMillis(4000L, containsText = true) ?: 4000L
+    LaunchedEffect(result, state.resultCount) {
+        kotlinx.coroutines.delay(timeout)
+        shown = null
+    }
+    return shown
 }
 
 /** What is wrong with the PC's displays now, and the way out on the PC itself. */
@@ -136,6 +154,8 @@ fun DisplaySheet(
     onKey: (KeyMessage) -> Boolean = { false },
     /** Set when the panel was opened from Controls. */
     onBack: (() -> Unit)? = null,
+    setup: DisplaySetupState = DisplaySetupState(),
+    onProfiles: () -> Unit = {},
 ) {
     val haptic = LocalHapticFeedback.current
     val currentHaptics by rememberUpdatedState(hapticsEnabled)
@@ -168,14 +188,7 @@ fun DisplaySheet(
         if (currentHaptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
 
-    val result = displayResultHint(state.lastResult, state.lastDetail, state.lastAction)
-    var error by remember(result, state.resultCount) { mutableStateOf(result) }
-    val timeout = androidx.compose.ui.platform.LocalAccessibilityManager.current
-        ?.calculateRecommendedTimeoutMillis(4000L, containsText = true) ?: 4000L
-    LaunchedEffect(result, state.resultCount) {
-        kotlinx.coroutines.delay(timeout)
-        error = null
-    }
+    val error = displayNotice(state)
     BoxWithConstraints(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
         val short = maxHeight < 480.dp
         val numbered = state.displays.size > 1
@@ -243,6 +256,7 @@ fun DisplaySheet(
                 if (connected && state.loading && state.supported) CircularProgressIndicator(Modifier.size(16.dp))
                 Text(message, Modifier.testTag("display_message"))
             } else {
+                if (setup.offered) ProfilesEntry(setup, onProfiles)
                 Text(
                     "Tap a display to select it. Jump moves the cursor; Lock limits pointer movement.",
                     Modifier.testTag("display_helper_text"),
@@ -289,6 +303,16 @@ fun DisplaySheet(
                                 editingDisplayId = display.id
                             },
                         )
+                    }
+                }
+
+                if (setup.off.isNotEmpty()) {
+                    Text("Connected · outside desktop", Modifier.testTag("display_off").semantics { heading() },
+                        style = Detail.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)
+                    for (target in setup.off) {
+                        OffDisplay(target, state.switching == null && setup.ready && !LocalBlocked.current) {
+                            if (onSwitch("enable", target.id)) tick()
+                        }
                     }
                 }
 

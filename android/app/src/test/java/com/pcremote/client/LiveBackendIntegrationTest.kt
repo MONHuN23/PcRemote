@@ -10,6 +10,10 @@ import com.pcremote.client.data.transport.RemoteTarget
 import com.pcremote.client.data.UdpDiscoveryClient
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.OkHttpWebSocketTransport
+import com.pcremote.client.protocol.DisplayProfileDeleteMessage
+import com.pcremote.client.protocol.DisplayProfileSaveMessage
+import com.pcremote.client.protocol.DisplaySetupMessage
+import com.pcremote.client.protocol.DisplaySetupGetMessage
 import com.pcremote.client.protocol.ClickMessage
 import com.pcremote.client.protocol.ClipboardGetMessage
 import com.pcremote.client.protocol.ClipboardSetMessage
@@ -296,6 +300,49 @@ class LiveBackendIntegrationTest {
                 assertNull(outcome.changeDetail)
                 assertEquals(left, outcome.displays.size)
             }
+            // Display profiles: saved, tried, undone, kept with another primary display, and deleted again.
+            assertTrue(connected.displaySetup)
+            suspend fun setupReply(id: String, command: ClientMessage): DisplaySetupMessage {
+                val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(5_000L) {
+                        transport.incomingMessages.filterIsInstance<DisplaySetupMessage>().first { it.requestId == id }
+                    }
+                }
+                assertTrue(transport.send(command))
+                return reply.await()
+            }
+            suspend fun tried(action: String, id: String, setup: DisplaySetupMessage, keep: Boolean, primary: String? = null): DisplaysMessage {
+                val trial = displayReply(SetDisplayConfigMessage(action, id, setup.revision, primary))
+                assertEquals("pending", trial.result)
+                val outcome = displayReply(ConfirmDisplayChangeMessage(keep))
+                assertEquals(if (keep) "confirmed" else "reverted", outcome.result)
+                return if (keep) trial else outcome
+            }
+            val whole = setupReply("p1", DisplaySetupGetMessage("p1"))
+            assertTrue(whole.available && whole.result == null)
+            assertEquals(3, whole.targets.count { it.state == "active" })
+            assertEquals(listOf("all"), whole.profiles.filter { it.active }.map { it.id })
+            assertEquals(2, tried("disable", tv.id, whole, keep = true).displays.size)
+            assertEquals("stale", displayReply(SetDisplayConfigMessage("profile", "all", whole.revision)).result)
+            val without = setupReply("p2", DisplaySetupGetMessage("p2"))
+            assertEquals("available", without.targets.single { it.id == tv.id }.state)
+            val saved = setupReply("p3", DisplayProfileSaveMessage("p3", without.revision, "Live test", capture = true))
+            assertEquals("ok", saved.result)
+            val profile = saved.profiles.single { it.name == "Live test" }
+            assertTrue(profile.active && profile.ready && profile.displays.none { it.id == tv.id })
+            assertEquals("name_taken",
+                setupReply("p4", DisplayProfileSaveMessage("p4", saved.revision, "live TEST", capture = true)).result)
+            assertEquals(3, tried("enable", tv.id, saved, keep = true).displays.size)
+            val again = setupReply("p5", DisplaySetupGetMessage("p5"))
+            assertEquals(3, tried("profile", profile.id, again, keep = false).displays.size)
+            val other = profile.displays.first { it.id != profile.primary }.id
+            val moved = tried("profile", profile.id, setupReply("p6", DisplaySetupGetMessage("p6")), keep = true, primary = other)
+            assertEquals(other, moved.displays.single { it.primary }.id)
+            val kept = setupReply("p7", DisplaySetupGetMessage("p7"))
+            assertEquals(other, kept.profiles.single { it.id == profile.id }.primary)
+            assertEquals("ok", setupReply("p8", DisplayProfileDeleteMessage("p8", profile.id)).result)
+            assertEquals(3, tried("profile", "all", setupReply("p9", DisplaySetupGetMessage("p9")), keep = true).displays.size)
+
             // Sleep timer: needs a PIN and "timer_enabled": true in the server's config.
             suspend fun timerReply(id: String, command: ClientMessage): TimerStateMessage {
                 val reply = async(start = CoroutineStart.UNDISPATCHED) {
@@ -442,6 +489,7 @@ class LiveBackendIntegrationTest {
             assertEquals(false, list.canSwitch)
             assertTrue(list.displays.none { it.canRename })
             assertEquals("not_allowed", displays(SetDisplayConfigMessage("extend_all")).result)
+            assertEquals(false, connected.displaySetup) // profiles are for home only
             assertTrue(transport.connectionState.value is ConnectionState.Connected)
 
             transport.disconnect()
