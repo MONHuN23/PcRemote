@@ -146,7 +146,7 @@ def suggested_apps(files: PcFiles, look_up: Callable[[str], str | None] = regist
     """Installed apps that are worth offering. They are only drafts: nothing is approved here."""
     found = []
     for name, program, places in KNOWN_APPS:
-        for path in filter(None, (look_up(program), *map(os.path.expandvars, places))):
+        for path in filter(None, (look_up(program), *map(ntpath.expandvars, places))):
             if "%" in path:
                 continue  # that folder isn't known here
             try:

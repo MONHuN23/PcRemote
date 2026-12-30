@@ -240,12 +240,16 @@ def test_a_failed_save_changes_nothing(tmp_path: Path) -> None:
     assert no_windows.app_problems() == {} and no_windows.suggested_apps() == []
 
 
-def test_suggestions_are_installed_apps_and_only_drafts() -> None:
+def test_suggestions_are_installed_apps_and_only_drafts(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("ProgramFiles", "APPDATA", "LOCALAPPDATA", "SystemRoot"):
+        monkeypatch.setenv(name, "C:\\nowhere")
     pc = FakePc()
     found = suggested_apps(pc, {"brave.exe": BRAVE, "vlc.exe": r"C:\gone\vlc.exe",
                                 "chrome.exe": VLC}.get)  # not what it claims to be
     assert [app.name for app in found] == ["Brave", "Sound settings"]
     assert not any(app.allowed or app.identity for app in found)
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")  # Windows didn't register it, but it is there
+    assert [app.name for app in suggested_apps(pc, {}.get)] == ["VLC", "Sound settings"]
 
 
 # -- real Windows, reading only ---------------------------------------------------------
