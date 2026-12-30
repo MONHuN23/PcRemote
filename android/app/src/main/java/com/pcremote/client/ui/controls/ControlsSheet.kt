@@ -23,17 +23,20 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.pcremote.client.data.KeyboardShortcut
+import com.pcremote.client.protocol.AppInfo
 import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.PowerAction
 import com.pcremote.client.protocol.TimerAction
 import com.pcremote.client.ui.*
+import com.pcremote.client.ui.apps.*
 import com.pcremote.client.ui.power.PowerRows
 import com.pcremote.client.ui.theme.*
 import com.pcremote.client.ui.timer.*
 
 /** Where the Controls panel is. Displays and Settings are panels of their own. */
 enum class ControlsPage(val title: String) {
-    HOME("Controls"), POWER("Power"), WINDOWS("Windows"), TIMER("Sleep timer")
+    HOME("Controls"), POWER("Power"), WINDOWS("Windows"), TIMER("Sleep timer"), APPS("Apps"),
+    FAVORITES("Favorites")
 }
 
 /**
@@ -66,12 +69,19 @@ internal fun ControlsSheet(
     onSetTimer: (TimerAction, Int, PcTimer?) -> Unit = { _, _, _ -> },
     onCancelTimer: (PcTimer) -> Unit = {},
     onRefreshTimer: () -> Unit = {},
+    apps: AppsUiState = AppsUiState(),
+    onOpenApp: (AppInfo) -> Unit = {},
+    /** The visible favorites in their new order. */
+    onFavorites: (List<String>) -> Unit = {},
+    onRefreshApps: () -> Unit = {},
 ) {
     // A page that the PC no longer offers falls back to the list.
     val shown = when (page) {
         ControlsPage.POWER -> page.takeIf { connected && power.isNotEmpty() }
         ControlsPage.WINDOWS -> page.takeIf { connected }
         ControlsPage.TIMER -> page.takeIf { timerReachable && timer.actions != null }
+        ControlsPage.APPS -> page.takeIf { connected && apps.allowed != null }
+        ControlsPage.FAVORITES -> page.takeIf { connected && apps.allowed == true }
         ControlsPage.HOME -> page
     } ?: ControlsPage.HOME
 
@@ -98,8 +108,10 @@ internal fun ControlsSheet(
                 if (timer.running != null && timer.stale != timerReachable) {
                     TimerCard(timer, timerClock, onEdit = { openTimer(true) }, onCancelTimer)
                 }
-                Home(connected, status, displays, power, timer, onPage, onOpenDisplays, onOpenSettings, onConnect)
+                Home(connected, status, displays, power, timer, apps, onOpenApp, onPage, onOpenDisplays, onOpenSettings, onConnect)
             }
+            ControlsPage.APPS -> AppsPanel(apps, onOpenApp, { onPage(ControlsPage.FAVORITES) }, onRefreshApps)
+            ControlsPage.FAVORITES -> FavoritesPanel(apps, onFavorites)
             ControlsPage.POWER -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PowerRows(power, onPower)
                 if (timer.actions != null) {
@@ -119,6 +131,8 @@ private fun Home(
     displays: DisplayUiState,
     power: List<PowerAction>,
     timer: TimerUiState,
+    apps: AppsUiState,
+    onOpenApp: (AppInfo) -> Unit,
     onPage: (ControlsPage) -> Unit,
     onOpenDisplays: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -126,6 +140,14 @@ private fun Home(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (connected) {
+            if (apps.allowed == true) {
+                FavoriteTiles(apps, onOpenApp)
+                AppOutcome(apps)
+            }
+            if (apps.allowed != null) {
+                Entry("Apps", if (apps.allowed) "Approved apps and favorites" else "Off on the PC",
+                    Icons.Default.Apps, "controls_apps") { onPage(ControlsPage.APPS) }
+            }
             val tiles = buildList<@Composable (Modifier) -> Unit> {
                 if (displays.hasList || displays.locked != null) add {
                     Tile("Displays", Glyphs.Displays, it.testTag("controls_displays"), click = onOpenDisplays)
@@ -194,7 +216,7 @@ private fun Tile(label: String, icon: ImageVector, modifier: Modifier, enabled: 
         click = click)
 
 @Composable
-private fun Entry(name: String, detail: String, icon: ImageVector, tag: String, click: () -> Unit) {
+internal fun Entry(name: String, detail: String, icon: ImageVector, tag: String, click: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp)).background(CardSurface)
             .clickable(role = Role.Button, onClick = click).testTag(tag)

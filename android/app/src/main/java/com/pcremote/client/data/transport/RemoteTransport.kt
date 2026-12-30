@@ -22,6 +22,8 @@ sealed interface ConnectionState {
         val power: List<PowerAction> = emptyList(),
         /** What the PC's sleep timer can offer; empty = not allowed now, null = no timer. */
         val timer: List<TimerAction>? = null,
+        /** May this phone open the PC's approved apps; null = this PC has none for us. */
+        val apps: Boolean? = null,
     ) : ConnectionState
     data class PinRequired(
         val hostname: String? = null,

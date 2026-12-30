@@ -415,6 +415,16 @@ data class TimerCancelMessage(
     val revision: Long,
 ) : ClientMessage
 
+/** Only for a PC that sent [AuthOkMessage.apps], like the one below; answered with [AppsStateMessage]. */
+@Serializable
+@SerialName("apps_get")
+data class AppsGetMessage(@SerialName("request_id") val requestId: String) : ClientMessage
+
+/** Opens one app that the PC's owner approved. There is nothing else a phone could say about it. */
+@Serializable
+@SerialName("app_launch")
+data class AppLaunchMessage(@SerialName("request_id") val requestId: String, val id: String) : ClientMessage
+
 @Serializable
 sealed interface ServerMessage
 
@@ -441,6 +451,9 @@ data class AuthOkMessage(
     /** What the PC's sleep timer offers; empty: not allowed now, null: this PC has none for us. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val timer: List<String>? = null,
+    /** May this phone open the PC's approved apps; null: this PC has none for us. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val apps: Boolean? = null,
 ) : ServerMessage
 
 @Serializable
@@ -652,6 +665,33 @@ data class TimerStateMessage(
     @SerialName("request_id") val requestId: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val result: String? = null,
 ) : ServerMessage
+
+/** All that a phone learns about an approved app. [running] is null when the PC can't tell. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class AppInfo(
+    val id: String,
+    val name: String,
+    val icon: String = "app",
+    /** The owner allows it among the favorites. */
+    val pin: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val running: Boolean? = null,
+)
+
+/** What this phone may open on this route. Without [requestId] the PC reports a change by itself. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@SerialName("apps_state")
+data class AppsStateMessage(
+    val allowed: Boolean,
+    val apps: List<AppInfo> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("request_id") val requestId: String? = null,
+) : ServerMessage
+
+@Serializable
+@SerialName("app_result")
+data class AppResultMessage(@SerialName("request_id") val requestId: String, val id: String, val result: String) : ServerMessage
 
 /** The PC was locked or unlocked, from the phone or at the PC. */
 @Serializable

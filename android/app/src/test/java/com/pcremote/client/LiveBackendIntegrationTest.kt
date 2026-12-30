@@ -46,6 +46,10 @@ import com.pcremote.client.protocol.SetBrightnessMessage
 import com.pcremote.client.protocol.SetDisplayConfigMessage
 import com.pcremote.client.protocol.ScrollMessage
 import com.pcremote.client.protocol.TextMessage
+import com.pcremote.client.protocol.AppLaunchMessage
+import com.pcremote.client.protocol.AppResultMessage
+import com.pcremote.client.protocol.AppsGetMessage
+import com.pcremote.client.protocol.AppsStateMessage
 import com.pcremote.client.protocol.TimerAction
 import com.pcremote.client.protocol.TimerCancelMessage
 import com.pcremote.client.protocol.TimerGetMessage
@@ -332,6 +336,36 @@ class LiveBackendIntegrationTest {
                 }
                 assertEquals("ok", timerReply("t6", TimerSetMessage("t6", TimerAction.SLEEP, 1)).result)
                 assertEquals("sleep", done.await().last!!.action)
+            }
+            // Approved apps: need a PIN, "launcher_enabled": true and one approved app. The dry run starts nothing.
+            suspend fun appsReply(id: String): AppsStateMessage {
+                val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<AppsStateMessage>().first { it.requestId == id } }
+                }
+                assertTrue(transport.send(AppsGetMessage(id)))
+                return reply.await()
+            }
+            suspend fun launchReply(id: String, app: String): String {
+                val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(15_000L) { transport.incomingMessages.filterIsInstance<AppResultMessage>().first { it.requestId == id } }
+                }
+                assertTrue(transport.send(AppLaunchMessage(id, app)))
+                return reply.await().also { assertEquals(app, it.id) }.result
+            }
+            val offered = appsReply("a1")
+            assertEquals(pin != null, connected.apps)
+            assertEquals(pin != null, offered.allowed)
+            if (pin == null) {
+                assertTrue(offered.apps.isEmpty())
+                assertEquals("disabled", launchReply("a2", "anything"))
+            } else {
+                val app = offered.apps.first()
+                assertEquals(false, app.running)
+                assertEquals("opened", launchReply("a2", app.id))
+                assertEquals(true, appsReply("a3").apps.first().running)
+                assertEquals("focused", launchReply("a4", app.id))
+                assertEquals("opened", launchReply("a2", app.id)) // the same request is not done again
+                assertEquals("stale", launchReply("a5", "removed"))
             }
             // Power menu: the dry run only notes the command, and says that the PC is locked.
             assertEquals(PowerAction.entries, connected.power)

@@ -52,12 +52,17 @@ import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.protocol.RenameDisplayMessage
 import com.pcremote.client.protocol.SetAppVolumeMessage
 import com.pcremote.client.protocol.SetBrightnessMessage
+import com.pcremote.client.protocol.AppInfo
+import com.pcremote.client.protocol.AppResultMessage
+import com.pcremote.client.protocol.AppsStateMessage
 import com.pcremote.client.protocol.TimerAction
 import com.pcremote.client.protocol.TimerStateMessage
 import com.pcremote.client.ui.media.autoJumpPreview
 import com.pcremote.client.ui.media.jumpRows
 import com.pcremote.client.ui.controls.ControlsPage
 import com.pcremote.client.ui.power.PowerStage
+import com.pcremote.client.ui.apps.AppsLink
+import com.pcremote.client.ui.apps.AppsUiState
 import com.pcremote.client.ui.timer.PcTimer
 import com.pcremote.client.ui.timer.TimerLink
 import com.pcremote.client.ui.timer.TimerUiState
@@ -214,6 +219,7 @@ data class UiState(
     val displays: DisplayUiState = DisplayUiState(),
     val power: PowerUiState = PowerUiState(),
     val timer: TimerUiState = TimerUiState(),
+    val apps: AppsUiState = AppsUiState(),
     /** Bumped each time the PC reports a focused text field: re-shows the soft keyboard. */
     val previewEpoch: Int = 0,
     val keyboardFocusRequest: Int = 0,
@@ -272,6 +278,13 @@ class RemoteViewModel(
         viewModelScope, { timerClockMs() }, { sendTransportMessage(it) }, { _uiState.value.timer },
         update = { timer -> _uiState.update { it.copy(timer = timer) } },
         notify = { _videoFeedback.tryEmit(it) }, begins = ::onTimerBegins, ended = ::onTimerEnded,
+    )
+
+    private val appsLink = AppsLink(
+        viewModelScope, { sendTransportMessage(it) }, { _uiState.value.apps },
+        update = { apps -> _uiState.update { it.copy(apps = apps) } },
+        // The Controls panel shows it until the next try.
+        failed = { if (!_uiState.value.isControlsSheetOpen) _videoFeedback.tryEmit(it) },
     )
 
     fun dragLockChanged(active: Boolean) {
@@ -400,6 +413,7 @@ class RemoteViewModel(
                         remote = settings.remote,
                     )
                 }
+                showPins()
                 if (!initialSettingsHandled) {
                     initialSettingsHandled = true
                     val remote = settings.remote
@@ -548,7 +562,11 @@ class RemoteViewModel(
                     _uiState.update { it.copy(displays = DisplayUiState(loading = true)) }
                     sendTransportMessage(GetDisplaysMessage)
                 }
-                if (changed) timerLink.sessionChanged(connected)
+                if (changed) {
+                    timerLink.sessionChanged(connected)
+                    appsLink.sessionChanged(connected)
+                    showPins()
+                }
                 updateMediaPolling()
                 if (newState == ConnectionState.Reconnecting(FIND_MOVED_PC_ATTEMPT)) findMovedPc()
             }
@@ -641,6 +659,12 @@ class RemoteViewModel(
                 }
                 if (msg is TimerStateMessage) {
                     timerLink.onState(msg)
+                }
+                if (msg is AppsStateMessage) {
+                    appsLink.onState(msg)
+                }
+                if (msg is AppResultMessage) {
+                    appsLink.onResult(msg)
                 }
             }
         }
@@ -792,7 +816,7 @@ class RemoteViewModel(
             restoreMediaSessionId = null
             reportedDisplays = emptyList()
             _uiState.update {
-                it.copy(media = MediaUiState(), displays = DisplayUiState(), power = PowerUiState(), timer = TimerUiState(),
+                it.copy(media = MediaUiState(), displays = DisplayUiState(), power = PowerUiState(), timer = TimerUiState(), apps = AppsUiState(),
                     isKeyboardSheetOpen = false,
                     isMediaSheetOpen = false, isDisplaySheetOpen = false, isControlsSheetOpen = false, fromControls = false,
                     clipboardAvailable = false)
@@ -829,7 +853,7 @@ class RemoteViewModel(
             candidatePin = latestSettings.savedPin.takeIf { _uiState.value.localHost != null }
             _uiState.update {
                 it.copy(currentHost = it.localHost, currentPort = it.localPort, onRemote = false, remoteIp = null,
-                    errorMessage = null, media = MediaUiState(), displays = DisplayUiState(), timer = TimerUiState())
+                    errorMessage = null, media = MediaUiState(), displays = DisplayUiState(), timer = TimerUiState(), apps = AppsUiState())
             }
         }
         viewModelScope.launch { settingsStore.forgetRemote() }
@@ -915,7 +939,7 @@ class RemoteViewModel(
         closePanels()
         _uiState.update {
             it.copy(isControlsSheetOpen = true, controlsPage = ControlsPage.HOME, isSettingsSheetOpen = false,
-                isConnectionSheetOpen = false, power = it.power.closed())
+                isConnectionSheetOpen = false, power = it.power.closed(), apps = it.apps.copy(done = null, problem = null))
         }
     }
 
@@ -928,6 +952,7 @@ class RemoteViewModel(
         leaveContext()
         _uiState.update { it.copy(controlsPage = page) }
         if (page == ControlsPage.TIMER) timerLink.opened()
+        if (page == ControlsPage.APPS) appsLink.shown()
     }
 
     /** One page up; from the first one out of the panel. */
@@ -938,8 +963,36 @@ class RemoteViewModel(
             state.controlsPage == ControlsPage.HOME -> closeControls()
             state.controlsPage == ControlsPage.TIMER && power.isNotEmpty() && state.power.stage == null ->
                 showControlsPage(ControlsPage.POWER)
+            state.controlsPage == ControlsPage.FAVORITES -> showControlsPage(ControlsPage.APPS)
             else -> showControlsPage(ControlsPage.HOME)
         }
+    }
+
+    // -- approved apps -------------------------------------------------------------------
+
+    fun openApp(app: AppInfo) {
+        resetPad?.invoke(false) // a drag must not go on in the window that comes forward
+        appsLink.open(app)
+    }
+
+    fun refreshApps() = appsLink.shown()
+
+    /** [ids]: the favorites that are visible now, in their new order. */
+    fun setFavorites(ids: List<String>) {
+        val pc = pcName ?: return
+        if (!_uiState.value.apps.loaded) return // without the list, a hidden one would look removed
+        val pins = _uiState.value.apps.pinsWith(ids)
+        _uiState.update { it.copy(apps = it.apps.copy(pins = pins)) }
+        viewModelScope.launch { settingsStore.saveFavorites(pc, pins) }
+    }
+
+    /** Favorites belong to a PC, whichever way it is reached. */
+    private val pcName: String?
+        get() = (_uiState.value.connectionState as? ConnectionState.Connected)?.let { it.hostname ?: _uiState.value.currentHost }
+
+    private fun showPins() {
+        val pins = pcName?.let { latestSettings.favorites[it] }.orEmpty()
+        _uiState.update { it.copy(apps = it.apps.copy(pins = pins)) }
     }
 
     // -- sleep timer ---------------------------------------------------------------------

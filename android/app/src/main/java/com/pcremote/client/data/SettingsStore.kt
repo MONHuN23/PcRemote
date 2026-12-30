@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 private const val UI_SENSITIVITY_MIN = 0.5f
 private const val UI_SENSITIVITY_MAX = 2.5f
@@ -77,6 +79,8 @@ data class AppSettings(
     val focusVideoForFullscreen: Boolean = false,
     val mediaVolumeTarget: MediaVolumeTarget = MediaVolumeTarget.SYSTEM,
     val lastButton: LastButton = LastButton.DOUBLE_CLICK,
+    /** The IDs of the favorite apps on each PC, by its name. The one changed last comes last. */
+    val favorites: Map<String, List<String>> = emptyMap(),
 )
 
 private fun parseKeyboardPopupMode(name: String?): KeyboardPopupMode =
@@ -102,7 +106,17 @@ interface SettingsStore {
     suspend fun saveFocusVideoForFullscreen(enabled: Boolean)
     suspend fun saveMediaVolumeTarget(target: MediaVolumeTarget)
     suspend fun saveLastButton(button: LastButton)
+    suspend fun saveFavorites(pc: String, ids: List<String>)
 }
+
+private const val MAX_FAVORITE_PCS = 8
+
+private fun Map<String, List<String>>.with(pc: String, ids: List<String>): Map<String, List<String>> =
+    ((this - pc) + (if (ids.isEmpty()) emptyMap() else mapOf(pc to ids))).entries.toList()
+        .takeLast(MAX_FAVORITE_PCS).associate { it.key to it.value }
+
+private fun parseFavorites(text: String?): Map<String, List<String>> =
+    text?.let { runCatching { Json.decodeFromString<Map<String, List<String>>>(it) }.getOrNull() }.orEmpty()
 
 private val Context.pcRemoteDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "pcremote_settings",
@@ -136,6 +150,7 @@ class DataStoreSettingsStore(
         val FOCUS_VIDEO_FOR_FULLSCREEN = booleanPreferencesKey("focus_video_for_fullscreen")
         val MEDIA_VOLUME_TARGET = stringPreferencesKey("media_volume_target")
         val LAST_BUTTON = stringPreferencesKey("last_button")
+        val FAVORITES = stringPreferencesKey("favorite_apps")
     }
 
     override val settings: Flow<AppSettings> = context.pcRemoteDataStore.data.map { prefs ->
@@ -161,6 +176,7 @@ class DataStoreSettingsStore(
             focusVideoForFullscreen = prefs[Keys.FOCUS_VIDEO_FOR_FULLSCREEN] ?: false,
             mediaVolumeTarget = parseMediaVolumeTarget(prefs[Keys.MEDIA_VOLUME_TARGET]),
             lastButton = LastButton.entries.find { it.name == prefs[Keys.LAST_BUTTON] } ?: LastButton.DOUBLE_CLICK,
+            favorites = parseFavorites(prefs[Keys.FAVORITES]),
         )
     }
 
@@ -272,6 +288,12 @@ class DataStoreSettingsStore(
     override suspend fun saveLastButton(button: LastButton) {
         context.pcRemoteDataStore.edit { it[Keys.LAST_BUTTON] = button.name }
     }
+
+    override suspend fun saveFavorites(pc: String, ids: List<String>) {
+        context.pcRemoteDataStore.edit {
+            it[Keys.FAVORITES] = Json.encodeToString(parseFavorites(it[Keys.FAVORITES]).with(pc, ids))
+        }
+    }
 }
 
 class InMemorySettingsStore(
@@ -355,5 +377,9 @@ class InMemorySettingsStore(
 
     override suspend fun saveLastButton(button: LastButton) {
         state.update { it.copy(lastButton = button) }
+    }
+
+    override suspend fun saveFavorites(pc: String, ids: List<String>) {
+        state.update { it.copy(favorites = it.favorites.with(pc, ids)) }
     }
 }

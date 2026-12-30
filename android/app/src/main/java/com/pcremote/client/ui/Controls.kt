@@ -53,7 +53,7 @@ internal fun ActionTile(
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
     val color by animateColorAsState(when {
-        !enabled -> SlateSurface
+        !enabled -> if (flat) Color.Transparent else SlateSurface
         primary -> if (pressed) PressBlue else AccentBlue
         chosen == true || pressed -> Selected
         flat -> Color.Transparent

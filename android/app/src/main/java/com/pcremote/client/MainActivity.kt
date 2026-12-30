@@ -247,6 +247,10 @@ class MainActivity : ComponentActivity() {
                                     onSetTimer = viewModel::setTimer,
                                     onCancelTimer = viewModel::cancelTimer,
                                     onRefreshTimer = viewModel::refreshTimer,
+                                    apps = uiState.apps,
+                                    onOpenApp = viewModel::openApp,
+                                    onFavorites = viewModel::setFavorites,
+                                    onRefreshApps = viewModel::refreshApps,
                                 )
                             }
                         }
