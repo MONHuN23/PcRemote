@@ -1,8 +1,10 @@
 """Window smoke test: only where customtkinter and a display exist (CI runs it under xvfb)."""
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
@@ -11,8 +13,10 @@ import pytest
 from pcremote.apps import SOUND_SETTINGS, AppEntry, approve
 from pcremote.config import ServerConfig
 from pcremote.desktop import DisplayTrial, ServerStatus
-from pcremote.display_backend import MOCK_DISPLAYS
-from pcremote.protocol import TimerOutcome
+from pcremote.display_backend import MOCK_DISPLAYS, MockDisplayController
+from pcremote.display_setup import DisplaySetup
+from pcremote.display_switch import DisplayChangeGuard
+from pcremote.protocol import SetDisplayConfigMessage, TimerOutcome
 from pcremote.timer_text import TimerStatus
 from pcremote.win32_files import AnyFiles
 
@@ -80,6 +84,12 @@ class FakeActions:
     def set_launcher_enabled(self, enabled: bool) -> None:
         self.cfg.launcher_enabled = enabled
         self.calls.append(("launcher", enabled))
+
+    def display_setup(self, msg: Any) -> Any:
+        return None  # the server isn't up
+
+    def try_displays(self, msg: Any) -> Any:
+        return None
 
     files = AnyFiles()
 
@@ -847,3 +857,196 @@ def test_sleep_timer_without_a_phone(root: Any, monkeypatch: pytest.MonkeyPatch)
     assert "PIN is off" in win.timer.switch.detail.cget("text")
     win.sw_pin.toggle()
     assert win.timer.switch.cget("state") == "normal" and win.timer.switch.get() == 1
+
+
+# ---- display profiles (M8.7) ----------------------------------------------------------------------
+
+class SetupActions(FakeActions):
+    """Answers like the server, from the mock desk. ``later`` holds the answers back."""
+
+    def __init__(self, cfg: ServerConfig) -> None:
+        super().__init__(cfg)
+        self.desk = MockDisplayController()
+        self.guard = DisplayChangeGuard(self.desk)
+        self.setup = DisplaySetup(self.desk, cfg, self.guard)
+        self.result = "pending"
+        self.tried: list[SetDisplayConfigMessage] = []
+        self.later: list[tuple[Future[Any], Any]] | None = None
+
+    def _done(self, value: Any) -> Future[Any]:
+        future: Future[Any] = Future()
+        if self.later is None:
+            future.set_result(value)
+        else:
+            self.later.append((future, value))
+        return future
+
+    def display_setup(self, msg: Any) -> Future[Any]:
+        return self._done(asyncio.run(self.setup.answer(msg)))
+
+    def try_displays(self, msg: SetDisplayConfigMessage) -> Future[Any]:
+        self.tried.append(msg)
+        return self._done(self.result)
+
+
+def profiles_window(root: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, SetupActions]:
+    from pcremote import gui_window
+
+    monkeypatch.setattr(sys.modules[__name__], "FakeActions", SetupActions)
+    monkeypatch.setattr(gui_window.messagebox, "showerror", lambda *a, **k: pytest.fail(a[1]))
+    win = window(root, ServerConfig(pin="0123", config_path=tmp_path / "config.json"))
+    root.deiconify()
+    root.update()
+    return win, win.actions
+
+
+def texts(win: Any, parent: Any) -> str:
+    return "\n".join(label.cget("text") for label in win._wrap if str(label).startswith(str(parent) + "."))
+
+
+def test_profiles_page_saves_edits_and_deletes(root: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    win, actions = profiles_window(root, tmp_path, monkeypatch)
+    page, cfg = win.profiles, win.cfg
+    assert "Save your desk" in page.summary.cget("text") and actions.desk.target_reads == 0
+    page.open()
+    root.update()
+    assert page.frame.winfo_ismapped() and "All displays · on now" in texts(win, page.rows)
+
+    actions.desk.displays = actions.desk.displays[:2]  # the TV is off
+    page.reload()
+    page.save.invoke()
+    view = page.view
+    assert view.name.get() == "Desktop" and view.delete is None
+    assert "2 · LG 27GL850 · Primary" in view.list.cget("text") and "TCL TV · Off" in view.list.cget("text")
+    view.name.delete(0, "end")
+    view.confirm.invoke()
+    assert "Enter a name" in view.message.cget("text") and cfg.display_profiles == ()
+    view.name.insert(0, "All displays")
+    view.confirm.invoke()
+    assert "already has this name" in view.message.cget("text")
+    view.name.delete(0, "end")
+    view.name.insert(0, "Desktop")
+    view._choose("1 · DELL U2719D")
+    view.confirm.invoke()
+    root.update()
+    (desktop,) = cfg.display_profiles
+    assert page.view is None and (desktop.id, desktop.primary) == ("desktop", "mock:left")
+    assert page.summary.cget("text") == "Desktop" and page.message.cget("text") == "Profile saved."
+    assert [d.id for d in actions.desk.displays] == ["mock-left", "mock-main"] and actions.tried == []
+
+    page.row_buttons["desktop", "edit"].invoke()
+    page.view._choose("2 · LG 27GL850")
+    page.view.name.insert("end", " 2")
+    page.view.confirm.invoke()
+    assert (cfg.display_profiles[0].name, cfg.display_profiles[0].primary) == ("Desktop 2", "mock:main")
+
+    actions.desk.displays = actions.desk.displays[1:]  # another layout: save it into the same profile
+    page.reload()
+    page.row_buttons["desktop", "edit"].invoke()
+    page.view.sw_capture.toggle()
+    assert "TCL TV · Off" in page.view.list.cget("text") and "DELL U2719D · Off" in page.view.list.cget("text")
+    page.view.confirm.invoke()
+    assert [s.key for s in cfg.display_profiles[0].screens] == ["mock:main"]
+
+    page.row_buttons["desktop", "edit"].invoke()
+    page.view.delete.invoke()
+    assert cfg.display_profiles == () and page.view is None
+    page.row_buttons["all", "edit"].invoke()
+    assert page.view.delete is None  # All displays always exists
+    root.focus_force()
+    root.event_generate("<Escape>")
+    root.update()
+    assert page.view is None and page.visible
+
+
+def test_profiles_page_previews_before_it_tries(root: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    win, actions = profiles_window(root, tmp_path, monkeypatch)
+    page = win.profiles
+    actions.desk.displays = actions.desk.displays[:2]
+    page.open()
+    page.row_buttons["all", "try"].invoke()
+    assert actions.tried == [] and "3 · TCL TV · On" in page.view.list.cget("text")
+    page.view.confirm.invoke()
+    (tried,) = actions.tried
+    assert (tried.action, tried.id, tried.primary) == ("profile", "all", None) and tried.revision
+    assert page.view is None and page.message.cget("text") == ""
+
+    page.row_buttons["all", "try"].invoke()
+    page.view._choose("3 · TCL TV")
+    assert "2 · LG 27GL850 · On" in page.view.list.cget("text")
+    actions.result = "rejected"
+    page.view.confirm.invoke()
+    assert actions.tried[-1].primary == "mock-tv" and "Windows refused" in page.message.cget("text")
+
+    # The question comes with the status. When it is answered, the list is read again.
+    reads = actions.desk.target_reads
+    win.show_status(asked(15))
+    assert actions.desk.target_reads == reads and win.question.visible
+    win.show_status(ServerStatus("running", 9876))
+    assert actions.desk.target_reads == reads + 1
+
+    page._new_primary("1 · DELL U2719D")  # no profile is on: just this one change
+    assert (actions.tried[-1].action, actions.tried[-1].id) == ("set_primary", "mock-left")
+    page._new_primary("2 · LG 27GL850")  # it is already
+    assert len(actions.tried) == 3
+    actions.desk.displays = list(actions.desk.all_displays)
+    page.reload()
+    page._new_primary("1 · DELL U2719D")
+    assert (actions.tried[-1].action, actions.tried[-1].id, actions.tried[-1].primary) == (
+        "profile", "all", "mock-left")
+
+
+def test_profiles_page_with_a_missing_display_a_slow_or_a_stopped_server(
+        root: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    win, actions = profiles_window(root, tmp_path, monkeypatch)
+    page = win.profiles
+    page.open()
+    page.edit(None)
+    page.view.confirm.invoke()
+    actions.desk.displays = actions.desk.displays[:1]
+    actions.desk.all_displays = actions.desk.all_displays[:1]
+    page.reload()
+    assert "Not connected, or on another port now: LG 27GL850, TCL TV" in texts(win, page.rows)
+    assert page.row_buttons["desktop", "try"].cget("state") == "disabled"
+    page.row_buttons["desktop", "edit"].invoke()
+    assert "Not connected" in page.view.list.cget("text") and page.view.primary.cget("state") == "disabled"
+    page.escape()
+
+    actions.later = []
+    page.reload()
+    assert page.message.cget("text").startswith("Looking") and page.save.cget("state") == "disabled"
+    future, answer = actions.later.pop()
+    future.set_result(answer)
+    root.after(100, root.quit)
+    root.mainloop()
+    assert page.message.cget("text") == "" and page.save.cget("state") == "normal"
+    page.reload()
+    actions.later.pop()[0].cancel()  # the server stopped meanwhile
+    root.after(100, root.quit)
+    root.mainloop()
+    assert "can't read the displays" in page.message.cget("text") and page.save.cget("state") == "disabled"
+    page.close()
+    root.update()
+    assert win.body.winfo_ismapped()
+
+
+@pytest.mark.parametrize("size", ["400x500", "640x800"])
+def test_profiles_page_fits(root: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: str) -> None:
+    win, actions = profiles_window(root, tmp_path, monkeypatch)
+    root.geometry(size)
+    page = win.profiles
+    page.open()
+    page.edit(None)
+    page.view.name.delete(0, "end")
+    page.view.name.insert(0, "W" * 30)
+    page.view.confirm.invoke()
+    root.update()
+    for button in page.row_buttons.values():
+        right = button.winfo_rootx() + button.winfo_width()
+        assert right <= root.winfo_rootx() + root.winfo_width()
+    page.row_buttons["all", "edit"].invoke()
+    root.update()
+    assert page.view.confirm.winfo_ismapped()
+    page.escape()
+    root.update()
+    assert all(label.winfo_exists() for label in win._wrap)

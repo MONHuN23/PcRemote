@@ -3,6 +3,7 @@ buttons stay. A row in Settings opens it; Back or Esc returns."""
 from __future__ import annotations
 
 import tkinter as tk
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import customtkinter as ctk  # type: ignore[import-not-found, import-untyped, unused-ignore]
@@ -39,6 +40,26 @@ class SubPage:
         content = gw._frame(card)
         content.pack(fill="x", padx=12, pady=10)
         return content
+
+    def _option_menu(self, parent: Any, values: list[str], choose: Callable[[str], None]) -> Any:
+        gw, window = self._gw, self._window
+        menu = ctk.CTkOptionMenu(
+            parent, values=values, command=choose, height=32, corner_radius=7, font=window.f_body,
+            fg_color=gw.CONTROL, button_color=gw.BUTTON, button_hover_color=gw.SELECTED,
+            text_color=gw.TEXT, dropdown_fg_color=gw.CONTROL, dropdown_text_color=gw.TEXT,
+            dropdown_hover_color=gw.SELECTED, dropdown_font=window.f_body, dynamic_resizing=False)
+        canvas = menu._canvas
+        canvas.configure(takefocus=1)
+
+        def opened(_: Any) -> str:
+            menu._open_dropdown_menu()
+            return "break"
+
+        for key in ("<space>", "<Return>", "<Down>"):
+            canvas.bind(key, opened)
+        canvas.bind("<FocusIn>", lambda _: menu.configure(button_color=gw.ACCENT))
+        canvas.bind("<FocusOut>", lambda _: menu.configure(button_color=gw.BUTTON))
+        return menu
 
     def _entry_row(self, settings: Any, section: str, icon: str, title: str) -> None:
         gw, window = self._gw, self._window

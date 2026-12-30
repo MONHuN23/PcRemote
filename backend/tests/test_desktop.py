@@ -24,6 +24,7 @@ from pcremote.desktop import (
     local_ipv4_addresses,
 )
 from pcremote.input_backend import LoggingMockInputController
+from pcremote.protocol import DisplayProfileSaveMessage, DisplaySetupGetMessage, SetDisplayConfigMessage
 from pcremote.single_instance import SingleInstance, notify_running_instance
 from pcremote.tray import start_tray
 
@@ -136,6 +137,33 @@ def test_display_change_is_shown_and_answered_on_the_pc() -> None:
         st.recheck_displays()
     finally:
         st.stop()
+
+
+def test_display_profiles_are_read_and_tried_from_the_window(tmp_path: Path) -> None:
+    cfg = local_cfg(dry_run=True, config_path=tmp_path / "config.json")
+    st = ServerThread(cfg, LoggingMockInputController(), cli.run)
+    actions = SettingsActions(cfg, tmp_path / "config.json", st, None)
+    assert actions.display_setup(DisplaySetupGetMessage("a")) is None  # not running yet
+    assert actions.try_displays(SetDisplayConfigMessage("profile", "all")) is None
+    st.start()
+    try:
+        assert wait_for(lambda: st.status().state == "running")
+        asked = actions.display_setup(DisplaySetupGetMessage("a"))
+        assert asked is not None
+        setup = asked.result(5)
+        assert setup.available and [p.id for p in setup.profiles] == ["all"]
+        asked = actions.display_setup(DisplayProfileSaveMessage("b", setup.revision, "Desktop"))
+        assert asked is not None and asked.result(5).result == "ok"
+        assert [p.name for p in cfgmod.load_config(tmp_path / "config.json").display_profiles] == ["Desktop"]
+
+        tried = actions.try_displays(SetDisplayConfigMessage("only", "mock-tv"))
+        assert tried is not None and tried.result(5) == "pending"
+        assert wait_for(lambda: st.status().trial is not None)
+        st.answer_display_change(False)
+        assert wait_for(lambda: st.status().trial is None)
+    finally:
+        st.stop()
+    assert actions.display_setup(DisplaySetupGetMessage("c")) is None
 
 
 def test_server_thread_port_in_use_is_reported_not_raised() -> None:

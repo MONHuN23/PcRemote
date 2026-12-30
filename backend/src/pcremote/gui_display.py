@@ -37,6 +37,26 @@ def layout_rects(displays: Sequence[DisplayInfo], width: float, height: float,
             for d in displays]
 
 
+def draw_map(window: PcRemoteWindow, frame: Any, displays: Sequence[DisplayInfo]) -> None:
+    """The displays as numbered boxes, with a bar on the primary one."""
+    from . import gui_window as gw
+
+    for old in frame.winfo_children():
+        if isinstance(old, ctk.CTkFrame):
+            old.destroy()
+    for n, (x, y, w, h) in enumerate(layout_rects(displays, MAP_WIDTH - 16, MAP_HEIGHT), start=1):
+        screen = gw._frame(frame, fg_color=SCREEN, corner_radius=4, border_width=1,
+                           border_color=gw.EDGE)
+        screen.configure(width=w, height=h)
+        screen.place(x=x + 8, y=y + 8)
+        ctk.CTkLabel(screen, text=str(n), font=window.f_bold, width=1, height=1,
+                     text_color=gw.TEXT).place(relx=0.5, rely=0.5, anchor="center")
+        if displays[n - 1].primary and h >= 24:
+            bar = gw._frame(screen, fg_color=gw.ACCENT, corner_radius=1)
+            bar.configure(width=min(20, w // 2), height=3)
+            bar.place(relx=0.5, rely=1.0, y=-6, anchor="s")
+
+
 class DisplayQuestion:
     """"Keep this display setup?" over everything else in the window."""
 
@@ -127,21 +147,7 @@ class DisplayQuestion:
             self._window._enable(button, waiting)
 
     def _draw(self, displays: Sequence[DisplayInfo]) -> None:
-        gw = self._gw
-        for old in self.map.winfo_children():
-            if isinstance(old, ctk.CTkFrame):
-                old.destroy()
-        for n, (x, y, w, h) in enumerate(layout_rects(displays, MAP_WIDTH - 16, MAP_HEIGHT), start=1):
-            screen = gw._frame(self.map, fg_color=SCREEN, corner_radius=4, border_width=1,
-                               border_color=gw.EDGE)
-            screen.configure(width=w, height=h)
-            screen.place(x=x + 8, y=y + 8)
-            ctk.CTkLabel(screen, text=str(n), font=self._window.f_bold, width=1, height=1,
-                            text_color=gw.TEXT).place(relx=0.5, rely=0.5, anchor="center")
-            if displays[n - 1].primary and h >= 24:
-                bar = gw._frame(screen, fg_color=gw.ACCENT, corner_radius=1)
-                bar.configure(width=min(20, w // 2), height=3)
-                bar.place(relx=0.5, rely=1.0, y=-6, anchor="s")
+        draw_map(self._window, self.map, displays)
         primary = next((d.name for d in displays if d.primary), None)
         self.summary.configure(text="\n".join(filter(None, (
             f"Primary · {primary}" if primary else None, f"{len(displays)} active"))))

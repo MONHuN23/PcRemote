@@ -187,7 +187,7 @@ class AppEditor:
         if before is None:
             self._suggestions = {app.name: app for app in window.actions.suggested_apps()
                                  if app.target.casefold() not in {a.target.casefold() for a in page._cfg.apps}}
-            self.menu = self._option_menu(content, [CHOOSE, *self._suggestions], self._suggested)
+            self.menu = page._option_menu(content, [CHOOSE, *self._suggestions], self._suggested)
             self.menu.pack(fill="x", pady=(0, 4))
         window._line(content, "Name on the phone", window.f_bold, gap=4)
         self.name = ctk.CTkEntry(content, height=32, corner_radius=7, font=window.f_body, fg_color=gw.CONTROL,
@@ -199,7 +199,7 @@ class AppEditor:
         self.folder = self._path_row(self.details, "Working directory (optional)", self._browse_folder,
                                      clear=lambda: self._change(folder=""))
         window._line(self.details, "Start options", window.f_bold, gap=10)
-        self.preset = self._option_menu(self.details, [DEFAULT_LABEL], self._choose_preset)
+        self.preset = page._option_menu(self.details, [DEFAULT_LABEL], self._choose_preset)
         self.preset.pack(fill="x", pady=(6, 0))
         self.preset_hint = window._line(self.details, PRESET_HINT, gap=4)
         self.project_box = gw._frame(self.details)
@@ -227,26 +227,6 @@ class AppEditor:
                                          width=142, height=36)
             self.remove.pack(side="right")
         self.render()
-
-    def _option_menu(self, parent: Any, values: list[str], choose: Callable[[str], None]) -> Any:
-        gw, window = self._gw, self._window
-        menu = ctk.CTkOptionMenu(
-            parent, values=values, command=choose, height=32, corner_radius=7, font=window.f_body,
-            fg_color=gw.CONTROL, button_color=gw.BUTTON, button_hover_color=gw.SELECTED,
-            text_color=gw.TEXT, dropdown_fg_color=gw.CONTROL, dropdown_text_color=gw.TEXT,
-            dropdown_hover_color=gw.SELECTED, dropdown_font=window.f_body, dynamic_resizing=False)
-        canvas = menu._canvas
-        canvas.configure(takefocus=1)
-
-        def opened(_: Any) -> str:
-            menu._open_dropdown_menu()
-            return "break"
-
-        for key in ("<space>", "<Return>", "<Down>"):
-            canvas.bind(key, opened)
-        canvas.bind("<FocusIn>", lambda _: menu.configure(button_color=gw.ACCENT))
-        canvas.bind("<FocusOut>", lambda _: menu.configure(button_color=gw.BUTTON))
-        return menu
 
     def _path_row(self, parent: Any, title: str, browse: Callable[[], None],
                   clear: Callable[[], None] | None = None) -> Any:

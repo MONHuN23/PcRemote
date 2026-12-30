@@ -17,6 +17,7 @@ from .config import ServerConfig
 from .desktop import ServerStatus, SettingsActions, split_addresses
 from .gui_apps import AppsPage
 from .gui_display import DisplayNote, DisplayQuestion
+from .gui_profiles import ProfilesPage
 from .gui_remote import RemotePage
 from .gui_timer import TimerCard, TimerSwitch
 
@@ -169,6 +170,7 @@ class PcRemoteWindow:
         self.question = DisplayQuestion(self, actions.answer_display_change)
         self.remote.bind_escape(root)
         self.apps.bind_escape(root)
+        self.profiles.bind_escape(root)
         self._copy_labels = {self.copy_addr: "Copy", self.copy_pin: "Copy"}
         self._render_pin()
         self.show_status(ServerStatus("starting"))
@@ -430,6 +432,7 @@ class PcRemoteWindow:
             warn_row, TRANSFER, self.f_small, inset=42, color=WARN_TEXT)
 
         self.timer = TimerSwitch(self, settings)
+        self.profiles = ProfilesPage(self, settings)
         self.apps = AppsPage(self, settings)
         self.remote = RemotePage(self, settings)
 
@@ -827,6 +830,7 @@ class PcRemoteWindow:
         self.timer.show_last(status.timer_last)
         self.question.show(status.trial)
         self.remote.update(status=status)
+        self.profiles.update(status)
         self._status = status
         if status.state == "error":
             detail = ("Close other copies of PcRemote. This one tries again by itself."

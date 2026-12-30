@@ -13,16 +13,24 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Coroutine
+from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from .apps import AppEntry, AppError, PcFiles, approve, apps_to_json, find_app, problem, MAX_APPS
 from .autostart import Autostart
 from .config import ServerConfig, generate_pin, shared_ipv4, update_config_file
 from .input_backend import InputBackend
 from .net_policy import is_shared_address
-from .protocol import DisplayInfo, TimerInfo, TimerOutcome
+from .protocol import (
+    DisplayInfo,
+    DisplaySetupMessage,
+    DisplaySetupRequest,
+    SetDisplayConfigMessage,
+    TimerInfo,
+    TimerOutcome,
+)
 from .server import PcRemoteServer
 from .timer_text import TimerStatus, time_of_day
 
@@ -42,6 +50,7 @@ DISPLAY_NOTES = {
 
 # pcremote.__main__.run: (cfg, backend, *, stop, on_ready) -> serve until ``stop`` is set
 Runner = Callable[..., Coroutine[Any, Any, None]]
+_Answer = TypeVar("_Answer")
 
 
 @dataclass(frozen=True)
@@ -187,6 +196,25 @@ class ServerThread:
     def recheck_displays(self) -> None:
         """Is the lasting note about the displays still true?"""
         self._call_server(PcRemoteServer.recheck_displays)
+
+    def display_setup(self, msg: DisplaySetupRequest) -> Future[DisplaySetupMessage] | None:
+        return self._ask_server(lambda server: server.display_setup.answer(msg))
+
+    def try_displays(self, msg: SetDisplayConfigMessage) -> Future[str] | None:
+        """``pending`` once the new setup waits for Keep or Revert, else why it doesn't."""
+        return self._ask_server(lambda server: server.try_on_pc(msg))
+
+    def _ask_server(self, ask: Callable[[PcRemoteServer], Coroutine[Any, Any, _Answer]]) -> Future[_Answer] | None:
+        """The answer comes later; None: the server isn't up."""
+        loop, server = self._loop, self.server
+        if loop is None or server is None:
+            return None
+        question = ask(server)
+        try:
+            return asyncio.run_coroutine_threadsafe(question, loop)
+        except RuntimeError:  # loop already closed
+            question.close()
+            return None
 
     def _call_server(self, method: Callable[[PcRemoteServer], object]) -> None:
         loop, server = self._loop, self.server
@@ -424,6 +452,12 @@ class SettingsActions:
 
     def answer_display_change(self, keep: bool) -> None:
         self.server.answer_display_change(keep)
+
+    def display_setup(self, msg: DisplaySetupRequest) -> Future[DisplaySetupMessage] | None:
+        return self.server.display_setup(msg)
+
+    def try_displays(self, msg: SetDisplayConfigMessage) -> Future[str] | None:
+        return self.server.try_displays(msg)
 
     def set_autostart(self, enabled: bool) -> None:
         if self.autostart is None:
