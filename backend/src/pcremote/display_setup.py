@@ -16,6 +16,7 @@ from dataclasses import dataclass, replace
 
 from .config import ConfigError, ServerConfig, update_display_profiles
 from .display_backend import DisplayProvider
+from .display_geometry import arrange
 from .display_profiles import (
     ALL,
     Arrangement,
@@ -23,7 +24,6 @@ from .display_profiles import (
     ProfileError,
     Resolved,
     add_display,
-    arrange,
     capture,
     find_profile,
     is_on,

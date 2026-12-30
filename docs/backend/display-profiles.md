@@ -1,16 +1,17 @@
 # Backend Display Profiles (`docs/backend/display-profiles.md`)
 
-> **Modules:** `display_profiles.py`, `display_setup.py`, `win32_display_targets.py`, `gui_profiles.py` | **Milestone:** `M8.7` | **Wire:** `CONTEXT.md` §6.4 items 16 and 20, §6.5 items 6 and 11
+> **Modules:** `display_profiles.py`, `display_geometry.py`, `display_setup.py`, `win32_display_targets.py`, `gui_profiles.py`, `gui_profile_view.py` | **Milestone:** `M8.7` | **Wire:** `CONTEXT.md` §6.4 items 16 and 20, §6.5 items 6 and 11
 
 Displays that are connected but off, and saved sets of displays such as Desktop and Cinema. A change goes through the same guard as every other one ([display.md](display.md)): try, 15 seconds, Keep or back.
 
 | Part | Module | Role |
 | :--- | :--- | :--- |
-| `DisplayProfile`, `capture()`, `resolve()`, `add_display()`, `arrange()` | `display_profiles.py` | What is saved, and what it means for the displays that are connected now. No I/O |
+| `DisplayProfile`, `capture()`, `resolve()`, `add_display()` | `display_profiles.py` | What is saved, and what it means for the displays that are connected now. No I/O |
+| `arrange()` | `display_geometry.py` | Displays next to each other, without gaps or overlaps. No I/O |
 | `DisplaySetup` | `display_setup.py` | A fresh look for each request, `revision`, saving, and working out what a change should turn on |
 | `list_targets()`, `apply_layout()` | `win32_display_targets.py` | The Windows calls |
 | `Arrangement` in `DisplayChangeGuard.start()` | `display_switch.py` | Trial, read-back, undo |
-| `ProfilesPage` | `gui_profiles.py` | The page in the PC window ([desktop.md](desktop.md)) |
+| `ProfilesPage`, `ProfileView` | `gui_profiles.py`, `gui_profile_view.py` | The page in the PC window ([desktop.md](desktop.md)), and one profile on it |
 
 ## The list of displays
 

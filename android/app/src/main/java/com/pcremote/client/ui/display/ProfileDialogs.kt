@@ -34,7 +34,10 @@ internal fun ProfilePreview(
     var picked by rememberSaveable(profile.id) { mutableStateOf<String?>(null) }
     val primary = picked?.takeIf { id -> profile.displays.any { it.id == id } } ?: profile.primary
     val layout = profileLayout(profile, primary, label)
-    val same = profile.active && primary == profile.primary
+    // The right displays can be on in other places: then trying it puts them back.
+    val same = profile.active && primary == profile.primary && profile.displays.all { place ->
+        targets.any { it.id == place.id && it.x == place.x && it.y == place.y }
+    }
     ProfileDialog(profile.name, "profile_preview", "Try layout", !same, onCancel,
         { onTry(primary.takeIf { it != profile.primary }) }) {
         LayoutMap(layout, "Layout of ${profile.name}", "profile_preview_map")

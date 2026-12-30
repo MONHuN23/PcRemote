@@ -21,7 +21,8 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .display_backend import DisplayChangeError, Layout, Source, assign_sources
-from .display_profiles import MAX_SCREENS, arrange
+from .display_geometry import arrange
+from .display_profiles import MAX_SCREENS
 from .protocol import DisplayTarget
 from .win32_display import (
     DISPLAYCONFIG_DEVICE_INFO_HEADER,

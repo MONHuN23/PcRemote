@@ -80,7 +80,7 @@ While a [sleep timer](sleep-timer.md) runs, a card at the top counts down with *
 
 **Settings > Approved apps > Open** lists up to 12 [approved apps](apps.md) in the order the phone shows them, each with what it may do or what is wrong with it. **Add app** suggests installed browsers, players, Calculator, VS Code and Sound settings, or takes a program with **Browse**. A new app starts with **Allow launch** off. Changing the program, folder, start option or project turns **Allow launch** and **Allow over Tailscale** off again, and the editor says so before saving. **Back** or Esc returns without saving. The button reads **Approve** while Allow launch is on, otherwise **Save**.
 
-### Display profiles page (`gui_profiles.py`, M8.7)
+### Display profiles page (`gui_profiles.py`, `gui_profile_view.py`, M8.7)
 
 **Settings > Display profiles > Open** shows the displays that are on, with a choice of the primary one, and the [profiles](display-profiles.md). **Save current layout** makes a profile of what is on now and suggests Desktop, then Cinema as its name. **Edit** changes the name and default primary display, replaces the layout with the current one, or deletes the profile. **Try** first shows what would be on and off; **Try layout** there starts the change with the usual question. Saving never changes the displays. The page asks the server, so it is empty while the server is stopped. It reads the displays when it opens and after each change, never on a timer.
 

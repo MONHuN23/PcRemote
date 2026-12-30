@@ -220,6 +220,19 @@ class ProfilesScreenTest {
     }
 
     @Test
+    fun displaysThatWereMovedCanBePutBack() {
+        press("btn_controls")
+        tap("controls_displays")
+        val moved = DisplayDesk.left.copy(x = 2560) // to the right, in Windows' settings
+        looked(on = listOf(DisplayDesk.main, moved), screens = listOf(DisplayDesk.main, moved, DisplayDesk.tv))
+        tap("display_profiles")
+        tap("profile_desktop")
+        says("profile_preview_hint", "Try for 15 seconds.")
+        press("profile_preview_confirm")
+        assertEquals(listOf(SetDisplayConfigMessage("profile", "desktop", "r1")), sent<SetDisplayConfigMessage>())
+    }
+
+    @Test
     fun profilesAreSavedEditedAndDeleted() {
         openDisplays()
         tap("display_profiles")

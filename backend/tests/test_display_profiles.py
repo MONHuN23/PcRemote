@@ -18,13 +18,13 @@ from pcremote.config import (
     update_display_name,
     update_display_profiles,
 )
+from pcremote.display_geometry import arrange
 from pcremote.display_profiles import (
     ALL,
     MAX_PROFILES,
     DisplayProfile,
     ProfileError,
     add_display,
-    arrange,
     capture,
     is_on,
     new_id,
