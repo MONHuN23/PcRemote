@@ -5,8 +5,9 @@
   desktop positions so the primary display sits at (0, 0). The shift moves **every**
   active source, not just the new primary (a classic 2-monitor-only bug).
 * Every change is validated first (``SDC_VALIDATE``) and applied with
-  ``SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE``.
-  ``extend_all`` uses ``SDC_TOPOLOGY_EXTEND`` (every connected display on).
+  ``SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES``; only ``commit_config`` saves.
+  ``extend_all`` uses ``SDC_TOPOLOGY_EXTEND``: Windows recalls its last extended setup, which
+  need not include every connected display.
 * The snapshot is the active paths+modes before the change; ``restore`` re-applies it
   (that also re-enables displays the change switched off).
 """
@@ -17,7 +18,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any
 
-from .display_backend import DisplayChangeError
+from .display_backend import DisplayChangeError, Layout
 from .win32_display import (
     DISPLAYCONFIG_MODE_INFO,
     DISPLAYCONFIG_PATH_INFO,
@@ -48,14 +49,16 @@ class ConfigSnapshot:
     paths: tuple[DISPLAYCONFIG_PATH_INFO, ...]
     modes: tuple[DISPLAYCONFIG_MODE_INFO, ...]
 
-    def signature(self) -> tuple[Any, ...]:
-        """Which displays are on and where (equal signature = nothing changed)."""
-        out = []
+    def layout(self) -> Layout:
+        out: list[tuple[str, int | None, int | None, int | None, int | None]] = []
         for p in self.paths:
             i = p.sourceInfo.modeInfoIdx
-            pos = ((self.modes[i].sourceMode.position.x, self.modes[i].sourceMode.position.y)
-                   if i != INVALID_IDX and i < len(self.modes) else None)
-            out.append((path_display_id(p), pos))
+            if i == INVALID_IDX or i >= len(self.modes):
+                out.append((path_display_id(p), None, None, None, None))
+                continue
+            m = self.modes[i].sourceMode
+            out.append((path_display_id(p), int(m.position.x), int(m.position.y),
+                        int(m.width), int(m.height)))
         return tuple(sorted(out, key=repr))
 
 
@@ -140,10 +143,9 @@ def _check_cancel(cancel: threading.Event | None) -> None:
         raise DisplayChangeError("failed", "cancelled before SDC_APPLY")
 
 
-def commit_config(provider: Any) -> None:
-    """Save the layout that is active now to Windows' database (after the user said Keep)."""
-    paths, modes = provider._query_config()
-    rc = _set_config(provider, paths, modes, SDC_APPLY | FLAGS_SAVE)
+def commit_config(provider: Any, snap: ConfigSnapshot) -> None:
+    """Save this layout, which is on now, to Windows' database (after the user said Keep)."""
+    rc = _set_config(provider, _copy(snap.paths), _copy(snap.modes), SDC_APPLY | FLAGS_SAVE)
     if rc != ERROR_SUCCESS:
         raise OSError(f"SetDisplayConfig(save) failed ({rc})")
 

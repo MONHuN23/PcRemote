@@ -423,10 +423,10 @@ class Win32DisplayProvider:
 
         apply_change(self, action, display_id, cancel)
 
-    def commit_config(self) -> None:
+    def commit_config(self, snapshot: Any) -> None:
         from .win32_display_switch import commit_config
 
-        commit_config(self)
+        commit_config(self, snapshot)
 
     def restore_config(self, snapshot: Any) -> None:
         from .win32_display_switch import restore

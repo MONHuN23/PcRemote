@@ -21,6 +21,8 @@ from typing import Any, Protocol
 from .protocol import DisplayInfo
 
 Rect = tuple[int, int, int, int]  # left, top, right, bottom (right/bottom exclusive, like RECT)
+# The displays that are on, sorted by id: (id, x, y, width, height); None = Windows didn't say.
+Layout = tuple[tuple[str, int | None, int | None, int | None, int | None], ...]
 
 
 class DisplayProvider(Protocol):
@@ -33,11 +35,12 @@ class DisplayProvider(Protocol):
     # M5.3 display switching (providers without these simply don't offer it):
     def snapshot_config(self) -> Any: ...
 
-    def apply_change(self, action: str, display_id: str | None) -> None: ...
+    def apply_change(self, action: str, display_id: str | None,
+                     cancel: threading.Event | None = None) -> None: ...  # only on trial
 
     def restore_config(self, snapshot: Any) -> None: ...
 
-    def commit_config(self) -> None: ...  # make the current layout permanent (after "Keep")
+    def commit_config(self, snapshot: Any) -> None: ...  # save this layout (after "Keep")
 
 
 # ---- pure helpers -------------------------------------------------------------
@@ -130,12 +133,17 @@ def layout_after(displays: Sequence[DisplayInfo], action: str, display_id: str |
     return [replace(d, x=d.x - pivot.x, y=d.y - pivot.y, primary=d.id == pivot.id) for d in kept]
 
 
-def layout_signature(snapshot: Any) -> Any:
-    """Comparable summary of a snapshot (displays + positions), or None if unknown."""
-    if isinstance(snapshot, list):
-        return tuple(sorted((d.id, d.x, d.y, d.width, d.height, d.primary) for d in snapshot))
-    sig = getattr(snapshot, "signature", None)
-    return sig() if callable(sig) else None
+def layout_of(snapshot: Any) -> Layout:
+    """What a ``snapshot_config`` result says is on (equal = nothing changed)."""
+    if isinstance(snapshot, list):  # the mock's
+        return tuple(sorted((d.id, d.x, d.y, d.width, d.height) for d in snapshot))
+    layout: Layout = snapshot.layout()
+    return layout
+
+
+def same_displays(a: Layout, b: Layout) -> bool:
+    """The same displays are on with the same one as primary, which sits at (0, 0)."""
+    return [(d[0], d[1:3] == (0, 0)) for d in a] == [(d[0], d[1:3] == (0, 0)) for d in b]
 
 
 # ---- mock ---------------------------------------------------------------------
@@ -176,7 +184,7 @@ class MockDisplayController:
     def snapshot_config(self) -> list[DisplayInfo]:
         return list(self.displays)
 
-    def commit_config(self) -> None:
+    def commit_config(self, snapshot: list[DisplayInfo]) -> None:
         self.committed += 1
 
     def apply_change(self, action: str, display_id: str | None,

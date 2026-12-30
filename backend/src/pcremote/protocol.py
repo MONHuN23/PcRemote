@@ -48,6 +48,11 @@ DISPLAY_RESULTS = frozenset({
 DISPLAY_CHANGE_ACTIONS = frozenset({"only", "extend_all", "set_primary", "disable"})
 DISPLAY_CHANGE_ID_ACTIONS = frozenset({"only", "set_primary", "disable"})  # need a display id
 DISPLAY_REVERT_SECONDS = 15
+# What the result of a display change can't say (M8.2). The first two explain "reverted" once,
+# the others describe the PC and stay until they are no longer true.
+DISPLAY_CHANGE_DETAILS = frozenset({
+    "expired", "screens_changed", "temporary", "not_restored", "unverified",
+})
 JUMP_DETAILS = frozenset({"tab_activated", "focused", "window_only", "focus_denied", "cursor_only"})
 # Phone keyboard popup modes, least to most automatic (order matters: see focus_rules).
 KEYBOARD_POPUP_MODES = ("disabled", "manual", "smart")
@@ -380,6 +385,7 @@ class DisplaysMessage:
     locked: str | None = None  # id of the display the cursor is locked to
     result: str | None = None  # command outcome; None for get_displays
     jump_detail: str | None = None  # media jump outcome detail when result == "ok"
+    change_detail: str | None = None  # one of DISPLAY_CHANGE_DETAILS
 
 
 @dataclass(frozen=True)
@@ -387,6 +393,7 @@ class DisplayChangePendingMessage:
     """A display change was applied and is undone in ``seconds`` unless confirmed."""
 
     seconds: int
+    remaining_ms: int | None = None  # exact time left when this was sent (M8.2)
 
 
 ServerMessage = Union[
@@ -792,13 +799,18 @@ def serialize_server_message(msg: ServerMessage) -> str:
         return _dumps({"type": "media_tabs", "available": msg.available, "complete": msg.complete,
                        "tabs": [_browser_tab_dict(t) for t in msg.tabs]})
     if isinstance(msg, DisplayChangePendingMessage):
-        return _dumps({"type": "display_change_pending", "seconds": msg.seconds})
+        out = {"type": "display_change_pending", "seconds": msg.seconds}
+        if msg.remaining_ms is not None:
+            out["remaining_ms"] = msg.remaining_ms
+        return _dumps(out)
     if isinstance(msg, DisplaysMessage):
         out = {"type": "displays", "available": msg.available,
                "displays": [_display_dict(d) for d in msg.displays],
                "locked": msg.locked, "result": msg.result}
         if msg.jump_detail is not None:
             out["jump_detail"] = msg.jump_detail
+        if msg.change_detail is not None:
+            out["change_detail"] = msg.change_detail
         return _dumps(out)
     raise TypeError(f"Not a server message: {type(msg).__name__}")
 
@@ -915,16 +927,19 @@ def parse_server_message(raw: str) -> ServerMessage:
             return MediaTabsMessage(available=d["available"], complete=d["complete"],
                                     tabs=tuple(BrowserTab(**x) for x in d["tabs"]))
         if t == "display_change_pending":
-            return DisplayChangePendingMessage(seconds=d["seconds"])
+            return DisplayChangePendingMessage(seconds=d["seconds"], remaining_ms=d.get("remaining_ms"))
         if t == "displays":
             jump_detail = d.get("jump_detail")
             if jump_detail is not None and jump_detail not in JUMP_DETAILS:
                 raise _invalid(f"Invalid jump_detail: {jump_detail!r}")
+            change_detail = d.get("change_detail")
+            if change_detail is not None and change_detail not in DISPLAY_CHANGE_DETAILS:
+                raise _invalid(f"Invalid change_detail: {change_detail!r}")
             return DisplaysMessage(
                 available=d["available"],
                 displays=tuple(DisplayInfo(**x) for x in d["displays"]),
                 locked=d["locked"], result=d["result"],
-                jump_detail=jump_detail,
+                jump_detail=jump_detail, change_detail=change_detail,
             )
     except (KeyError, TypeError) as exc:
         raise _invalid(f"Bad server message: {exc}") from exc

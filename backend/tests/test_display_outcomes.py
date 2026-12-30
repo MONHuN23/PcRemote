@@ -15,15 +15,24 @@ from typing import Any
 import pytest
 from websockets.asyncio.client import ClientConnection
 
-from pcremote import display_switch
+from pcremote import display_switch, display_trial
+from pcremote import win32_display as wd
+from pcremote import win32_display_switch as ws_
 from pcremote.display_backend import MOCK_DISPLAYS, DisplayChangeError, MockDisplayController
+from pcremote.protocol import DisplayInfo
 from pcremote.server import PcRemoteServer
-from test_display_switch import ServerFactory, make_server, recv, send, session  # noqa: F401
+from test_display_switch import (  # noqa: F401
+    FakeProvider,
+    FakeUser32,
+    ServerFactory,
+    make_server,
+    recv,
+    send,
+    session,
+)
 
 LEFT, MAIN, TV = MOCK_DISPLAYS
 ALL = [LEFT.id, MAIN.id, TV.id]
-# M8.2a: every one of these really fails on the M5.3 guard; M8.2b removes the marker.
-reproduced = pytest.mark.xfail(strict=True, reason="M8.2a: the old guard reports this wrongly")
 
 
 class Desk(MockDisplayController):
@@ -88,17 +97,17 @@ class Desk(MockDisplayController):
             if not self.restore_ignored:
                 super().restore_config(snapshot)
 
-    def commit_config(self, *args: Any) -> None:
+    def commit_config(self, snapshot: Any) -> None:
         with self._call("save"):
             if self.save_error is not None:
                 raise self.save_error
-            super().commit_config(*args)
+            super().commit_config(snapshot)
 
 
 @pytest.fixture(autouse=True)
 def quick(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(display_switch, "SETTLE_S", 0.05, raising=False)
-    monkeypatch.setattr(display_switch, "SETTLE_STEP_S", 0.01, raising=False)
+    monkeypatch.setattr(display_trial, "SETTLE_S", 0.05)
+    monkeypatch.setattr(display_trial, "SETTLE_STEP_S", 0.01)
 
 
 async def until(check: Callable[[], Any], timeout: float = 5.0) -> None:
@@ -126,7 +135,6 @@ def shown(msg: dict[str, Any]) -> list[str]:
 
 # ---- a refused or ignored undo (R8 D3) ---------------------------------------------------------
 
-@reproduced
 @pytest.mark.parametrize("ignored", [False, True])
 async def test_revert_that_failed_is_not_called_reverted(make_server: ServerFactory,  # noqa: F811
                                                          ignored: bool) -> None:
@@ -143,7 +151,6 @@ async def test_revert_that_failed_is_not_called_reverted(make_server: ServerFact
         assert shown(reply) == desk.on
 
 
-@reproduced
 async def test_timeout_whose_undo_failed_is_not_called_reverted(
         make_server: ServerFactory) -> None:  # noqa: F811
     desk = Desk()
@@ -156,7 +163,6 @@ async def test_timeout_whose_undo_failed_is_not_called_reverted(
         assert shown(reply) == desk.on == [TV.id]
 
 
-@reproduced
 async def test_takeover_whose_undo_failed_tells_the_new_phone(
         make_server: ServerFactory) -> None:  # noqa: F811
     desk = Desk()
@@ -174,7 +180,6 @@ async def session_after(old: ClientConnection, srv: PcRemoteServer) -> ClientCon
     return await session(srv)
 
 
-@reproduced
 async def test_failed_change_answers_with_the_real_displays(
         make_server: ServerFactory) -> None:  # noqa: F811
     desk = Desk()
@@ -189,7 +194,6 @@ async def test_failed_change_answers_with_the_real_displays(
 
 # ---- Keep: saving, deadline, changed screens, lost phone ----------------------------------------
 
-@reproduced
 async def test_keep_that_could_not_be_saved_is_temporary(make_server: ServerFactory) -> None:  # noqa: F811
     desk = Desk()
     desk.save_error = OSError("SetDisplayConfig(save) failed (5)")
@@ -202,12 +206,11 @@ async def test_keep_that_could_not_be_saved_is_temporary(make_server: ServerFact
         assert shown(reply) == desk.on == [TV.id]
 
 
-@reproduced
 async def test_keep_after_the_deadline_is_refused(make_server: ServerFactory) -> None:  # noqa: F811
     desk = Desk()
     srv = await make_server(desk)
     now = 1000.0
-    srv.display_guard.clock = lambda: now  # type: ignore[attr-defined, unused-ignore]
+    srv.display_guard.clock = lambda: now
     async with await session(srv) as ws:
         await tv_only(ws)
         now += 15.1  # the PC was too busy to undo it on time
@@ -217,7 +220,6 @@ async def test_keep_after_the_deadline_is_refused(make_server: ServerFactory) ->
         assert (reply["result"], reply.get("change_detail")) == ("reverted", "expired")
 
 
-@reproduced
 async def test_keep_after_a_hot_plug_goes_back_instead_of_saving(
         make_server: ServerFactory) -> None:  # noqa: F811
     desk = Desk()
@@ -231,7 +233,6 @@ async def test_keep_after_a_hot_plug_goes_back_instead_of_saving(
         assert (reply["result"], reply.get("change_detail")) == ("reverted", "screens_changed")
 
 
-@reproduced
 async def test_keep_of_a_phone_that_is_gone_is_not_saved(make_server: ServerFactory) -> None:  # noqa: F811
     desk = Desk()
     srv = await make_server(desk)
@@ -251,7 +252,6 @@ async def test_keep_of_a_phone_that_is_gone_is_not_saved(make_server: ServerFact
 
 # ---- deadlines and late calls (R8 D4) --------------------------------------------------------------
 
-@reproduced
 async def test_countdown_promises_only_time_that_is_left(make_server: ServerFactory) -> None:  # noqa: F811
     desk = Desk()
     srv = await make_server(desk, revert_after=2.0)
@@ -265,7 +265,6 @@ async def test_countdown_promises_only_time_that_is_left(make_server: ServerFact
         assert time.monotonic() - start >= promised - 0.1
 
 
-@reproduced
 async def test_slow_listing_never_asks_about_an_undone_change(
         make_server: ServerFactory) -> None:  # noqa: F811
     desk = Desk()
@@ -277,11 +276,10 @@ async def test_slow_listing_never_asks_about_an_undone_change(
         assert desk.on == ALL
 
 
-@reproduced
 async def test_late_change_is_undone_after_it_finished(
         make_server: ServerFactory, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     monkeypatch.setattr(display_switch, "APPLY_TIMEOUT_S", 0.1)
-    monkeypatch.setattr(display_switch, "REPORT_TIMEOUT_S", 0.1, raising=False)
+    monkeypatch.setattr(display_switch, "REPORT_TIMEOUT_S", 0.1)
     desk = Desk()
     gate = desk.gates["apply"] = threading.Event()
     srv = await make_server(desk)
@@ -301,10 +299,9 @@ async def test_late_change_is_undone_after_it_finished(
 
 # ---- what Windows made of the change (R8 D2, D3) ----------------------------------------------------
 
-@reproduced
 async def test_extend_that_shows_up_late_still_gets_its_countdown(
         make_server: ServerFactory, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    monkeypatch.setattr(display_switch, "SETTLE_S", 2.0, raising=False)
+    monkeypatch.setattr(display_trial, "SETTLE_S", 2.0)
     desk = Desk()
     desk.displays, desk.lag_s = [MAIN], 0.1
     srv = await make_server(desk)
@@ -326,7 +323,6 @@ async def test_extend_that_recalls_the_same_two_of_three_changes_nothing(
         assert not srv.display_guard.pending and "restore" not in desk.log
 
 
-@reproduced
 @pytest.mark.parametrize("ignored", [False, True])
 async def test_change_windows_did_not_carry_out_gets_no_countdown(make_server: ServerFactory,  # noqa: F811
                                                                   ignored: bool) -> None:
@@ -346,7 +342,6 @@ async def test_change_windows_did_not_carry_out_gets_no_countdown(make_server: S
 
 # ---- the session and the cursor ----------------------------------------------------------------------
 
-@reproduced
 async def test_a_new_pin_undoes_the_change_at_once(make_server: ServerFactory) -> None:  # noqa: F811
     desk = Desk()
     srv = await make_server(desk)
@@ -357,7 +352,6 @@ async def test_a_new_pin_undoes_the_change_at_once(make_server: ServerFactory) -
     assert desk.committed == 0
 
 
-@reproduced
 async def test_failed_change_never_leaves_the_cursor_locked_off_screen(
         make_server: ServerFactory) -> None:  # noqa: F811
     desk = Desk()
@@ -386,3 +380,229 @@ async def test_the_pointer_keeps_moving_while_windows_is_busy(
         assert desk.on == ALL
         gate.set()
         assert (await result(ws))["result"] == "pending"
+
+
+# ---- Keep against the end of the countdown (M8.2b) ------------------------------------------------------
+
+async def test_deadline_that_passes_while_keep_is_checked_wins(make_server: ServerFactory) -> None:  # noqa: F811
+    desk = Desk()
+    srv = await make_server(desk)
+    now = 1000.0
+    srv.display_guard.clock = lambda: now
+    async with await session(srv) as ws:
+        await tv_only(ws)
+        gate = desk.gates["read"] = threading.Event()
+        desk.log.clear()
+        await send(ws, type="confirm_display_change")  # in time...
+        await until(lambda: desk.log)
+        now += 15.1  # ...but Windows answers too late
+        gate.set()
+        reply = await result(ws)
+        assert (reply["result"], reply["change_detail"]) == ("reverted", "expired")
+        assert desk.committed == 0 and desk.on == ALL
+
+
+async def test_keep_while_the_pc_goes_back_gets_one_answer(make_server: ServerFactory) -> None:  # noqa: F811
+    desk = Desk()
+    gate = desk.gates["restore"] = threading.Event()
+    srv = await make_server(desk, revert_after=0.1)
+    async with await session(srv) as ws:
+        await tv_only(ws)
+        await until(lambda: "restore" in desk.log)
+        await send(ws, type="confirm_display_change")
+        await send(ws, type="set_display_config", action="disable", id=LEFT.id)
+        assert (await result(ws))["result"] == "busy"
+        gate.set()
+        reply = await result(ws)
+        assert (reply["result"], reply["change_detail"]) == ("reverted", "expired")
+        await send(ws, type="get_displays")
+        reply = await recv(ws)  # nothing in between
+        assert reply["result"] is None and "change_detail" not in reply
+    assert desk.committed == 0 and desk.on == ALL and desk.most_changing == 1
+
+
+async def test_phone_that_leaves_during_the_change_never_gets_a_countdown(
+        make_server: ServerFactory) -> None:  # noqa: F811
+    desk = Desk()
+    gate = desk.gates["apply"] = threading.Event()
+    srv = await make_server(desk)
+    async with await session(srv) as ws:
+        await send(ws, type="set_display_config", action="only", id=TV.id)
+        await until(lambda: "apply" in desk.log)
+    await until(lambda: srv.active is None)
+    gate.set()
+    await srv.display_guard.idle()
+    assert desk.on == ALL and desk.committed == 0 and desk.most_changing == 1
+
+
+async def test_stop_undoes_a_change_that_is_still_running(make_server: ServerFactory) -> None:  # noqa: F811
+    desk = Desk()
+    gate = desk.gates["apply"] = threading.Event()
+    srv = await make_server(desk)
+    async with await session(srv) as ws:
+        await send(ws, type="set_display_config", action="only", id=TV.id)
+        await until(lambda: "apply" in desk.log)
+        asyncio.get_running_loop().call_later(0.2, gate.set)
+        await srv.stop()
+        assert desk.on == ALL and desk.committed == 0 and not srv.display_guard.pending
+
+
+# ---- the lasting note -------------------------------------------------------------------------------------
+
+async def detail(ws: ClientConnection) -> str | None:
+    await send(ws, type="get_displays")
+    while (reply := await recv(ws))["type"] != "displays":
+        pass
+    assert reply["result"] is None
+    note: str | None = reply.get("change_detail")
+    return note
+
+
+async def test_temporary_layout_stays_marked_until_the_screens_change(
+        make_server: ServerFactory) -> None:  # noqa: F811
+    desk = Desk()
+    desk.save_error = OSError("refused")
+    srv = await make_server(desk)
+    async with await session(srv) as ws:
+        await tv_only(ws)
+        await send(ws, type="confirm_display_change")
+        assert (await result(ws))["change_detail"] == "temporary"
+        # a change that is tried and undone leads back to the same unsaved layout
+        await send(ws, type="set_display_config", action="extend_all")
+        reply = await result(ws)
+        assert reply["result"] == "pending" and "change_detail" not in reply
+        await send(ws, type="confirm_display_change", keep=False)
+        reply = await result(ws)
+        assert (reply["result"], reply["change_detail"]) == ("reverted", "temporary")
+    async with await session(srv) as ws:  # the next phone learns it too
+        assert await detail(ws) == "temporary"
+        desk.displays = list(MOCK_DISPLAYS)  # someone used Win+P
+        assert await detail(ws) is None
+
+
+async def test_failed_undo_stays_marked_until_the_old_layout_is_back(
+        make_server: ServerFactory) -> None:  # noqa: F811
+    desk = Desk()
+    desk.restore_error = OSError("refused")
+    srv = await make_server(desk)
+    async with await session(srv) as ws:
+        await tv_only(ws)
+        await send(ws, type="confirm_display_change", keep=False)
+        assert (await result(ws))["change_detail"] == "not_restored"
+        assert await detail(ws) == "not_restored"
+        await send(ws, type="set_display_config", action="extend_all")
+        assert (await result(ws))["result"] == "pending"
+        await send(ws, type="confirm_display_change")  # a kept change settles it
+        reply = await result(ws)
+        assert reply["result"] == "confirmed" and "change_detail" not in reply
+        assert await detail(ws) is None
+
+
+@pytest.mark.parametrize("back", [False, True])
+async def test_unreadable_displays_are_checked_again_later(make_server: ServerFactory,  # noqa: F811
+                                                           back: bool) -> None:
+    desk = Desk()
+    srv = await make_server(desk)
+    async with await session(srv) as ws:
+        await tv_only(ws)
+        if not back:
+            desk.restore_error = OSError("refused")
+        read, desk.snapshot_config = desk.snapshot_config, broken  # type: ignore[method-assign]
+        await send(ws, type="confirm_display_change", keep=False)
+        reply = await result(ws)
+        assert (reply["result"], reply["change_detail"]) == ("failed", "unverified")
+        assert await detail(ws) == "unverified"
+        desk.snapshot_config = read  # type: ignore[method-assign]
+        assert await detail(ws) == (None if back else "not_restored")
+
+
+async def test_saved_layout_that_cannot_be_checked_is_not_called_confirmed(
+        make_server: ServerFactory) -> None:  # noqa: F811
+    desk = Desk()
+    srv = await make_server(desk)
+    async with await session(srv) as ws:
+        await tv_only(ws)
+        read, save = desk.snapshot_config, desk.commit_config
+
+        def save_then_go_dark(snapshot: Any) -> None:
+            save(snapshot)
+            desk.snapshot_config = broken  # type: ignore[method-assign]
+
+        desk.commit_config = save_then_go_dark  # type: ignore[method-assign]
+        await send(ws, type="confirm_display_change")
+        reply = await result(ws)
+        assert (reply["result"], reply["change_detail"]) == ("failed", "unverified")
+        desk.snapshot_config = read  # type: ignore[method-assign]
+        assert await detail(ws) is None  # the kept layout is on after all
+        assert "restore" not in desk.log and desk.committed == 1
+
+
+def broken() -> list[Any]:
+    raise OSError("QueryDisplayConfig failed (31)")
+
+
+# ---- the real Windows calls, against a fake user32 ----------------------------------------------------------
+
+class Windows(FakeUser32):
+    """Keeps the active paths and modes that ``SetDisplayConfig`` was given."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.refuse_restore = False
+
+    def SetDisplayConfig(self, n_p: Any, paths: Any, n_m: Any, modes: Any, flags: Any) -> int:
+        self.calls.append((n_p.value, n_m.value, flags.value))
+        if flags.value & ws_.SDC_APPLY and paths is not None:
+            if self.refuse_restore and n_p.value == 3:
+                return 31
+            self.paths, self.modes = list(paths[: n_p.value]), list(modes[: n_m.value])
+        return 0
+
+
+class WindowsProvider(FakeProvider):
+    def list_displays(self, *, refresh_brightness: bool = True) -> list[Any]:
+        return [DisplayInfo(d[0], d[0], d[1] or 0, d[2] or 0, d[3] or 0, d[4] or 0, 1.0, 60.0,
+                            primary=d[1:3] == (0, 0)) for d in ws_.snapshot(self).layout()]
+
+    def snapshot_config(self) -> Any:
+        return ws_.snapshot(self)
+
+    def apply_change(self, action: str, display_id: str | None, cancel: Any = None) -> None:
+        ws_.apply_change(self, action, display_id, cancel)
+
+    def restore_config(self, snapshot: Any) -> None:
+        ws_.restore(self, snapshot)
+
+    def commit_config(self, snapshot: Any) -> None:
+        ws_.commit_config(self, snapshot)
+
+
+@pytest.mark.parametrize("action", ["only", "disable", "set_primary"])
+async def test_windows_calls_save_only_what_was_kept(make_server: ServerFactory, action: str) -> None:  # noqa: F811
+    win = Windows()
+    srv = await make_server(WindowsProvider(win))
+    before = ws_.snapshot(FakeProvider(win)).layout()
+    tv = wd.path_id(0, 102)
+    async with await session(srv) as ws:
+        for keep, outcome in ((False, "reverted"), (True, "confirmed")):
+            await send(ws, type="set_display_config", action=action, id=tv)
+            assert (await result(ws))["result"] == "pending"
+            assert not any(c[2] & ws_.SDC_SAVE_TO_DATABASE for c in win.calls)
+            await send(ws, type="confirm_display_change", keep=keep)
+            assert (await result(ws))["result"] == outcome
+            assert (ws_.snapshot(FakeProvider(win)).layout() == before) is not keep
+    assert [bool(c[2] & ws_.SDC_SAVE_TO_DATABASE) for c in win.calls].count(True) == 1
+    assert win.calls[-1][0] == len(win.paths) and win.calls[-1][2] & ws_.SDC_SAVE_TO_DATABASE
+
+
+async def test_windows_refusing_the_old_layout_is_reported(make_server: ServerFactory) -> None:  # noqa: F811
+    win = Windows()
+    win.refuse_restore = True
+    srv = await make_server(WindowsProvider(win))
+    async with await session(srv) as ws:
+        await send(ws, type="set_display_config", action="only", id=wd.path_id(0, 102))
+        assert (await result(ws))["result"] == "pending"
+        await send(ws, type="confirm_display_change", keep=False)
+        reply = await result(ws)
+        assert (reply["result"], reply["change_detail"]) == ("failed", "not_restored")
+        assert shown(reply) == [wd.path_id(0, 102)]
