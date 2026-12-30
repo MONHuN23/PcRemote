@@ -384,6 +384,8 @@ All three were built on 30 December 2026 and checked with automated tests only. 
 | [ ] 8b · Start Codex through one ordinary favorite if needed | 8a, 6e · S | Approve the actual desktop host locally. One tap requests startup or reports already running. Switch manually to ChatGPT. No CLI session, project parameters, mobile link or status polling. | Test stopped and running hosts, blocked launch and backgrounding PcRemote. Verify no duplicate instance and confirm readiness in ChatGPT only. |
 | [ ] 8c · Optional Auto mode | 3c–d, R8-N, trustworthy route evidence · M | Keep a healthy socket. After loss select one eligible endpoint at a time. Never send a cached PIN to an ambiguous network. Suggest a route for manual choice if trust cannot be established. Bound retries, suppress stale results and stop on rejection, replacement, cancellation or downgrade. | Fake Wi-Fi, VPN, cellular, overlapping private addresses, slow relay, DNS change, captive network, `4001` and `4002`. Compare LAN input and release timing before and after. No two authenticated sockets. |
 
+M8.8 added no code (30 December 2026). 8a needs the real PC and phone ([steps](research/OPEN_QUESTIONS.md#r8-s-m88)). 8b is not shown to be needed; if it is, the M8.6 editor is unlikely to be enough, because the ChatGPT desktop app is a Store package whose folder changes with updates. 8c has no route evidence: R8-N has not been run.
+
 #### Independent experiments and parking list
 
 **These tasks do not block M8.** Each experiment starts with evidence from existing tools. A positive trial can justify a separate implementation decision. No live power or network changes in automated tests.

@@ -40,6 +40,8 @@ All of these, checked for every message and again right before Windows is asked:
 
 VS Code with a project and Sound settings are always handed to the program itself, which has a single instance and picks the right window. VS Code's own trust question stays.
 
+**Store apps** (packages under `WindowsApps`, such as the ChatGPT desktop app) aren't supported: their folder changes with every update, and starting the file directly may be refused. Not tried on a real PC ([M8.8 steps](../../research/OPEN_QUESTIONS.md#r8-s-m88)).
+
 There is no elevation. A program that asks for administrator rights is `admin`. If PcRemote itself runs as administrator, it only brings windows forward, because a started program would inherit the rights.
 
 Everything runs on a worker thread, so the pointer never waits. After 10 s the answer is `unverified`; a late step then does nothing more. A display change or a fullscreen switch under way gives `busy`.

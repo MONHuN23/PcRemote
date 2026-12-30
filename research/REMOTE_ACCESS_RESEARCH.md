@@ -95,6 +95,8 @@ A legegyszerűbb opcionális átadás egy előre beállított, privát kezelőol
 
 **Korlát.** Hidegindítás után a Windows-bejelentkezés hiánya megakadályozhatja a PcRemote indulását. Zárolt gépen külön ellenőrizni kell, hogy a már futó gazda elérhető marad-e. Emiatt az alvás előtti indítás a legegyszerűbb próba.
 
+**M8.8 kiegészítés (2026. december 30.).** A Codex ma a Microsoft Store-ból telepített ChatGPT asztali alkalmazás része. Ennek mappája frissítéskor változik, ezért a 2. pont egyszerű kedvence valószínűleg nem elég hozzá. Előbb az 1. pontot kell kipróbálni: [lépések](OPEN_QUESTIONS.md#r8-s-m88). Kód nem készült.
+
 ### Háttérkutatás a többi lehetőségről
 
 Az alábbi alternatívák nem részei a kért fejlesztésnek. Nincs szükség külön fejlesztői panelre, SSH- vagy RDP-integrációra, automatikus appváltásra vagy munkamenet-figyelésre.
