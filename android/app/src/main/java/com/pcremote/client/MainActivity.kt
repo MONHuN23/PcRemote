@@ -38,6 +38,7 @@ import com.pcremote.client.ui.*
 import com.pcremote.client.ui.connection.ConnectionSheet
 import com.pcremote.client.ui.connection.SettingsSheet
 import com.pcremote.client.ui.display.DisplaySheet
+import com.pcremote.client.ui.display.DisplayTrialDialog
 import com.pcremote.client.ui.keyboard.KeyboardSheet
 import com.pcremote.client.ui.media.MediaSheet
 import com.pcremote.client.ui.theme.PcRemoteTheme
@@ -180,7 +181,7 @@ class MainActivity : ComponentActivity() {
                                     onLock = viewModel::setDisplayLock,
                                     onRename = viewModel::renameDisplay,
                                     onSwitch = viewModel::switchDisplays,
-                                    onConfirmChange = viewModel::confirmDisplayChange,
+                                    onRefresh = viewModel::refreshDisplays,
                                     onKey = {
                                         viewModel.resetPad?.invoke(true)
                                         viewModel.sendTransportMessage(it, session)
@@ -250,6 +251,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+                if (session != null) DisplayTrialDialog(uiState.displays, viewModel::confirmDisplayChange)
             }
         }
     }

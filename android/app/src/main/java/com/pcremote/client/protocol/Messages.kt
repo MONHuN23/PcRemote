@@ -540,10 +540,28 @@ data class DisplayInfo(
     val label: String get() = nickname ?: name
 }
 
-/** A display change was applied; the PC reverts it in [seconds] unless it is confirmed. */
+/**
+ * A display change was applied; the PC reverts it in [seconds] unless it is confirmed.
+ * [remainingMs] is the exact time left when the PC sent this (null from older PCs).
+ */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 @SerialName("display_change_pending")
-data class DisplayChangePendingMessage(val seconds: Int) : ServerMessage
+data class DisplayChangePendingMessage(
+    val seconds: Int,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("remaining_ms") val remainingMs: Int? = null,
+) : ServerMessage
+
+/** Values of [DisplaysMessage.changeDetail]. The last three stay until they are no longer true. */
+object DisplayChangeDetail {
+    const val EXPIRED = "expired"
+    const val SCREENS_CHANGED = "screens_changed"
+    const val TEMPORARY = "temporary"
+    const val NOT_RESTORED = "not_restored"
+    const val UNVERIFIED = "unverified"
+    val LASTING = setOf(TEMPORARY, NOT_RESTORED, UNVERIFIED)
+}
 
 /**
  * Reply to [GetDisplaysMessage], [FocusDisplayMessage], [RenameDisplayMessage] or [SetDisplayConfigMessage].
@@ -560,4 +578,7 @@ data class DisplaysMessage(
     val result: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("jump_detail") val jumpDetail: String? = null,
+    /** What [result] can't say about a display change, see [DisplayChangeDetail]. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("change_detail") val changeDetail: String? = null,
 ) : ServerMessage

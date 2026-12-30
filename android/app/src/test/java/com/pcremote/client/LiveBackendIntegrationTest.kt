@@ -11,6 +11,8 @@ import com.pcremote.client.protocol.MouseButtonMessage
 import com.pcremote.client.protocol.MouseAction
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.ConfigMessage
+import com.pcremote.client.protocol.ConfirmDisplayChangeMessage
+import com.pcremote.client.protocol.DisplayChangePendingMessage
 import com.pcremote.client.protocol.DisplaysMessage
 import com.pcremote.client.protocol.FocusDisplayMessage
 import com.pcremote.client.protocol.GetDisplaysMessage
@@ -30,6 +32,7 @@ import com.pcremote.client.protocol.PongMessage
 import com.pcremote.client.protocol.RenameDisplayMessage
 import com.pcremote.client.protocol.SetAppVolumeMessage
 import com.pcremote.client.protocol.SetBrightnessMessage
+import com.pcremote.client.protocol.SetDisplayConfigMessage
 import com.pcremote.client.protocol.ScrollMessage
 import com.pcremote.client.protocol.TextMessage
 import kotlinx.coroutines.CoroutineScope
@@ -255,6 +258,24 @@ class LiveBackendIntegrationTest {
             val resetTv = reset.displays.single { it.id == tv.id }
             assertNull(resetTv.nickname)
             assertEquals(tv.name, resetTv.label)
+
+            // Display setup: tried, undone; tried, kept; and the whole desk back. Nothing real changes.
+            for ((action, keep, left) in listOf(
+                Triple("only", false, 3), Triple("disable", true, 2), Triple("extend_all", true, 3),
+            )) {
+                val asked = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<DisplayChangePendingMessage>().first() }
+                }
+                val trial = displayReply(SetDisplayConfigMessage(action, tv.id.takeIf { action != "extend_all" }))
+                assertEquals("pending", trial.result)
+                assertNull(trial.locked)
+                assertEquals(15, asked.await().seconds)
+                asked.await().remainingMs?.let { assertTrue("$it ms left", it in 10_000..15_000) }
+                val outcome = displayReply(ConfirmDisplayChangeMessage(keep))
+                assertEquals(if (keep) "confirmed" else "reverted", outcome.result)
+                assertNull(outcome.changeDetail)
+                assertEquals(left, outcome.displays.size)
+            }
 
             transport.disconnect()
             val disconnected = withTimeout(3_000L) {

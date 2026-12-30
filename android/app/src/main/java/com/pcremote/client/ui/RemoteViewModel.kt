@@ -23,6 +23,7 @@ import com.pcremote.client.protocol.MediaAction
 import com.pcremote.client.protocol.MediaMessage
 import com.pcremote.client.protocol.ClipboardResultMessage
 import com.pcremote.client.protocol.ConfigMessage
+import com.pcremote.client.protocol.DisplayChangeDetail
 import com.pcremote.client.protocol.DisplayInfo
 import com.pcremote.client.protocol.ConfirmDisplayChangeMessage
 import com.pcremote.client.protocol.DisplayChangePendingMessage
@@ -111,8 +112,23 @@ data class DisplayUiState(
     val locked: String? = null,
     /** Result of the last display command. */
     val lastResult: String? = null,
-    /** Seconds left to keep or undo a just-applied display change; null = nothing pending. */
+    /** Explains [lastResult] of a display change, see [DisplayChangeDetail]. */
+    val lastDetail: String? = null,
+    /** The display change [lastResult] is about. */
+    val lastAction: String? = null,
+    /** A display change was sent and the PC hasn't answered yet: the action. */
+    val switching: String? = null,
+    /**
+     * Seconds until the PC undoes a just-applied display change; null = nothing pending.
+     * At 0 the time is up, and only the PC knows how it went.
+     */
     val pendingRevertSeconds: Int? = null,
+    /** What was tapped, Keep (true) or Revert, until the PC tells the outcome. */
+    val pendingAnswer: Boolean? = null,
+    /** [displays] is the new layout already, not the one before the change. */
+    val pendingListed: Boolean = false,
+    /** What is wrong with the PC's displays now (one of [DisplayChangeDetail.LASTING]). */
+    val note: String? = null,
     /** Counts results, so the same error twice is shown twice. */
     val resultCount: Int = 0,
 ) {
@@ -284,10 +300,10 @@ class RemoteViewModel(
     }
 
     private var revertCountdown: Job? = null
-    private var answeringConfirm = false
+    private var switchTimeout: Job? = null
 
-    /** Until when a sent display change blocks another one; an answer clears it earlier. */
-    private var switchInFlightUntilMs = 0L
+    /** The PC went back before it saw our answer: its "nothing to confirm" is still to come. */
+    private var lateAnswer = false
 
     init {
         observeSettings()
@@ -358,13 +374,13 @@ class RemoteViewModel(
                             clipboardAvailable = connected?.clipboardText == true,
                             media = MediaUiState(pinnedSession = it.media.pinnedSession),
                             displays = it.displays.copy(locked = null, displays = reportedDisplays,
-                                pendingRevertSeconds = null),
+                                switching = null).withoutTrial(),
                         )
                     }
                     // The PC reverts by itself when the session ends.
                     revertCountdown?.cancel()
-                    switchInFlightUntilMs = 0L
-                    answeringConfirm = false
+                    switchTimeout?.cancel()
+                    lateAnswer = false
                 }
                 if (newState is ConnectionState.PinRequired) candidatePin = null
                 previousConnectionState = newState
@@ -511,7 +527,7 @@ class RemoteViewModel(
                     onDisplays(msg)
                 }
                 if (msg is DisplayChangePendingMessage) {
-                    onDisplayChangePending(msg.seconds)
+                    onDisplayChangePending(msg)
                 }
             }
         }
@@ -712,6 +728,7 @@ class RemoteViewModel(
     }
 
     fun openSettingsSheet() {
+        if (_uiState.value.displays.pendingRevertSeconds != null) return // it would cover Keep / Revert
         leaveContext()
         _uiState.update { it.copy(isSettingsSheetOpen = true, isConnectionSheetOpen = false) }
     }
@@ -1073,7 +1090,7 @@ class RemoteViewModel(
                 isKeyboardSheetOpen = it.isKeyboardSheetOpen && !open,
                 isMediaSheetOpen = it.isMediaSheetOpen && !open,
                 displays = if (open) {
-                    it.displays.copy(loading = it.displays.displays.isEmpty(), lastResult = null)
+                    it.displays.copy(loading = it.displays.displays.isEmpty(), lastResult = null, lastDetail = null)
                 } else {
                     it.displays
                 },
@@ -1161,61 +1178,110 @@ class RemoteViewModel(
         }
     }
 
+    /** Ask for the list again; the PC also checks whether [DisplayUiState.note] is still true. */
+    fun refreshDisplays() {
+        if (sendTransportMessage(GetDisplaysMessage)) {
+            _uiState.update { it.copy(displays = it.displays.copy(loading = true, lastResult = null, lastDetail = null)) }
+        }
+    }
 
     /** Switch the Windows display setup; the PC reverts it unless [confirmDisplayChange] follows. */
     fun switchDisplays(action: String, id: String? = null): Boolean {
         val d = _uiState.value.displays
-        if (!d.supported || !d.available || d.pendingRevertSeconds != null || clockMs() < switchInFlightUntilMs) return false
+        if (!d.supported || !d.available || d.pendingRevertSeconds != null || d.switching != null) return false
         if (!sendTransportMessage(SetDisplayConfigMessage(action, id))) return false
-        switchInFlightUntilMs = clockMs() + 25_000L
-        _uiState.update { it.copy(displays = it.displays.copy(lastResult = null)) }
+        lateAnswer = false
+        _uiState.update { it.copy(displays = it.displays.copy(switching = action, lastResult = null, lastDetail = null)) }
+        switchTimeout?.cancel()
+        switchTimeout = viewModelScope.launch {
+            delay(DISPLAY_CHANGE_TIMEOUT_MS)
+            loseTrack()
+        }
         return true
     }
 
-    /** Keep the changed layout, or undo it right now. */
+    /** Keep the changed layout, or undo it right now. The PC's answer ends the countdown. */
     fun confirmDisplayChange(keep: Boolean) {
-        if (_uiState.value.displays.pendingRevertSeconds == null) return
-        answeringConfirm = sendTransportMessage(ConfirmDisplayChangeMessage(keep))
+        val d = _uiState.value.displays
+        if (d.pendingAnswer != null || (d.pendingRevertSeconds ?: 0) == 0) return
+        if (!sendTransportMessage(ConfirmDisplayChangeMessage(keep))) return
+        _uiState.update { it.copy(displays = it.displays.copy(pendingAnswer = keep)) }
     }
 
-    private fun onDisplayChangePending(seconds: Int) {
+    private fun onDisplayChangePending(msg: DisplayChangePendingMessage) {
         revertCountdown?.cancel()
-        switchInFlightUntilMs = 0L
-        answeringConfirm = false
-        val total = seconds.coerceIn(1, 60)
+        switchTimeout?.cancel()
+        lateAnswer = false
+        leaveContext()
+        val total = (msg.remainingMs?.toLong() ?: (msg.seconds * 1000L)).coerceIn(0L, 60_000L)
+        val deadline = clockMs() + total
         _uiState.update {
             it.copy(
-                isSettingsSheetOpen = false, isConnectionSheetOpen = false, // both would cover the buttons
-                isDisplaySheetOpen = true, // the screen may have gone dark: show Keep / Revert
+                isSettingsSheetOpen = false, isConnectionSheetOpen = false,
+                isDisplaySheetOpen = true, // where the result and a way out appear afterwards
                 isKeyboardSheetOpen = false, isMediaSheetOpen = false,
-                displays = it.displays.copy(pendingRevertSeconds = total, lastResult = null),
+                displays = it.displays.withoutTrial().copy(switching = null, lastResult = null, lastDetail = null,
+                    note = null, pendingRevertSeconds = secondsLeft(total)),
             )
         }
         revertCountdown = viewModelScope.launch {
-            var left = total
-            while (left > 0) {
-                delay(1000)
-                left--
-                _uiState.update { s ->
-                    if (s.displays.pendingRevertSeconds == null) s
-                    else s.copy(displays = s.displays.copy(pendingRevertSeconds = left.takeIf { it > 0 }))
-                }
+            while (true) {
+                val left = (deadline - clockMs()).coerceAtLeast(0L)
+                _uiState.update { it.copy(displays = it.displays.copy(pendingRevertSeconds = secondsLeft(left))) }
+                if (left == 0L) break
+                delay((left - 1) % 1000 + 1) // to the next full second
             }
+            delay(DISPLAY_OUTCOME_TIMEOUT_MS)
+            loseTrack()
         }
     }
 
-    private fun onDisplays(msg: DisplaysMessage) {
-        val finished = msg.result == "confirmed" || msg.result == "reverted" ||
-            (answeringConfirm && msg.result == "no_change")
-        if (msg.result != null) switchInFlightUntilMs = 0L
-        if (finished) {
-            answeringConfirm = false
-            revertCountdown?.cancel()
-            _uiState.update { it.copy(displays = it.displays.copy(pendingRevertSeconds = null)) }
+    private fun secondsLeft(ms: Long): Int = ((ms + 999) / 1000).toInt()
+
+    /** The PC never told how a display change ended: say so and ask what is on. */
+    private fun loseTrack() {
+        _uiState.update {
+            it.copy(displays = it.displays.withoutTrial().copy(switching = null, lastResult = "failed",
+                lastDetail = DisplayChangeDetail.UNVERIFIED, note = DisplayChangeDetail.UNVERIFIED,
+                resultCount = it.displays.resultCount + 1))
         }
-        if (!msg.available && msg.result == "failed" && _uiState.value.displays.displays.isNotEmpty()) {
+        sendTransportMessage(GetDisplaysMessage)
+    }
+
+    private fun DisplayUiState.withoutTrial() =
+        copy(pendingRevertSeconds = null, pendingAnswer = null, pendingListed = false)
+
+    private fun onDisplays(msg: DisplaysMessage) {
+        val before = _uiState.value.displays
+        val lasting = msg.changeDetail?.takeIf { it in DisplayChangeDetail.LASTING }
+        var detail = msg.changeDetail
+        // A plain "failed" can belong to another display command: it ends nothing.
+        val finished = before.pendingRevertSeconds != null && (msg.result == "confirmed" || msg.result == "reverted" ||
+            (msg.result == "failed" && lasting != null && lasting != DisplayChangeDetail.TEMPORARY) ||
+            (before.pendingAnswer != null && msg.result == "no_change"))
+        val answeredTooLate = lateAnswer && msg.result == "no_change"
+        if (msg.result != null) lateAnswer = false
+        if (finished) {
+            revertCountdown?.cancel()
+            // Older PCs don't say why they went back although Keep was tapped.
+            if (before.pendingAnswer == true && msg.result in setOf("reverted", "no_change") && detail == null) {
+                detail = DisplayChangeDetail.EXPIRED
+                lateAnswer = msg.result == "reverted"
+            }
+        }
+        if (msg.result != null && msg.result != "ok") switchTimeout?.cancel()
+        _uiState.update {
+            val d = if (finished) it.displays.withoutTrial() else it.displays
+            it.copy(displays = d.copy(
+                note = lasting,
+                switching = d.switching.takeIf { msg.result == null || msg.result == "ok" },
+                pendingListed = d.pendingListed || (d.pendingRevertSeconds != null && msg.result == "pending"),
+            ))
+        }
+        val result = msg.result.takeUnless { answeredTooLate }
+        if (!msg.available && msg.result == "failed" && before.displays.isNotEmpty()) {
             _uiState.update { it.copy(displays = it.displays.copy(loading = false, lastResult = "failed",
-                resultCount = it.displays.resultCount + 1)) }
+                lastDetail = detail, resultCount = it.displays.resultCount + 1)) }
             return
         }
         reportedDisplays = if (renameUnsupported) msg.displays.map { it.copy(canRename = false) } else msg.displays
@@ -1227,8 +1293,10 @@ class RemoteViewModel(
                     loading = false,
                     displays = reportedDisplays,
                     locked = msg.locked,
-                    lastResult = msg.result ?: it.displays.lastResult,
-                    resultCount = it.displays.resultCount + if (msg.result != null) 1 else 0,
+                    lastResult = result ?: it.displays.lastResult,
+                    lastDetail = if (result != null) detail else it.displays.lastDetail,
+                    lastAction = before.switching ?: it.displays.lastAction,
+                    resultCount = it.displays.resultCount + if (result != null) 1 else 0,
                 ),
             )
         }
@@ -1401,6 +1469,10 @@ class RemoteViewModel(
         const val TAB_SESSION_DELAY_MS = 400L
         const val VOLUME_CHECK_DELAY_MS = 400L
         const val JUMP_NOTICE_MS = 1800L
+
+        // Longer than the PC waits for Windows before it says that it doesn't know.
+        const val DISPLAY_CHANGE_TIMEOUT_MS = 45_000L
+        const val DISPLAY_OUTCOME_TIMEOUT_MS = 30_000L
         private val VOLUME_KEYS = setOf(MediaAction.VOLUME_UP, MediaAction.VOLUME_DOWN, MediaAction.VOLUME_MUTE)
         const val TAB_GONE = "That tab is no longer playing. Open the list again."
 

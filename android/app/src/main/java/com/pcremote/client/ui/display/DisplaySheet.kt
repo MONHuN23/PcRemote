@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pcremote.client.data.KeyboardShortcut
+import com.pcremote.client.protocol.DisplayChangeDetail
 import com.pcremote.client.protocol.DisplayInfo
 import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.ui.*
@@ -44,19 +45,43 @@ fun displayDetails(d: DisplayInfo): String {
     return parts.joinToString(" · ")
 }
 
-/** One line under the list explaining why nothing happened (null = nothing to say). */
-fun displayResultHint(result: String?): String? = when (result) {
+/** One line about what the last command came to (null = nothing to say). */
+fun displayResultHint(result: String?, detail: String? = null, action: String? = null): String? = when (result) {
+    "confirmed" -> if (detail == DisplayChangeDetail.TEMPORARY) "Windows could not save. Temporary layout only."
+        else "Display setup kept."
+    "reverted", "no_change" -> when {
+        detail == DisplayChangeDetail.EXPIRED -> "Keep came too late. The PC went back to the previous display setup."
+        detail == DisplayChangeDetail.SCREENS_CHANGED ->
+            "The screens changed in the meantime. The PC went back to the previous display setup."
+        result == "reverted" -> "Back to the previous display setup."
+        action == "extend_all" -> "Windows changed nothing. A connected screen can still be off."
+        else -> "Nothing to change."
+    }
+    "failed" -> when (detail) {
+        DisplayChangeDetail.NOT_RESTORED -> "Going back did not work. Check the picture on the PC."
+        DisplayChangeDetail.UNVERIFIED -> "Display setup unverified. Check the picture on the PC."
+        else -> "The PC couldn't complete the display action. Try again."
+    }
     "not_found" -> "That display is gone (switched off?). The list is up to date now."
-    "failed" -> "The PC couldn't complete the display action. Try again."
     "unsupported" -> "The PC can't rename this display."
     "unavailable" -> "This PC can't list its displays."
     "last_display" -> "At least one display has to stay on."
     "rejected" -> "Windows doesn't allow that display setup."
-    "busy" -> "Keep or revert the last change first."
-    "no_change" -> "Nothing to change."
-    "reverted" -> "Back to the previous display setup."
+    "busy" -> "The last display change isn't finished yet."
     else -> null
 }
+
+/** What is wrong with the PC's displays now, and the way out on the PC itself. */
+fun displayNote(note: String?): String? = when (note) {
+    DisplayChangeDetail.TEMPORARY -> "Temporary layout. Windows could not save the change, so it may be gone " +
+        "after a restart or when a screen is unplugged."
+    DisplayChangeDetail.NOT_RESTORED -> "The previous display setup did not come back. This list shows what is on " +
+        "now. $RESCUE"
+    DisplayChangeDetail.UNVERIFIED -> "Layout unverified. Check the picture on the PC. $RESCUE"
+    else -> null
+}
+
+private const val RESCUE = "If a screen is missing, press Win+P on the PC or use Windows display settings."
 
 /** Display rectangles scaled into a [width] x [height] box, keeping the desktop's shape. */
 fun layoutRects(displays: List<DisplayInfo>, width: Float, height: Float, gap: Float = 4f): List<Rect> {
@@ -105,7 +130,7 @@ fun DisplaySheet(
     connected: Boolean = true,
     onBrightness: (String, Int) -> Unit = { _, _ -> },
     onSwitch: (String, String?) -> Boolean = { _, _ -> false },
-    onConfirmChange: (Boolean) -> Unit = {},
+    onRefresh: () -> Unit = {},
     onKey: (KeyMessage) -> Boolean = { false },
 ) {
     val haptic = LocalHapticFeedback.current
@@ -139,7 +164,7 @@ fun DisplaySheet(
         if (currentHaptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
 
-    val result = displayResultHint(state.lastResult)
+    val result = displayResultHint(state.lastResult, state.lastDetail, state.lastAction)
     var error by remember(result, state.resultCount) { mutableStateOf(result) }
     val timeout = androidx.compose.ui.platform.LocalAccessibilityManager.current
         ?.calculateRecommendedTimeoutMillis(4000L, containsText = true) ?: 4000L
@@ -194,19 +219,18 @@ fun DisplaySheet(
                 state.displays.isEmpty() -> "No displays found."
                 else -> null
             }
-            val pendingSeconds = state.pendingRevertSeconds
-            if (pendingSeconds != null && connected) {
-                Text(
-                    "Keep this display setup? Going back in $pendingSeconds s",
-                    Modifier.testTag("display_revert_countdown"), color = TextPrimary,
-                    style = Detail.copy(fontSize = 14.sp, lineHeight = 20.sp),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onConfirmChange(true) }, Modifier.testTag("display_keep")) { Text("Keep") }
-                    OutlinedButton(onClick = { onConfirmChange(false) }, Modifier.testTag("display_revert")) {
-                        Text("Revert")
-                    }
+            val note = displayNote(state.note).takeIf { connected && state.supported }
+            if (note != null) {
+                Text(note, Modifier.fillMaxWidth().testTag("display_note").background(NoteSurface, RoundedCornerShape(12.dp))
+                    .padding(12.dp), WarningColor, style = Detail)
+                if (state.note != DisplayChangeDetail.TEMPORARY) {
+                    ActionTile("Refresh display list", Modifier.fillMaxWidth().testTag("display_refresh"),
+                        enabled = !state.loading && !LocalBlocked.current, primary = true,
+                        shape = RoundedCornerShape(14.dp), click = onRefresh)
                 }
+            }
+            if (note != null && state.note == DisplayChangeDetail.UNVERIFIED) {
+                // Nobody knows what is on: no list to pick from until the PC can tell.
             } else if (message != null) {
                 if (connected && state.loading && state.supported) CircularProgressIndicator(Modifier.size(16.dp))
                 Text(message, Modifier.testTag("display_message"))
@@ -264,28 +288,31 @@ fun DisplaySheet(
 
                 // Windows display setup (changes ask for confirmation; the PC undoes them after 15 s).
                 val picked = state.displays.firstOrNull { it.id == selectedId }
-                Text("Display setup", style = Detail.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)
+                val idle = state.switching == null
+                Text(if (idle) "Display setup" else "Display setup · changing…", Modifier.testTag("display_setup"),
+                    style = Detail.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { if (onSwitch("extend_all", null)) tick() }, Modifier.testTag("display_extend_all")) {
+                    OutlinedButton(onClick = { if (onSwitch("extend_all", null)) tick() }, Modifier.testTag("display_extend_all"), idle) {
                         Text("Extend all")
                     }
                     if (picked != null && state.displays.size > 1) {
-                        OutlinedButton(onClick = { if (onSwitch("only", picked.id)) tick() }, Modifier.testTag("display_only")) {
+                        OutlinedButton(onClick = { if (onSwitch("only", picked.id)) tick() }, Modifier.testTag("display_only"), idle) {
                             Text("Only ${picked.label}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (!picked.primary) {
-                            OutlinedButton(onClick = { if (onSwitch("set_primary", picked.id)) tick() }, Modifier.testTag("display_set_primary")) {
+                            OutlinedButton(onClick = { if (onSwitch("set_primary", picked.id)) tick() }, Modifier.testTag("display_set_primary"), idle) {
                                 Text("Make primary")
                             }
                         }
-                        OutlinedButton(onClick = { if (onSwitch("disable", picked.id)) tick() }, Modifier.testTag("display_disable")) {
+                        OutlinedButton(onClick = { if (onSwitch("disable", picked.id)) tick() }, Modifier.testTag("display_disable"), idle) {
                             Text("Disconnect from desktop")
                         }
                     }
                 }
                 Text(
                     "These change the Windows layout only, not a screen's power. Extend all may bring back just " +
-                        "the last extended layout. If a screen is missing, use Windows display settings on the PC.",
+                        "the last extended layout. If a screen is missing, or PcRemote stops before it could go " +
+                        "back, press Win+P on the PC or use Windows display settings.",
                     Modifier.testTag("display_setup_hint"),
                     color = TextSecondary,
                     style = Detail.copy(fontSize = 12.sp, lineHeight = 17.sp),
