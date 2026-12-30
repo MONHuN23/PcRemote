@@ -33,4 +33,6 @@ After both backend (`pytest backend/tests`) and Android tests pass, execute the 
 
 Run `./gradlew.bat testDebugUnitTest assembleDebug` from `android/`. The Robolectric fixtures use SDK 35. `ShellTest` measures the header, pad, quick row and dock in several safe pane sizes with a loopback session. `ShortcutSettingsTest` checks the draft limit, ordering and saving an empty list. `DisplaySheetTest` and `MediaScreenshotTest` render the five M7.8 Android views with synthetic data under `app/build/reports/tests/screenshots/`. The map keeps each tile's true proportions. The card provides Jump, Rename and Lock with full touch targets.
 
+`DisplayTrialDialogTest` checks the Keep / Revert question (Back, large text, landscape, above the other panels) and renders it. `DisplayTrialActivityTest` rotates the real activity during the countdown. `DisplaySwitchAuditTest` covers late and stale answers and older PCs. `LiveBackendIntegrationTest` tries, undoes and keeps a display setup against `--dry-run`.
+
 The [device matrix](../ux-android.md#bundle-a-evidence-and-exit) includes checks that still need a physical phone and Windows PC. Record navigation mode, cutout, TalkBack, IME, focus restoration, held input during sleep and network loss, and pointer latency while polling. An emulator screenshot cannot establish those results.

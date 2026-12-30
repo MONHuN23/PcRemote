@@ -611,6 +611,8 @@ PcRemote/
 
 ## 10. Current Project Status
 
+**M8.2 — Honest display changes (30 December 2026).** The PC reads the displays back after every change, save and undo, and reports only that. Windows calls never overlap, also after a timeout. Keep is refused after the deadline and after a hot-plug. Phone and PC window ask Keep / Revert above everything else, with the PC's remaining time, and keep a note while something is wrong. Additive wire fields `remaining_ms` and `change_detail` (§6.4 item 16, §6.5 item 6); `PROTOCOL_VERSION` stays 1, and phones and PCs from before M8.2 work with the new ones (live dry run, with and without PIN). Automated tests only, no real display was changed; the [hands-on steps](research/OPEN_QUESTIONS.md#r8-d-m82) are open.
+
 **M8.1 — Window recovery (30 December 2026).** Displays says “Disconnect from desktop” instead of “Turn off”, stays reachable with one active screen, and can move the front window. Previous app and Move window left/right are pinnable shortcuts. No wire change (existing `key`). Automated tests only; the hands-on check (1c) is open.
 
 **30 December 2026 — Research checkpoint only.** [M8 candidates](IMPLEMENTATION_PLAN.md#m8) cover [couch controls](research/CONVENIENCE_AND_REMOTE_ACCESS_RESEARCH.md) and [remote access](research/REMOTE_ACCESS_RESEARCH.md). The [findings and hardware checks](research/OPEN_QUESTIONS.md#r8) remain open. The baseline is `v1.1.1`, with M7.12 reviewed separately in [PR #29](https://github.com/MONHuN23/PcRemote/pull/29). No feature, §6 contract, dependency, scope exclusion or milestone status changed.

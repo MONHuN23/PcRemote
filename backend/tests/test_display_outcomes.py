@@ -490,6 +490,10 @@ async def test_failed_undo_stays_marked_until_the_old_layout_is_back(
         await send(ws, type="confirm_display_change", keep=False)
         assert (await result(ws))["change_detail"] == "not_restored"
         assert await detail(ws) == "not_restored"
+        # a media jump to a window that is on no screen says it too
+        assert srv.active is not None
+        missed = await srv._display_reply(srv.active, (99_999, 99_999))
+        assert missed is not None and (missed.result, missed.change_detail) == ("not_found", "not_restored")
         await send(ws, type="set_display_config", action="extend_all")
         assert (await result(ws))["result"] == "pending"
         await send(ws, type="confirm_display_change")  # a kept change settles it

@@ -58,6 +58,12 @@ Text transfer requires actual PIN authentication. Turning off Require PIN disabl
 
 `single_instance.SingleInstance` listens on `127.0.0.1:39876` (loopback only; `SO_EXCLUSIVEADDRUSE` on Windows). A second window-mode launch cannot bind it, sends `PCREMOTE SHOW\n`, gets `PCREMOTE OK\n`, and exits with code 0 while the first instance shows its window. If something else owns the port (no `OK`), the app runs without the guard. Console mode (`--no-gui`) does not take the lock.
 
+### Display changes in the window (M8.2)
+
+While a new display setup waits for an answer, "Keep this display setup?" covers the window, with a small map, the server's countdown and **Revert** / **Keep** (`gui_display.py`). It opens with the focus on Revert, Tab stays inside and Escape means Revert. The phone shows the same question; the first answer counts. The window doesn't come to the front by itself, because the screen it would open on may be the one that is off.
+
+If the PC couldn't go back, couldn't save, or can't tell what is on, a yellow note at the top says so and names Win+P and Windows Settings > System > Display. It goes away by itself once the displays are in order. When the window is in the tray, a notification tells about the first and the last case.
+
 ## 5. CLI
 
 | Flag | Purpose |
@@ -67,6 +73,6 @@ Text transfer requires actual PIN authentication. Turning off Require PIN disabl
 
 ## 6. Tests
 
-`tests/test_desktop.py` (no display needed): `ServerThread` start/health/connected client/port-in-use/restart/stop, `SettingsActions`, `update_config_file`, `main()` window vs console routing, single instance hand-off, Run-key fake (+ a real-registry round trip on Windows CI), IP filtering, icon. `tests/test_gui_window.py` builds the real window and is skipped without customtkinter or a display (CI runs it under `xvfb-run`).
+`tests/test_desktop.py` (no display needed): `ServerThread` start/health/connected client/port-in-use/restart/stop, `SettingsActions`, `update_config_file`, `main()` window vs console routing, single instance hand-off, Run-key fake (+ a real-registry round trip on Windows CI), IP filtering, icon, Keep / Revert from the PC. `tests/test_gui_window.py` builds the real window and is skipped without customtkinter or a display (CI runs it under `xvfb-run`).
 
 `tests/test_tray_ui.py` uses fake menus, notifications, clocks and server callbacks. Widget tests use synthetic addresses and PINs, a fake clipboard and parented dialog stubs. On Windows with Pillow supporting capture by window handle, set `PCREMOTE_CAPTURE_DIR` to an isolated output directory to include the synthetic window captures. Check the resulting client dimensions and all four switches before updating this guide’s image. Narrator, mixed-DPI movement, taskbar behavior, actual tray notifications and packaged startup still need hands-on verification.

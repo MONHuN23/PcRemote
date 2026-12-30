@@ -977,7 +977,7 @@ class PcRemoteServer:
             # A media jump supplies only a worker-resolved monitor centre.
             target = display_at(displays, msg)
             if target is None or display_center(target) != msg:
-                return DisplaysMessage(True, result="not_found")
+                return DisplaysMessage(True, result="not_found", change_detail=self.display_guard.detail)
             msg = FocusDisplayMessage(target.id, lock=self.locked_display == target.id, jump=True)
         if isinstance(msg, FocusDisplayMessage):
             try:
