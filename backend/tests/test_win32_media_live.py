@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -37,7 +38,10 @@ def _provider():  # type: ignore[no-untyped-def]
 
 
 def test_list_sessions_read_only() -> None:
-    sessions = _provider().sessions()
+    # On a thread of its own, like the app's media worker. Tk makes the main thread of the window
+    # tests a single-threaded COM apartment, and nobody pumps messages for WinRT there.
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        sessions = worker.submit(lambda: _provider().sessions()).result()
     assert isinstance(sessions, list)
     for s in sessions:
         print("session:", s)
