@@ -147,9 +147,9 @@ def test_capture_takes_positions_and_the_primary_display() -> None:
     assert [(s.x, s.y) for s in profile.screens] == [(0, 0), (2560, -300)]
 
 
-def test_saving_again_keeps_the_chosen_primary_if_it_is_still_there() -> None:
+def test_saving_the_current_layout_takes_its_primary_too() -> None:
     other = replace(DESKTOP, primary=LEFT.path)
-    assert capture(look(Desk()), other).primary == LEFT.path
+    assert capture(look(Desk()), other).primary == MAIN.path
     tv_only = Desk(on={TV.target: On(2, 0, 0, 3840, 2160)})
     assert capture(look(tv_only), other).primary == TV.path
 

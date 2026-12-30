@@ -171,7 +171,7 @@ def new_id(profiles: Sequence[DisplayProfile], name: str) -> str:
 # ---- saving the layout that is on --------------------------------------------------
 
 def capture(targets: Sequence[DisplayTarget], profile: DisplayProfile) -> DisplayProfile:
-    """``profile`` with the displays that are on now; the current primary unless it fits still."""
+    """``profile`` with the displays that are on now, and their primary one."""
     counts = Counter(t.stable_key for t in targets)
     on = [t for t in targets if t.state == "active"]
     screens = []
@@ -184,8 +184,7 @@ def capture(targets: Sequence[DisplayTarget], profile: DisplayProfile) -> Displa
     if not screens or len(screens) > MAX_SCREENS:
         raise ProfileError("ambiguous")
     primary = next((t.stable_key for t in on if t.primary), None) or screens[0].key
-    keep = profile.primary if any(s.key == profile.primary for s in screens) else primary
-    return replace(profile, screens=tuple(screens), primary=keep)
+    return replace(profile, screens=tuple(screens), primary=primary)
 
 
 # ---- today's desk ------------------------------------------------------------------
