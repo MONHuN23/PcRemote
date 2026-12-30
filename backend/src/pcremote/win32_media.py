@@ -12,14 +12,18 @@ single worker thread. Every WinRT async call is waited for with a timeout.
 """
 from __future__ import annotations
 
+import ctypes
 import logging
+import sys
 import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import cache
 from typing import Any
 
 from .media import extrapolate_position, friendly_app_name, seek_target
 from .protocol import MediaSession
+from .win32_dll import system_dll
 
 log = logging.getLogger("pcremote.media")
 
@@ -40,6 +44,21 @@ def _seconds(value: Any) -> float:
     return 0.0
 
 
+@cache
+def _keep_com_loaded() -> None:
+    """Keep COM's multithreaded apartment for as long as the program runs.
+
+    PyWinRT keeps each class factory it has used, but Windows can unload the DLL behind them once
+    no thread uses COM. The next provider in the same program (each server start makes one) would
+    then call into memory that is gone, which crashes everything.
+    """
+    if sys.platform == "win32":
+        cookie = ctypes.c_void_p()
+        hr = system_dll("ole32.dll").CoIncrementMTAUsage(ctypes.byref(cookie))
+        if hr < 0:
+            log.warning("COM cannot be kept loaded (0x%08X)", hr & 0xFFFFFFFF)
+
+
 class WinRtMediaProvider:
     """``MediaProvider`` backed by the Windows System Media Transport Controls."""
 
@@ -57,6 +76,7 @@ class WinRtMediaProvider:
             )
         except ImportError as exc:
             raise OSError(f"{exc} (install the media extra: pip install \".[media]\")") from exc
+        _keep_com_loaded()
         try:  # this is the media worker thread: give it a COM apartment
             init_apartment(ApartmentType.MULTI_THREADED)
         except Exception:
