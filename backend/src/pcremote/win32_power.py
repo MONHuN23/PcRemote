@@ -1,8 +1,9 @@
-"""Win32 lock, sleep, restart and shut down. Nothing is forced: Windows asks about unsaved work."""
+"""Win32 lock, sleep, hibernate, restart and shut down. Nothing is forced: Windows asks about unsaved work."""
 from __future__ import annotations
 
 import ctypes
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from .win32_dll import system_dll
@@ -15,7 +16,10 @@ SHUTDOWN_RESTART, SHUTDOWN_POWEROFF = 0x4, 0x8
 SHUTDOWN_HYBRID = 0x200  # a normal shutdown with Fast Startup, if that is on
 REASON_PLANNED_OTHER = 0x80000000
 ERROR_SHUTDOWN_IN_PROGRESS = 1115
+ERROR_NOT_ALL_ASSIGNED = 1300
 ERROR_SHUTDOWN_USERS_LOGGED_ON = 1191
+ERROR_MACHINE_LOCKED = 1271
+END_ERRORS = {ERROR_SHUTDOWN_USERS_LOGGED_ON: "other_users", ERROR_MACHINE_LOCKED: "locked"}
 WTS_CURRENT_SESSION = 0xFFFFFFFF
 WTS_SESSION_INFO_EX = 25
 SESSION_LOCKED, SESSION_UNLOCKED = 0, 1
@@ -43,7 +47,10 @@ class Win32Power:
 
     def __init__(self, dlls: dict[str, Any] | None = None) -> None:
         def dll(name: str) -> Any:
-            return dlls[name] if dlls is not None else system_dll(f"{name}.dll")
+            return dlls[name] if dlls is not None else system_dll(f"{name}.dll", use_last_error=True)
+
+        self._last_error: Callable[[], int] = (
+            dlls["kernel32"].GetLastError if dlls is not None else getattr(ctypes, "get_last_error"))
 
         self._user, self._kernel, self._advapi = dll("user32"), dll("kernel32"), dll("advapi32")
         self._powr, self._wts = dll("powrprof"), dll("wtsapi32")
@@ -57,6 +64,7 @@ class Win32Power:
         self._advapi.InitiateShutdownW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, dword, dword, dword]
         self._advapi.InitiateShutdownW.restype = dword
         self._powr.IsPwrSuspendAllowed.restype = boolean
+        self._powr.IsPwrHibernateAllowed.restype = boolean
         self._powr.SetSuspendState.argtypes = [boolean, boolean, boolean]
         self._powr.SetSuspendState.restype = boolean
         self._wts.WTSQuerySessionInformationW.argtypes = [
@@ -91,6 +99,13 @@ class Win32Power:
         self._allow_shutdown()
         return bool(self._powr.SetSuspendState(0, 0, 0))
 
+    def can_hibernate(self) -> bool:
+        return bool(self._powr.IsPwrHibernateAllowed()) and self._allow_shutdown()
+
+    def hibernate(self) -> bool:
+        self._allow_shutdown()
+        return bool(self._powr.SetSuspendState(1, 0, 0))
+
     def end(self, restart: bool) -> str:
         self._allow_shutdown()
         flags = SHUTDOWN_RESTART if restart else SHUTDOWN_POWEROFF | SHUTDOWN_HYBRID
@@ -98,17 +113,23 @@ class Win32Power:
         if error in (0, ERROR_SHUTDOWN_IN_PROGRESS):
             return "ok"
         log.warning("InitiateShutdown error %d", error)
-        return "other_users" if error == ERROR_SHUTDOWN_USERS_LOGGED_ON else "failed"
+        return END_ERRORS.get(error, "failed")
 
-    def _allow_shutdown(self) -> None:
-        """Switch on this process's right to shut down. If that fails, the call after it says so."""
+    def _allow_shutdown(self) -> bool:
+        """Switch on this process's right to shut down, which sleep and hibernate need too.
+
+        False if it doesn't have it; the call after it then says so.
+        """
         token = ctypes.c_void_p()
         if not self._advapi.OpenProcessToken(self._kernel.GetCurrentProcess(),
                                              TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, ctypes.byref(token)):
-            return
+            return False
         try:
             wanted = TokenPrivileges(count=1, attributes=SE_PRIVILEGE_ENABLED)
-            if self._advapi.LookupPrivilegeValueW(None, "SeShutdownPrivilege", ctypes.byref(wanted.luid)):
-                self._advapi.AdjustTokenPrivileges(token, 0, ctypes.byref(wanted), 0, None, None)
+            if not self._advapi.LookupPrivilegeValueW(None, "SeShutdownPrivilege", ctypes.byref(wanted.luid)):
+                return False
+            # Windows says yes even when the right is missing; only the last error tells.
+            return bool(self._advapi.AdjustTokenPrivileges(token, 0, ctypes.byref(wanted), 0, None, None)
+                        and self._last_error() != ERROR_NOT_ALL_ASSIGNED)
         finally:
             self._kernel.CloseHandle(token)

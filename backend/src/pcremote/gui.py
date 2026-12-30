@@ -33,11 +33,12 @@ from .desktop import (
 )
 from .input_backend import InputBackend
 from .single_instance import INSTANCE_PORT, SingleInstance, notify_running_instance
+from .timer_text import TimerStatus
 from .tray import start_tray
 
 log = logging.getLogger("pcremote.gui")
 
-# "show", "quit", or ("addresses", [...]) from the lookup thread
+# "show", "quit", "cancel_timer", or ("addresses", [...]) from the lookup thread
 Event = str | tuple[str, list[str]]
 
 POLL_MS = 300
@@ -186,7 +187,33 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
             root.after_cancel(lift_job)
         lift_job = root.after(150, release_lift)
 
-    window = PcRemoteWindow(root, cfg, actions, on_hide=hide, on_quit=root.quit,
+    def running_timer() -> TimerStatus | None:
+        try:
+            return server.status().timer
+        except Exception:  # quitting must always work
+            log.exception("can't read the status")
+            return None
+
+    asking_quit = False
+
+    def ask_quit() -> None:
+        nonlocal asking_quit
+        if asking_quit:
+            return
+        asking_quit = True
+        try:
+            if window.timer_card.allows_quit():
+                root.quit()
+        finally:
+            asking_quit = False
+
+    def request_quit() -> None:
+        if running_timer() is None:
+            root.quit()
+        else:
+            ask_quit()
+
+    window = PcRemoteWindow(root, cfg, actions, on_hide=hide, on_quit=request_quit,
                             icon_image=_set_window_icon(root))
     root.protocol("WM_DELETE_WINDOW", hide)
     log.info("desktop window ready (config: %s)", config_path)
@@ -196,9 +223,12 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
         lambda: server.status().client is not None,
         on_quit=lambda: events.put("quit"), on_open=lambda: events.put("show"),
         status_text=lambda: _tray_status(server.status()),
+        timer_text=lambda: _tray_timer(server.status()),
+        on_cancel_timer=lambda: events.put("cancel_timer"),
     )
     window.set_tray_available(tray is not None)
-    last_menu: tuple[ServerStatus, str | None] | None = None
+    last_menu: tuple[object, ...] | None = None
+    warned: tuple[str, int] | None = None  # the timer whose last minute was announced
     last_note: str | None = None
     next_recheck = 0.0
 
@@ -213,7 +243,7 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
 
     def poll() -> bool:
         """One round of tray events + status. True when the app is quitting."""
-        nonlocal last_menu, last_note, next_lookup, next_recheck
+        nonlocal last_menu, last_note, next_lookup, next_recheck, warned
         while True:
             try:
                 event = events.get_nowait()
@@ -222,8 +252,15 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
             if event == "show":
                 show()
             elif event == "quit":
-                root.quit()
-                return True
+                if running_timer() is None:
+                    root.quit()
+                    return True
+                show()
+                root.after(1, ask_quit)  # not from here: the countdown goes on behind the question
+            elif event == "cancel_timer":
+                timer = running_timer()
+                if timer is not None:
+                    server.cancel_timer(timer.id, timer.revision)
             elif isinstance(event, tuple):
                 next_lookup = time.monotonic() + ADDRESS_LOOKUP_S
                 window.refresh_addresses(event[1])
@@ -241,8 +278,13 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
             last_note = status.display_note
             if tray is not None and last_note in ("not_restored", "unverified") and root.state() == "withdrawn":
                 _notify(tray, DISPLAY_NOTES[last_note])
+        timer = status.timer
+        if tray is not None and timer is not None and timer.urgent and warned != (timer.id, timer.revision):
+            warned = timer.id, timer.revision
+            _notify(tray, timer.warning)
         connected = status.client is not None
-        menu = replace(status, trial=None), cfg.pin if cfg.auth_enabled else None
+        menu = (replace(status, trial=None, timer=None), _tray_timer(status),
+                cfg.pin if cfg.auth_enabled else None)
         if tray is not None and menu != last_menu:
             _update_tray(tray, connected if connected != state["connected"] else None)
         last_menu = menu
@@ -287,6 +329,10 @@ def _tray_status(status: ServerStatus) -> str:
     if status.state == "running":
         return "Connected" if status.client else "Waiting"
     return {"starting": "Starting", "stopped": "Restarting", "error": "Server error"}[status.state]
+
+
+def _tray_timer(status: ServerStatus) -> str | None:
+    return status.timer.tray if status.timer is not None else None
 
 
 def _update_tray(tray: Any, connected: bool | None) -> None:

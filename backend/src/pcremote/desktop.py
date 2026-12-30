@@ -11,6 +11,7 @@ import logging
 import math
 import socket
 import threading
+import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,8 +21,9 @@ from .autostart import Autostart
 from .config import ServerConfig, generate_pin, shared_ipv4, update_config_file
 from .input_backend import InputBackend
 from .net_policy import is_shared_address
-from .protocol import DisplayInfo
+from .protocol import DisplayInfo, TimerInfo, TimerOutcome
 from .server import PcRemoteServer
+from .timer_text import TimerStatus, time_of_day
 
 log = logging.getLogger("pcremote.desktop")
 
@@ -60,6 +62,8 @@ class ServerStatus:
     display_note: str | None = None  # "temporary" | "not_restored" | "unverified"
     remote: bool = False  # the phone is connected over the remote route (Tailscale)
     refused: str | None = None  # a phone on that route that was turned away
+    timer: TimerStatus | None = None  # the running sleep timer
+    timer_last: TimerOutcome | None = None  # how the one before ended
 
     @property
     def headline(self) -> str:
@@ -75,6 +79,14 @@ class ServerStatus:
         if self.state == "running":
             return "ok" if self.client else "idle"
         return "bad" if self.state == "error" else "busy"  # stopped = mid-restart
+
+
+def timer_status(info: TimerInfo | None) -> TimerStatus | None:
+    if info is None:
+        return None
+    return TimerStatus(info.id, info.revision, info.action, math.ceil(info.remaining_ms / 1000),
+                       time_of_day(round(time.time() * 1000) + info.remaining_ms),
+                       info.state == "executing")
 
 
 def describe_os_error(exc: OSError, cfg: ServerConfig) -> str:
@@ -168,6 +180,9 @@ class ServerThread:
         """Keep / Revert, pressed on the PC."""
         self._call_server(lambda server: server.display_guard.confirm(keep))
 
+    def cancel_timer(self, timer_id: str, revision: int) -> None:
+        self._call_server(lambda server: server.cancel_timer(timer_id, revision))
+
     def recheck_displays(self) -> None:
         """Is the lasting note about the displays still true?"""
         self._call_server(PcRemoteServer.recheck_displays)
@@ -224,7 +239,7 @@ class ServerThread:
         server = self.server
         port = client = None
         discovery = True
-        trial = note = refused = None
+        trial = note = refused = timer = last = None
         remote = False
         if server is not None and self._state == "running":
             try:
@@ -238,12 +253,13 @@ class ServerThread:
                 client = str(addr[0]) if addr else "phone"
                 remote = server.remote
             refused = server.refused_remote
+            timer, last = timer_status(server.timer.info()), server.timer.last
             guard = server.display_guard
             displays, note = server.trial_displays(), guard.detail
             if displays is not None:
                 trial = DisplayTrial(math.ceil(guard.remaining or 0), displays)
         return ServerStatus(self._state, port, client, self._error, discovery, trial, note,
-                            remote, refused)
+                            remote, refused, timer, last)
 
 
 def local_ipv4_addresses(hostname: str | None = None) -> list[str]:
@@ -309,6 +325,13 @@ class SettingsActions:
         update_config_file(self.config_path, {"clipboard_enabled": enabled})
         self.cfg.clipboard_enabled = enabled
         self.server.settings_changed()
+
+    def set_timer_enabled(self, enabled: bool) -> None:
+        """Turning it off also ends a running timer."""
+        self._set_switch("timer_enabled", enabled)
+
+    def cancel_timer(self, timer_id: str, revision: int) -> None:
+        self.server.cancel_timer(timer_id, revision)
 
     def set_remote_enabled(self, enabled: bool) -> None:
         self._set_switch("remote_enabled", enabled)

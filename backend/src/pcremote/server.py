@@ -12,7 +12,7 @@ import math
 import secrets
 import socket
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
@@ -48,6 +48,8 @@ from .clipboard import Clipboard, ClipboardWorker
 from .media import MediaController, VideoWindow, fullscreen_reply
 from .net_policy import Route, client_route, is_shared_address
 from .power import PowerControl, PowerProvider
+from .sleep_clock import Clock
+from .sleep_timer import SleepTimer
 from .protocol import (
     PROTOCOL_VERSION,
     AuthMessage,
@@ -86,6 +88,11 @@ from .protocol import (
     ScrollMessage,
     ServerMessage,
     TextMessage,
+    TimerCancelMessage,
+    TimerGetMessage,
+    TimerMessage,
+    TimerSetMessage,
+    TimerStateMessage,
     parse_client_message,
     serialize_server_message,
 )
@@ -150,7 +157,8 @@ def local_ip(connection: ServerConnection) -> str:
 # refused for a full queue, so ConfirmDisplayChangeMessage isn't here.)
 BACKGROUND_MESSAGES = (ClipboardGetMessage, ClipboardSetMessage, MediaSessionMessage,
                        GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage,
-                       SetDisplayConfigMessage, PowerMessage)
+                       SetDisplayConfigMessage, PowerMessage,
+                       TimerGetMessage, TimerSetMessage, TimerCancelMessage)
 
 
 # All that a phone on the remote route may send. Whatever is added to the protocol later is
@@ -164,6 +172,7 @@ REMOTE_MESSAGES = (MoveMessage, ScrollMessage, ClickMessage, MouseButtonMessage,
                    SetDisplayConfigMessage, ConfirmDisplayChangeMessage)
 
 
+_Result = TypeVar("_Result")
 _Located = TypeVar("_Located", MediaSession, BrowserTab)
 
 
@@ -227,6 +236,7 @@ class PcRemoteServer:
         displays: DisplayProvider | None = None,
         power: PowerProvider | None = None,
         throttle: AuthThrottle | None = None,
+        clock: Clock | None = None,
     ) -> None:
         if config.auth_enabled and not config.pin:
             raise ValueError("auth is enabled but no PIN is configured")
@@ -252,7 +262,7 @@ class PcRemoteServer:
         self._drag_px = 0  # distance moved since a button went down
         self._entering_fullscreen = False
         self._server: Server | None = None
-        self._bg: set[asyncio.Task[None]] = set()
+        self._bg: set[asyncio.Task[Any]] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
         self.clipboard = ClipboardWorker(clipboard) if clipboard is not None else None
         self._clipboard_owner: ServerConnection | None = None
@@ -261,6 +271,13 @@ class PcRemoteServer:
         # No provider = multi-monitor control not offered ("available": false).
         self.displays = displays
         self.power = PowerControl(power)
+        self.timer = SleepTimer(
+            self.power, config.config_path, clock=clock,
+            allowed=lambda: self.config.timer_enabled and self.config.auth_enabled,
+            skip=lambda: "display_trial" if self.display_guard.pending else None,
+            on_change=self._timer_changed)
+        self.power.timer_active = lambda: self.timer.active
+        self._timer_listener: ServerConnection | None = None  # knows the timer messages
         self._levels: dict[type, dict[str, SetBrightnessMessage | SetAppVolumeMessage]] = {}
         self.locked_display: str | None = None  # id the cursor is locked to (this session)
         self.display_guard = DisplayChangeGuard(displays, on_outcome=self._display_outcome)
@@ -301,6 +318,7 @@ class PcRemoteServer:
 
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()
+        await self.timer.start()
         self._server = await serve(
             self.handle_connection, self.config.host, self.config.ws_port,
             process_request=self.process_request,
@@ -321,6 +339,7 @@ class PcRemoteServer:
 
     async def stop(self) -> None:
         self._clipboard_owner = None
+        await self.timer.close()
         if self.focus is not None:
             await asyncio.to_thread(self.focus.stop)
         if self._server is not None:
@@ -483,11 +502,14 @@ class PcRemoteServer:
     def pin_changed(self) -> None:
         """A new PIN is set (event-loop thread): whoever is connected must enter it."""
         self.throttle.reset()
+        self.timer.revoke()
+        self._spawn(self.timer.check())
         self._disconnect(CLOSE_AUTH_FAILED, "PIN_CHANGED")
 
     def settings_changed(self) -> None:
         """A switch changed ``config`` (event-loop thread); most settings are read live."""
         self.refused_remote = None
+        self._spawn(self.timer.check())  # its permission may be gone
         if self.focus is not None and self.keyboard_popup_mode == "disabled":
             self.focus.reset()  # drop pending samples: no UI Automation from here on
         if self.active is not None and self._route(self.active) is None:
@@ -498,6 +520,7 @@ class PcRemoteServer:
               and self._clipboard_owner is not self.active):
             # The app learns about text transfer only while it connects.
             self._disconnect(CLOSE_GOING_AWAY, "SETTINGS_CHANGED")
+        self._timer_changed()  # what the phone may do with it, too
 
     def _disconnect(self, code: int, reason: str) -> None:
         """End the active session now; its connection closes in the background."""
@@ -531,9 +554,11 @@ class PcRemoteServer:
         session_id = secrets.token_hex(4)
         log.info("authenticated %s (%r) session=%s%s", conn.remote_address,
                  client_name or "unnamed", session_id, " (remote route)" if self.remote else "")
-        # No Power menu over the remote route: it gets no actions and no lock state.
+        # No Power menu and no timer over the remote route: it gets no actions and no lock state.
         await self._send(conn, AuthOkMessage(session_id, self._clipboard_owner is conn,
-                                             () if self.remote else self.power.actions))
+                                             () if self.remote else self.power.actions,
+                                             None if self.remote or not self.timer.supported
+                                             else self._timer_actions()))
         if not self.remote:
             self._spawn(self.power.watch(lambda: self.active is conn, partial(self._send_to_active, conn)))
 
@@ -558,8 +583,71 @@ class PcRemoteServer:
         if self.active is conn:
             await self._send_quietly(conn, reply)
 
+    # -- sleep timer -------------------------------------------------------------------
+
+    def cancel_timer(self, timer_id: str, revision: int) -> None:
+        """From the PC's own window or tray (event-loop thread)."""
+        self._spawn(self.timer.cancel(timer_id, revision))
+
+    def _timer_allowed(self) -> bool:
+        """May the phone that is connected now use the timer?"""
+        return (self._pin_verified and not self.remote
+                and self.config.timer_enabled and self.config.auth_enabled)
+
+    def _timer_actions(self) -> tuple[str, ...]:
+        return self.timer.actions if self._timer_allowed() else ()
+
+    def _timer_state(self, request_id: str | None = None, result: str | None = None) -> TimerStateMessage:
+        actions = self._timer_actions()
+        if not actions:
+            return TimerStateMessage((), request_id=request_id, result=result)
+        return TimerStateMessage(actions, self.timer.info(), self.timer.last, request_id, result)
+
+    def _timer_changed(self) -> None:
+        conn = self._timer_listener
+        if conn is not None and conn is self.active:
+            self._spawn(self._send_timer_state(conn))
+
+    async def _send_timer_state(self, conn: ServerConnection) -> None:
+        if self.active is conn:  # the state is read now, so the latest news always comes last
+            await self._send_quietly(conn, self._timer_state())
+
+    def _timer_call(self, conn: ServerConnection, msg: TimerMessage,
+                    seen: dict[str, tuple[TimerMessage, asyncio.Task[str | None]]]) -> asyncio.Task[str | None]:
+        """Carry out ``msg`` once, however often the phone repeats it."""
+        known = seen.get(msg.request_id)
+        if known is not None:
+            if known[0] != msg:
+                raise ProtocolError("INVALID_PAYLOAD", "Duplicate request ID")
+            return known[1]
+        self._timer_listener = conn
+        task = self._spawn(self._timer_command(conn, msg))
+        seen[msg.request_id] = msg, task
+        if len(seen) > MAX_REMEMBERED_REQUESTS:
+            del seen[next(iter(seen))]
+        return task
+
+    async def _timer_command(self, conn: ServerConnection, msg: TimerMessage) -> str | None:
+        def still() -> bool:
+            return self.active is conn and self._timer_allowed()
+
+        if isinstance(msg, TimerGetMessage):
+            return None
+        if not still():
+            return "disabled"
+        if isinstance(msg, TimerSetMessage):
+            return await self.timer.set(msg.action, msg.seconds, msg.id, msg.revision, still=still)
+        return await self.timer.cancel(msg.id, msg.revision, still=still)
+
+    async def _timer_request(self, conn: ServerConnection, request_id: str,
+                             call: asyncio.Task[str | None]) -> None:
+        result = await asyncio.shield(call)
+        if self.active is conn:
+            await self._send_quietly(conn, self._timer_state(request_id, result))
+
     async def _serve_session(self, conn: ServerConnection) -> None:
         requests: dict[str, None] = {}  # recent clipboard request ids, oldest first
+        timer_calls: dict[str, tuple[TimerMessage, asyncio.Task[str | None]]] = {}
         while True:
             raw = await conn.recv()
             if self.active is not conn:
@@ -588,6 +676,10 @@ class PcRemoteServer:
                     continue
                 if isinstance(msg, PowerMessage):
                     self._spawn(self.power.run(msg.action, partial(self._send_to_active, conn)))
+                    continue
+                if isinstance(msg, (TimerGetMessage, TimerSetMessage, TimerCancelMessage)):
+                    call = self._timer_call(conn, msg, timer_calls)
+                    self._spawn(self._timer_request(conn, msg.request_id, call))
                     continue
                 if isinstance(msg, (SetDisplayConfigMessage, ConfirmDisplayChangeMessage)):
                     self._spawn(self._display_change_request(conn, msg))
@@ -692,7 +784,7 @@ class PcRemoteServer:
         """Release held input, clear pointer state and undo a display change that nobody can
         confirm any more (in the background, it can take seconds). Never raises."""
         self.display_guard.abort()
-        self._clipboard_owner = None
+        self._clipboard_owner = self._timer_listener = None
         self._levels.clear()
         try:
             self.input.release_all()
@@ -1265,10 +1357,11 @@ class PcRemoteServer:
         if task is not None and task is not asyncio.current_task():
             task.cancel()  # the watcher itself still has to tell the phone, then ends
 
-    def _spawn(self, coro: Any) -> None:
+    def _spawn(self, coro: Coroutine[Any, Any, _Result]) -> asyncio.Task[_Result]:
         task = asyncio.create_task(coro)
         self._bg.add(task)
         task.add_done_callback(self._bg.discard)
+        return task
 
     async def _send_to_active(self, conn: ServerConnection, msg: ServerMessage) -> None:
         if self.active is conn:

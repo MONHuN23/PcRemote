@@ -17,7 +17,7 @@ from pcremote import win32_power as wp
 from pcremote.__main__ import build_power_provider
 from pcremote.config import ServerConfig
 from pcremote.input_backend import LoggingMockInputController
-from pcremote.power import MockPower
+from pcremote.power import MockPower, PowerControl
 from pcremote.protocol import (
     AuthOkMessage,
     LockStateMessage,
@@ -248,7 +248,8 @@ class Dll:
         self.__dict__.update({name: Call(result) for name, result in calls.items()})
 
 
-def win32(*, sleep: int = 1, shutdown: int = 0, flags: int = 0, level: int = 1) -> tuple[wp.Win32Power, dict[str, Any]]:
+def win32(*, sleep: int = 1, shutdown: int = 0, flags: int = 0, level: int = 1,
+          hibernate: int = 1, error: int = 0) -> tuple[wp.Win32Power, dict[str, Any]]:
     info = wp.SessionInfoEx(level=level, session_id=1, flags=flags)
 
     def query(server: Any, sid: int, kind: int, buffer: Any, size: Any) -> int:
@@ -258,10 +259,10 @@ def win32(*, sleep: int = 1, shutdown: int = 0, flags: int = 0, level: int = 1) 
 
     dlls = {
         "user32": Dll(LockWorkStation=1),
-        "kernel32": Dll(GetCurrentProcess=-1, CloseHandle=1),
+        "kernel32": Dll(GetCurrentProcess=-1, CloseHandle=1, GetLastError=error),
         "advapi32": Dll(OpenProcessToken=1, LookupPrivilegeValueW=1, AdjustTokenPrivileges=1,
                         InitiateShutdownW=shutdown),
-        "powrprof": Dll(IsPwrSuspendAllowed=sleep, SetSuspendState=1),
+        "powrprof": Dll(IsPwrSuspendAllowed=sleep, IsPwrHibernateAllowed=hibernate, SetSuspendState=1),
         "wtsapi32": Dll(WTSQuerySessionInformationW=query, WTSFreeMemory=None),
     }
     return wp.Win32Power(dlls), dlls
@@ -297,7 +298,8 @@ def test_shutdown_never_forces_apps_or_other_users(restart: bool, flags: int) ->
     assert len(dlls["advapi32"].AdjustTokenPrivileges.args) == len(dlls["kernel32"].CloseHandle.args) == 1
 
 
-@pytest.mark.parametrize(("error", "result"), [(5, "failed"), (1115, "ok"), (1190, "failed"), (1191, "other_users")])
+@pytest.mark.parametrize(("error", "result"), [(5, "failed"), (1115, "ok"), (1190, "failed"), (1191, "other_users"),
+                                               (1271, "locked")])
 def test_shutdown_errors(error: int, result: str) -> None:
     assert win32(shutdown=error)[0].end(False) == result
 
@@ -308,8 +310,53 @@ def test_sleep_and_lock_calls() -> None:
     assert dlls["powrprof"].SetSuspendState.args == [(0, 0, 0)]  # sleep, not hibernate; wake events stay on
 
 
+def test_hibernate_only_with_the_capability_and_the_right() -> None:
+    provider, dlls = win32()
+    assert provider.can_hibernate() and "hibernate" not in provider.actions()
+    assert dlls["powrprof"].SetSuspendState.args == []  # asking does nothing
+    assert provider.hibernate() and dlls["powrprof"].SetSuspendState.args == [(1, 0, 0)]
+    assert not win32(hibernate=0)[0].can_hibernate()
+    assert not win32(error=1300)[0].can_hibernate()  # ERROR_NOT_ALL_ASSIGNED
+    provider, dlls = win32()
+    dlls["advapi32"].OpenProcessToken = Call(0)
+    assert not provider.can_hibernate()
+
+
+@pytest.mark.parametrize(("sleep", "hibernate", "offered"), [
+    (1, 1, ("sleep", "shutdown", "hibernate")), (0, 0, ("shutdown",)), (0, 1, ("shutdown", "hibernate"))])
+def test_what_the_timer_offers(sleep: int, hibernate: int, offered: tuple[str, ...]) -> None:
+    assert PowerControl(win32(sleep=sleep, hibernate=hibernate)[0]).timed_actions == offered
+
+
+async def test_an_action_nobody_knows_does_nothing() -> None:
+    """It used to end in the shutdown branch."""
+    provider = FakePower()
+    provider.offered = (*ALL, "warp")
+    control = PowerControl(provider)
+    control.timed_actions += ("warp",)
+    sent: list[Any] = []
+
+    async def send(msg: Any) -> None:
+        sent.append(msg)
+
+    await control.run("warp", send)
+    assert sent == [PowerResultMessage("warp", "unavailable")]
+    assert await control.run_timed("warp") == "unavailable"
+    assert await control.run_timed("restart") == await control.run_timed("lock") == "unavailable"
+    assert provider.calls == []
+
+
+async def test_a_locked_pc_that_refuses_reads_as_failed_on_the_wire(make_server: ServerFactory) -> None:
+    provider = FakePower()
+    provider.result = "locked"
+    async with await session(await make_server(provider)) as ws:
+        await ask(ws, "shutdown")
+        assert (await recv(ws))["result"] == "failed"
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="real Windows, read-only")
 def test_live_read_only() -> None:
     provider = wp.Win32Power()
     assert {"lock", "restart", "shutdown"} <= set(provider.actions())
     assert provider.is_locked() in (True, False, None)
+    assert provider.can_hibernate() in (True, False)

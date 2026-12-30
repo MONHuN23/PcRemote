@@ -11,6 +11,8 @@ import pytest
 from pcremote.config import ServerConfig
 from pcremote.desktop import DisplayTrial, ServerStatus
 from pcremote.display_backend import MOCK_DISPLAYS
+from pcremote.protocol import TimerOutcome
+from pcremote.timer_text import TimerStatus
 
 ctk = pytest.importorskip("customtkinter")
 tk = pytest.importorskip("tkinter")
@@ -48,6 +50,13 @@ class FakeActions:
 
     def answer_display_change(self, keep: bool) -> None:
         self.calls.append(("display", keep))
+
+    def set_timer_enabled(self, enabled: bool) -> None:
+        self.cfg.timer_enabled = enabled
+        self.calls.append(("timer", enabled))
+
+    def cancel_timer(self, timer_id: str, revision: int) -> None:
+        self.calls.append(("cancel", (timer_id, revision)))
 
     def set_remote_enabled(self, enabled: bool) -> None:
         self.cfg.remote_enabled = enabled
@@ -657,3 +666,60 @@ def test_status_names_the_remote_phone(root: Any) -> None:
     win = window(root)
     win.show_status(ServerStatus("running", 9876, client="100.84.0.17", remote=True))
     assert "approved remote phone" in win.subline.cget("text")
+
+
+def test_sleep_timer_without_a_phone(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pcremote import gui_window
+
+    asked: list[str] = []
+    answer = [False]
+
+    def ask(title: str, question: str, **_: Any) -> bool:
+        asked.append(question)
+        return answer[0]
+
+    monkeypatch.setattr(gui_window.messagebox, "askyesno", ask)
+    cfg = ServerConfig(pin="1234")
+    actions = FakeActions(cfg)
+    win = gui_window.PcRemoteWindow(root, cfg, actions, on_hide=lambda: None,  # type: ignore[arg-type]
+                                    on_quit=lambda: None)
+    card = win.timer_card
+    assert not card.card.winfo_manager() and card.allows_quit() and card.allows_new_pin() and not asked
+    assert win.timer.switch.get() == 0 and not win.timer.outcome.winfo_manager()
+    win.timer.switch.toggle()
+    assert cfg.timer_enabled and ("timer", True) in actions.calls
+
+    win.show_status(ServerStatus("running", 1, timer=TimerStatus("a", 3, "shutdown", 3725, "23:41")))
+    assert card.card.winfo_manager() == "pack"
+    assert card.headline.cget("text") == "Shut down in 1:02:05"
+    assert "shuts down at 23:41" in card.detail.cget("text")
+    assert card.card.cget("fg_color") == gui_window.CARD
+    card.cancel.invoke()
+    assert not any(c[0] == "cancel" for c in actions.calls)  # said no
+    answer[0] = True
+    card.cancel.invoke()
+    assert ("cancel", ("a", 3)) in actions.calls and "23:41" in asked[-1]
+    answer[0] = False
+    assert not card.allows_quit() and "will be canceled" in asked[-1]
+    win._new_pin()
+    assert cfg.pin == "1234" and "cancels the running sleep timer" in asked[-1]
+    win.sw_pin.toggle()
+    assert cfg.auth_enabled and "sleep timer will be canceled" in asked[-1]
+
+    win.show_status(ServerStatus("running", 1, timer=TimerStatus("a", 3, "sleep", 59, "23:41")))
+    assert card.headline.cget("text") == "Sleep in 0:59" and card.card.cget("fg_color") == gui_window.WARN_BG
+    win.show_status(ServerStatus("running", 1, timer=TimerStatus("a", 3, "sleep", 0, "23:41", True)))
+    assert card.cancel.cget("state") == "disabled" and "now" in card.headline.cget("text")
+
+    for result, color in (("done", gui_window.MUTED), ("missed", gui_window.WARNING)):
+        win.show_status(ServerStatus("running", 1, timer_last=TimerOutcome("sleep", result, 1_800_000_000_000)))
+        assert not card.card.winfo_manager() and win.timer.outcome.winfo_manager() == "pack"
+        assert win.timer.outcome.cget("text").startswith("Last timer (Sleep, ")
+        assert win.timer.outcome.cget("text_color") == color
+
+    answer[0] = True
+    win.sw_pin.toggle()  # no PIN, no timer
+    assert win.timer.switch.cget("state") == "disabled" and win.timer.switch.get() == 0
+    assert "PIN is off" in win.timer.switch.detail.cget("text")
+    win.sw_pin.toggle()
+    assert win.timer.switch.cget("state") == "normal" and win.timer.switch.get() == 1

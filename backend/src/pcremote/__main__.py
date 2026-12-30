@@ -19,6 +19,7 @@ from .config import (
     load_config,
     resolve_config_path,
 )
+from .desktop import timer_status
 from .discovery import start_discovery_server
 from .display_backend import DisplayProvider, MockDisplayController
 from .focus import FocusProbe
@@ -171,9 +172,16 @@ async def run(
             def request_quit() -> None:
                 loop.call_soon_threadsafe(stop.set)
 
+            def cancel_timer() -> None:
+                info = server.timer.info()
+                if info is not None:
+                    server.cancel_timer(info.id, info.revision)
+
             tray = start_tray(
                 server.hostname, cfg.pin if cfg.auth_enabled else None,
                 lambda: server.active is not None, request_quit,
+                timer_text=lambda: timer.tray if (timer := timer_status(server.timer.info())) else None,
+                on_cancel_timer=lambda: loop.call_soon_threadsafe(cancel_timer),
             )
         await stop.wait()
     finally:

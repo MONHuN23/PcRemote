@@ -1,4 +1,5 @@
-"""Lock, sleep, restart and shut down for the phone's Power menu, and whether the PC is locked."""
+"""Lock, sleep, restart and shut down for the phone's Power menu and the sleep timer, and whether
+the PC is locked."""
 from __future__ import annotations
 
 import asyncio
@@ -14,6 +15,9 @@ log = logging.getLogger("pcremote.power")
 LOCK_POLL_S = 1.0
 LOCK_CONFIRM_S = 3.0  # Windows locks a moment after the call returns
 SLEEP_DELAY_S = 0.5  # lets the answer reach the phone before the network goes down
+
+TIMED_ACTIONS = ("sleep", "shutdown")  # hibernate comes on top where the PC has it
+TIMER_BLOCKS = ("sleep", "restart", "shutdown")  # refused while the sleep timer runs
 
 Send = Callable[[ServerMessage], Awaitable[None]]
 
@@ -31,8 +35,14 @@ class PowerProvider(Protocol):
     def suspend(self) -> bool:
         """Returns after the PC woke up again, or at once with False."""
 
+    def can_hibernate(self) -> bool:
+        """Hibernation is on, and this process may use it. Changes nothing on the PC."""
+
+    def hibernate(self) -> bool:
+        """Like ``suspend``, but to disk."""
+
     def end(self, restart: bool) -> str:
-        """Ask Windows to shut down or restart: a ``PowerResultMessage`` result."""
+        """Ask Windows to shut down or restart: ``ok``, ``failed``, ``other_users`` or ``locked``."""
 
 
 class MockPower:
@@ -58,6 +68,13 @@ class MockPower:
         self._note("sleep")
         return True
 
+    def can_hibernate(self) -> bool:
+        return True
+
+    def hibernate(self) -> bool:
+        self._note("hibernate")
+        return True
+
     def end(self, restart: bool) -> str:
         self._note("restart" if restart else "shutdown")
         return "ok"
@@ -68,17 +85,26 @@ class MockPower:
 
 
 class PowerControl:
-    """The power commands of the connected phone; one at a time."""
+    """Runs one power action at a time, for the connected phone or for the sleep timer."""
 
     def __init__(self, provider: PowerProvider | None) -> None:
         self._provider = provider
         self._busy = False
         self.actions: tuple[str, ...] = ()
+        self.timed_actions: tuple[str, ...] = ()
+        self.timer_active: Callable[[], bool] = lambda: False
         if provider is not None:
             try:
                 self.actions = provider.actions()
+                self.timed_actions = tuple(a for a in TIMED_ACTIONS if a in self.actions)
+                if provider.can_hibernate():
+                    self.timed_actions += ("hibernate",)
             except (AttributeError, OSError) as exc:
                 log.warning("power control unavailable: %s", exc)
+
+    @property
+    def busy(self) -> bool:
+        return self._busy
 
     async def run(self, action: str, send: Send) -> None:
         if self._provider is None or action not in self.actions:
@@ -87,25 +113,61 @@ class PowerControl:
         if self._busy:
             await send(PowerResultMessage(action, "busy"))
             return
+        if action in TIMER_BLOCKS and self.timer_active():
+            await send(PowerResultMessage(action, "timer_active"))
+            return
         self._busy = True
         try:
             log.info("the phone asked for: %s", action)
             if action == "sleep":
                 await self._sleep(self._provider, send)
                 return
-            try:
-                if action == "lock":
-                    result = "ok" if await self._lock(self._provider) else "failed"
-                else:
-                    result = await asyncio.to_thread(self._provider.end, action == "restart")
-            except (AttributeError, OSError):
-                log.exception("%s failed", action)
-                result = "failed"
-            if result != "ok":
-                log.warning("%s: %s", action, result)
-            await send(PowerResultMessage(action, result))
+            result = await self._do(self._provider, action)
+            await send(PowerResultMessage(action, "failed" if result == "locked" else result))
         finally:
             self._busy = False
+
+    async def run_timed(self, action: str) -> str:
+        """Run the sleep timer's action. For sleep and hibernate this returns after the PC woke up.
+
+        ``ok`` only means that Windows said yes.
+        """
+        if self._provider is None or action not in self.timed_actions:
+            return "unavailable"
+        if self._busy:
+            return "busy"
+        self._busy = True
+        try:
+            log.info("the sleep timer starts: %s", action)
+            return await self._do(self._provider, action)
+        finally:
+            self._busy = False
+
+    async def _do(self, provider: PowerProvider, action: str) -> str:
+        """Every action has its own line: one that is missing here does nothing."""
+        try:
+            match action:
+                case "lock":
+                    result = "ok" if await self._lock(provider) else "failed"
+                case "sleep":
+                    result = "ok" if await asyncio.to_thread(provider.suspend) else "failed"
+                case "hibernate":
+                    if not await asyncio.to_thread(provider.can_hibernate):
+                        result = "unavailable"  # switched off since the start
+                    else:
+                        result = "ok" if await asyncio.to_thread(provider.hibernate) else "failed"
+                case "restart":
+                    result = await asyncio.to_thread(provider.end, True)
+                case "shutdown":
+                    result = await asyncio.to_thread(provider.end, False)
+                case _:
+                    result = "unavailable"
+        except (AttributeError, OSError):
+            log.exception("%s failed", action)
+            result = "failed"
+        if result != "ok":
+            log.warning("%s: %s", action, result)
+        return result
 
     async def _lock(self, provider: PowerProvider) -> bool:
         """Windows only says that it accepted the request: wait until the PC is locked."""
@@ -121,12 +183,7 @@ class PowerControl:
     async def _sleep(self, provider: PowerProvider, send: Send) -> None:
         await send(PowerResultMessage("sleep", "ok"))
         await asyncio.sleep(SLEEP_DELAY_S)
-        try:
-            slept = await asyncio.to_thread(provider.suspend)
-        except (AttributeError, OSError):
-            log.exception("sleep failed")
-            slept = False
-        if not slept:
+        if await self._do(provider, "sleep") != "ok":
             await send(PowerResultMessage("sleep", "failed"))
 
     async def watch(self, alive: Callable[[], bool], send: Send) -> None:

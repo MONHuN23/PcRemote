@@ -15,5 +15,6 @@
   },
   "keyboard_popup_mode": "smart",
   "media_control_enabled": true,
+  "timer_enabled": false,
   "display_names": {}
 }

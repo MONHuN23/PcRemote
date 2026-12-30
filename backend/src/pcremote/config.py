@@ -54,6 +54,7 @@ class ServerConfig:
     keyboard_popup_mode: str = "smart"
     media_control_enabled: bool = True
     display_names: dict[str, str] = field(default_factory=dict)
+    timer_enabled: bool = False  # the sleep timer (M8.5); needs the PIN, never on the remote route
     # Remote route (Tailscale, M8.3): off until the owner allows one phone, PIN only.
     remote_enabled: bool = False
     remote_phone: str = ""  # the phone's address, 100.64.0.0/10
@@ -197,6 +198,10 @@ def config_from_dict(data: dict[str, Any]) -> ServerConfig:
         if not isinstance(data["media_control_enabled"], bool):
             raise ConfigError("media_control_enabled must be a boolean")
         cfg.media_control_enabled = data["media_control_enabled"]
+    if "timer_enabled" in data:
+        if not isinstance(data["timer_enabled"], bool):
+            raise ConfigError("timer_enabled must be a boolean")
+        cfg.timer_enabled = data["timer_enabled"]
     if "display_names" in data:
         cfg.display_names = _read_display_names(data["display_names"])
     for name in REMOTE_SWITCHES:
@@ -271,6 +276,18 @@ def load_config(path: Path | None = None) -> ServerConfig:
     except OSError as exc:  # read-only location: keep running with in-memory config
         log.warning("Could not write config to %s: %s", path, exc)
     return cfg
+
+
+def read_config_value(path: Path, key: str) -> Any:
+    """One raw value of the file, None if it is missing. For records that aren't settings."""
+    try:
+        with _config_write_lock:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return None
+    except (json.JSONDecodeError, UnicodeError) as exc:
+        raise ConfigError(f"{path}: invalid JSON: {exc}") from exc
+    return data.get(key) if isinstance(data, dict) else None
 
 
 @contextmanager

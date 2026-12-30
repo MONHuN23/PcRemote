@@ -10,6 +10,7 @@ import json
 import urllib.error
 import urllib.request
 from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -375,6 +376,28 @@ async def test_power_is_for_home_only(serve: Factory) -> None:
         assert power.calls == []
     async with ws(srv, HOME) as phone:
         assert (await login(phone))["power"] == ["lock", "sleep", "restart", "shutdown"]
+
+
+async def test_the_sleep_timer_is_for_home_only(serve: Factory, tmp_path: Path) -> None:
+    power = MockPower()
+    srv = await serve(allowed(timer_enabled=True, config_path=tmp_path / "config.json"), power=power)
+    timer = {"type": "timer_set", "action": "shutdown", "seconds": 60}
+    async with ws(srv, HOME) as phone:
+        assert (await login(phone))["timer"] == ["sleep", "shutdown", "hibernate"]
+        await send_json(phone, **timer, request_id="a")
+        reply = await recv_json(phone)
+        while reply.get("request_id") != "a":
+            reply = await recv_json(phone)
+        running = reply["timer"]
+    async with ws(srv) as phone:
+        assert "timer" not in await login(phone)  # so the phone shows no timer
+        for msg in ({"type": "timer_get"}, timer, {**timer, "id": running["id"], "revision": 1},
+                    {"type": "timer_cancel", "id": running["id"], "revision": 1}):
+            await send_json(phone, **msg, request_id="b")
+            assert (await recv_json(phone))["code"] == "UNAUTHORIZED"
+        await srv.timer.cancel(running["id"], 1)
+        await sync(phone)  # no news of it either
+    assert srv.timer.last is not None and srv.timer.last.result == "canceled" and power.calls == []
 
 
 async def test_message_types_added_later_are_refused(serve: Factory, monkeypatch: pytest.MonkeyPatch) -> None:

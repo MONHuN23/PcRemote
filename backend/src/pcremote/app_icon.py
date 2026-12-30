@@ -50,6 +50,7 @@ UI_ICON_NAMES = (
     "refresh",
     "settings",
     "power",
+    "timer",
     "keyboard",
     "shield",
     "paste",
@@ -182,6 +183,10 @@ def make_ui_icon(name: str, color: str | tuple[int, int, int] | tuple[int, int, 
     elif name == "power":
         poly([(12.0, 3.0), (12.0, 11.4)])
         arc(12.0, 12.6, 7.2, 7.2, 310, 230)
+    elif name == "timer":
+        poly([(9.6, 2.6), (14.4, 2.6)])
+        d.ellipse((*pt(4.2, 5.6), *pt(19.8, 21.2)), outline=ink, width=w)
+        poly([(12.0, 9.2), (12.0, 13.4), (14.6, 15.4)])
     elif name == "keyboard":
         rrect(2.5, 5.2, 21.5, 18.8, 2.1)
         for kx in (6.4, 10.1, 13.9, 17.6):

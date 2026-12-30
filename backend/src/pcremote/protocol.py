@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Union
 
 PROTOCOL_VERSION = 1
@@ -20,6 +20,7 @@ MAX_MEDIA_SESSION_ID_LEN = 256
 MAX_TAB_ID_LEN = 64
 MAX_DISPLAY_ID_LEN = 128
 MAX_DISPLAY_NICKNAME_LEN = 32
+MAX_REVISION = 2**53 - 1  # exact in every JSON reader
 
 ERROR_CODES = frozenset(
     {"AUTH_FAILED", "UNAUTHORIZED", "INVALID_JSON", "UNKNOWN_TYPE", "INVALID_PAYLOAD"}
@@ -54,7 +55,14 @@ DISPLAY_CHANGE_DETAILS = frozenset({
     "expired", "screens_changed", "temporary", "not_restored", "unverified",
 })
 POWER_ACTIONS = frozenset({"lock", "sleep", "restart", "shutdown"})
-POWER_RESULTS = frozenset({"ok", "failed", "other_users", "busy", "unavailable"})
+POWER_RESULTS = frozenset({"ok", "failed", "other_users", "busy", "unavailable", "timer_active"})
+TIMER_ACTIONS = frozenset({"sleep", "shutdown", "hibernate"})
+TIMER_MIN_S, TIMER_MAX_S = 1, 86_400
+TIMER_RESULTS = frozenset({"ok", "disabled", "stale", "too_late", "unavailable", "failed"})
+TIMER_OUTCOMES = frozenset({  # how a timer ended (CONTEXT.md §6.5 item 9)
+    "done", "accepted", "blocked", "unverified", "failed", "other_users", "locked", "canceled",
+    "interrupted", "missed", "revoked", "display_trial", "busy", "not_saved", "unavailable",
+})
 JUMP_DETAILS = frozenset({"tab_activated", "focused", "window_only", "focus_denied", "cursor_only"})
 # Phone keyboard popup modes, least to most automatic (order matters: see focus_rules).
 KEYBOARD_POPUP_MODES = ("disabled", "manual", "smart")
@@ -241,6 +249,31 @@ class PowerMessage:
     action: str
 
 
+@dataclass(frozen=True)
+class TimerGetMessage:
+    request_id: str
+
+
+@dataclass(frozen=True)
+class TimerSetMessage:
+    """Start the sleep timer, or replace exactly the one that ``id`` and ``revision`` name."""
+
+    request_id: str
+    action: str
+    seconds: int
+    id: str | None = None
+    revision: int | None = None
+
+
+@dataclass(frozen=True)
+class TimerCancelMessage:
+    request_id: str
+    id: str
+    revision: int
+
+
+TimerMessage = Union[TimerGetMessage, TimerSetMessage, TimerCancelMessage]
+
 ClientMessage = Union[
     ClipboardGetMessage, ClipboardSetMessage,
     AuthMessage, MoveMessage, ClickMessage, MouseButtonMessage, ScrollMessage,
@@ -248,6 +281,7 @@ ClientMessage = Union[
     MediaSessionMessage, GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage,
     SetBrightnessMessage, SetAppVolumeMessage, SetDisplayConfigMessage,
     ConfirmDisplayChangeMessage, PowerMessage,
+    TimerGetMessage, TimerSetMessage, TimerCancelMessage,
 ]
 
 # ---- server -> client ----------------------------------------------------
@@ -264,6 +298,7 @@ class AuthOkMessage:
     session_id: str
     clipboard_text: bool = False
     power: tuple[str, ...] = ()  # the power actions this PC offers
+    timer: tuple[str, ...] | None = None  # what the sleep timer offers; None: no timer here
 
 
 @dataclass(frozen=True)
@@ -420,8 +455,38 @@ class LockStateMessage:
     locked: bool
 
 
+@dataclass(frozen=True)
+class TimerInfo:
+    """The active sleep timer."""
+
+    id: str
+    revision: int
+    state: str  # running | executing
+    action: str
+    seconds: int
+    remaining_ms: int
+
+
+@dataclass(frozen=True)
+class TimerOutcome:
+    """How the last sleep timer ended."""
+
+    action: str
+    result: str  # one of TIMER_OUTCOMES
+    at: int  # ms since 1970, for display only
+
+
+@dataclass(frozen=True)
+class TimerStateMessage:
+    actions: tuple[str, ...]
+    timer: TimerInfo | None = None
+    last: TimerOutcome | None = None
+    request_id: str | None = None  # None: the PC reports a change by itself
+    result: str | None = None  # one of TIMER_RESULTS, only for timer_set and timer_cancel
+
+
 ServerMessage = Union[
-    DisplayChangePendingMessage, PowerResultMessage, LockStateMessage,
+    DisplayChangePendingMessage, PowerResultMessage, LockStateMessage, TimerStateMessage,
     ClipboardResultMessage,
     HelloMessage, AuthOkMessage, PongMessage, ErrorMessage, FocusMessage, MediaStateMessage,
     MediaTabsMessage, DisplaysMessage,
@@ -698,6 +763,35 @@ def _clipboard(d: dict[str, Any]) -> ClipboardGetMessage | ClipboardSetMessage:
     raise _invalid("Invalid clipboard payload")
 
 
+def _strict_int(d: dict[str, Any], name: str, low: int, high: int) -> int:
+    value = d.get(name)
+    if type(value) is not int or not low <= value <= high:
+        raise _invalid(f"Field '{name}' must be a whole number from {low} to {high}")
+    return value
+
+
+def _timer(d: dict[str, Any]) -> TimerMessage:
+    """Exact field sets: a unit or a misspelled revision must not be ignored here."""
+    rid = _request_id(d)
+    extra = set(d) - {"type", "request_id"}
+    kind = d["type"]
+    if kind == "timer_get" and not extra:
+        return TimerGetMessage(rid)
+    timer_id, revision = None, None
+    if extra >= {"id", "revision"}:
+        timer_id = d["id"]
+        if not isinstance(timer_id, str) or not re.fullmatch(r"[a-zA-Z0-9-]{1,64}", timer_id):
+            raise _invalid("Invalid timer ID")
+        revision = _strict_int(d, "revision", 1, MAX_REVISION)
+        extra -= {"id", "revision"}
+    if kind == "timer_set" and extra == {"action", "seconds"}:
+        return TimerSetMessage(rid, _choice(d, "action", TIMER_ACTIONS, "timer action"),
+                               _strict_int(d, "seconds", TIMER_MIN_S, TIMER_MAX_S), timer_id, revision)
+    if kind == "timer_cancel" and not extra and timer_id is not None and revision is not None:
+        return TimerCancelMessage(rid, timer_id, revision)
+    raise _invalid("Invalid timer payload")
+
+
 _PARSERS: dict[str, Callable[[dict[str, Any]], ClientMessage]] = {
     "clipboard_get": _clipboard, "clipboard_set": _clipboard,
     "auth": _p_auth, "move": _p_move, "click": _p_click,
@@ -709,6 +803,7 @@ _PARSERS: dict[str, Callable[[dict[str, Any]], ClientMessage]] = {
     "set_display_config": _p_set_display_config,
     "confirm_display_change": lambda d: ConfirmDisplayChangeMessage(_bool(d, "keep", True)),
     "focus_display": _p_focus_display, "rename_display": _p_rename_display,
+    "timer_get": _timer, "timer_set": _timer, "timer_cancel": _timer,
     "power": lambda d: PowerMessage(_choice(d, "action", POWER_ACTIONS, "power action")),
 }
 
@@ -793,7 +888,8 @@ def serialize_server_message(msg: ServerMessage) -> str:
     if isinstance(msg, AuthOkMessage):
         return _dumps({"type": "auth_ok", "session_id": msg.session_id,
                        **({"clipboard_text": True} if msg.clipboard_text else {}),
-                       **({"power": list(msg.power)} if msg.power else {})})
+                       **({"power": list(msg.power)} if msg.power else {}),
+                       **({"timer": list(msg.timer)} if msg.timer is not None else {})})
     if isinstance(msg, ClipboardResultMessage):
         payload = {"type": "clipboard_result", "request_id": msg.request_id, "result": msg.result}
         if msg.result == "ok" and msg.text is not None:
@@ -829,6 +925,14 @@ def serialize_server_message(msg: ServerMessage) -> str:
         if msg.remaining_ms is not None:
             out["remaining_ms"] = msg.remaining_ms
         return _dumps(out)
+    if isinstance(msg, TimerStateMessage):
+        return _dumps({
+            "type": "timer_state",
+            **({"request_id": msg.request_id} if msg.request_id is not None else {}),
+            **({"result": msg.result} if msg.result is not None else {}),
+            "actions": list(msg.actions),
+            "timer": asdict(msg.timer) if msg.timer is not None else None,
+            "last": asdict(msg.last) if msg.last is not None else None})
     if isinstance(msg, PowerResultMessage):
         return _dumps({"type": "power_result", "action": msg.action, "result": msg.result})
     if isinstance(msg, LockStateMessage):
@@ -914,6 +1018,14 @@ def serialize_client_message(msg: ClientMessage) -> str:
         return _dumps({"type": "rename_display", "id": msg.id, "name": msg.name})
     if isinstance(msg, PowerMessage):
         return _dumps({"type": "power", "action": msg.action})
+    if isinstance(msg, TimerGetMessage):
+        return _dumps({"type": "timer_get", "request_id": msg.request_id})
+    if isinstance(msg, TimerSetMessage):
+        named = {} if msg.id is None else {"id": msg.id, "revision": msg.revision}
+        return _dumps({"type": "timer_set", "request_id": msg.request_id, "action": msg.action,
+                       "seconds": msg.seconds, **named})
+    if isinstance(msg, TimerCancelMessage):
+        return _dumps({"type": "timer_cancel", **asdict(msg)})
     raise TypeError(f"Not a client message: {type(msg).__name__}")
 
 
@@ -930,7 +1042,8 @@ def parse_server_message(raw: str) -> ServerMessage:
         if t == "hello":
             return HelloMessage(hostname=d["hostname"], auth_required=d["auth_required"], version=d["version"])
         if t == "auth_ok":
-            return AuthOkMessage(d["session_id"], d.get("clipboard_text") is True, tuple(d.get("power", ())))
+            return AuthOkMessage(d["session_id"], d.get("clipboard_text") is True, tuple(d.get("power", ())),
+                                 tuple(d["timer"]) if "timer" in d else None)
         if t == "clipboard_result":
             result = d["result"]
             if result not in ("ok", "disabled", "empty", "not_text", "too_large", "busy", "failed"):
@@ -964,6 +1077,11 @@ def parse_server_message(raw: str) -> ServerMessage:
             return DisplayChangePendingMessage(seconds=d["seconds"], remaining_ms=d.get("remaining_ms"))
         if t == "power_result":
             return PowerResultMessage(d["action"], d["result"])
+        if t == "timer_state":
+            return TimerStateMessage(
+                tuple(d["actions"]), None if d["timer"] is None else TimerInfo(**d["timer"]),
+                None if d["last"] is None else TimerOutcome(**d["last"]),
+                d.get("request_id"), d.get("result"))
         if t == "lock_state":
             return LockStateMessage(d["locked"])
         if t == "displays":

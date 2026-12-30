@@ -17,6 +17,7 @@ from .config import ServerConfig
 from .desktop import ServerStatus, SettingsActions, split_addresses
 from .gui_display import DisplayNote, DisplayQuestion
 from .gui_remote import RemotePage
+from .gui_timer import TimerCard, TimerSwitch
 
 # Palette aligned with PcRemote UI Design Reference.html
 BG = "#090B10"
@@ -63,6 +64,7 @@ RECONNECT_NOTE = "Turning on a security setting may briefly disconnect the phone
 PIN_OFF = "PIN is off: any device on this network can control this PC."
 PIN_OFF_QUESTION = ("Turn off Require PIN?\n\nAny device on this network will be able to control "
                     "this PC without asking.")
+PIN_OFF_TIMER = "\n\nThe running sleep timer will be canceled."
 DEFAULT_WIDTH = 480
 DEFAULT_HEIGHT = 800
 MIN_WIDTH = 400
@@ -161,6 +163,7 @@ class PcRemoteWindow:
         self._build_status_card()
         self._pairing()
         self._settings()
+        self.timer_card = TimerCard(self)
         self.display_note = DisplayNote(self)
         self.question = DisplayQuestion(self, actions.answer_display_change)
         self.remote.bind_escape(root)
@@ -424,6 +427,7 @@ class PcRemoteWindow:
         self.transfer_warning_label = self._line(
             warn_row, TRANSFER, self.f_small, inset=42, color=WARN_TEXT)
 
+        self.timer = TimerSwitch(self, settings)
         self.remote = RemotePage(self, settings)
 
         # Info note: what a switch does to the current connection
@@ -727,7 +731,7 @@ class PcRemoteWindow:
             self._copy(self.cfg.pin, self.copy_pin)
 
     def _new_pin(self) -> None:
-        if not self.cfg.auth_enabled:
+        if not self.cfg.auth_enabled or not self.timer_card.allows_new_pin():
             return
         try:
             self.actions.regenerate_pin()
@@ -737,8 +741,9 @@ class PcRemoteWindow:
         self._render_pin()
 
     def _set_pin_required(self, enabled: bool) -> None:
+        question = PIN_OFF_QUESTION + (PIN_OFF_TIMER if self.timer_card.timer is not None else "")
         if not enabled and not messagebox.askyesno(
-                "PcRemote", PIN_OFF_QUESTION, icon="warning", default="no", parent=self.root):
+                "PcRemote", question, icon="warning", default="no", parent=self.root):
             self.sw_pin.select()
             return
         self.actions.set_pin_required(enabled)
@@ -760,6 +765,7 @@ class PcRemoteWindow:
         self.sw_clipboard.detail.configure(
             text="Enable clipboard transfers between devices." if on else
             "Require PIN is off. Transfers are unavailable.")
+        self.timer.render()
         self.remote.render()
         if self._compact is not None:
             self._resize_idle_if_needed()
@@ -802,6 +808,8 @@ class PcRemoteWindow:
         port_changed = self._status is None or status.port != self._status.port
         if self._status is None or status.display_note != self._status.display_note:
             self.display_note.show(status.display_note)
+        self.timer_card.show(status.timer)
+        self.timer.show_last(status.timer_last)
         self.question.show(status.trial)
         self.remote.update(status=status)
         self._status = status

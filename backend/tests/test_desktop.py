@@ -1,6 +1,7 @@
 """Desktop app logic without a display: server thread, settings, single instance, autostart."""
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 import threading
@@ -314,6 +315,9 @@ class FakeServerThread:
 
     def settings_changed(self) -> None:
         self.calls.append("settings")
+
+    def cancel_timer(self, timer_id: str, revision: int) -> None:
+        self.calls.append(f"cancel {timer_id} {revision}")
 
 
 def make_actions(tmp_path: Path, autostart: Autostart | None = None):
@@ -860,3 +864,47 @@ def test_startup_error_uses_hidden_parent(monkeypatch: pytest.MonkeyPatch) -> No
     toolkit.Tk.assert_called_once_with()
     assert parent.method_calls == [call.withdraw(), call.destroy()]
     toolkit.messagebox.showerror.assert_called_once_with("PcRemote", "bad configuration", parent=parent)
+
+
+def test_timer_switch_and_cancel(tmp_path: Path) -> None:
+    cfg, path, fake, actions = make_actions(tmp_path)
+    actions.set_timer_enabled(True)
+    assert cfg.timer_enabled and json.loads(path.read_text("utf-8"))["timer_enabled"] is True
+    actions.cancel_timer("a", 4)
+    assert fake.calls == ["settings", "cancel a 4"]
+
+
+def test_every_way_a_timer_ends_has_its_words() -> None:
+    from pcremote.protocol import TIMER_OUTCOMES, TimerInfo, TimerOutcome
+    from pcremote.timer_text import _ENDED, ended
+
+    assert set(_ENDED) | {"done"} == TIMER_OUTCOMES
+    text, problem = ended(TimerOutcome("hibernate", "done", 1_800_000_000_000))
+    assert not problem and text.endswith("the PC hibernated.")
+    text, problem = ended(TimerOutcome("shutdown", "blocked", 10**30))  # a record someone edited
+    assert problem and text.startswith("Last timer (Shut down, earlier)")
+    status = desktop.timer_status(TimerInfo("a", 1, "running", "sleep", 60, 59_001))
+    assert status is not None and status.seconds_left == 60 and status.urgent
+    assert desktop.timer_status(None) is None
+
+
+def test_timer_through_the_server_thread(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    st = ServerThread(local_cfg(timer_enabled=True, dry_run=True, config_path=path),
+                      LoggingMockInputController(), cli.run)
+    st.start()
+    try:
+        wait_for(lambda: st.status().state == "running")
+        assert st.server is not None and st._loop is not None
+        asyncio.run_coroutine_threadsafe(st.server.timer.set("sleep", 1800), st._loop).result(5)
+        timer = st.status().timer
+        assert timer is not None and timer.seconds_left == 1800 and not timer.urgent
+        st.cancel_timer(timer.id, timer.revision + 1)  # not the one that is running
+        st.cancel_timer(timer.id, timer.revision)
+        wait_for(lambda: st.status().timer is None)
+        last = st.status().timer_last
+        assert last is not None and last.result == "canceled"
+        asyncio.run_coroutine_threadsafe(st.server.timer.set("sleep", 1800), st._loop).result(5)
+    finally:
+        st.stop()
+    assert json.loads(path.read_text("utf-8"))["sleep_timer"]["last"]["result"] == "interrupted"

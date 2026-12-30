@@ -196,6 +196,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    }
    ```
    Optional `power` *(M7.12)*: the power actions this PC offers, e.g. `["lock","sleep","restart","shutdown"]` (§6.4 item 17). Missing on older PCs and when the PC offers none; clients then show no Power button. Ignore unknown names.
+   Optional `timer` *(M8.5)*: the actions the PC's sleep timer offers this connection, e.g. `["sleep","shutdown","hibernate"]` (§6.4 item 18). `[]` means that the PC has the timer but doesn't allow it now. Missing on older PCs and over the remote route; clients then show no timer. Ignore unknown names.
    *(On wrong PIN: server delays 500 ms, sends `error` with `"code": "AUTH_FAILED"`, and closes with WebSocket code `4001` after 3 failed attempts or auth timeout. Wrong PINs are also counted across connections: an address that must wait gets the same code, a `message` with the remaining seconds, and `4001`, even for the right PIN.)*
 
 ### 6.4 Client -> Server Input & Control Messages
@@ -414,6 +415,25 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * The PC answers with `power_result` (§6.5 item 7). One command runs at a time.
    * It needs no more than a logged-in session, like all input. With the PIN turned off, any device on the home network can send it.
    * *(M8.3)* Home network only: a remote connection gets no `power` in `auth_ok` and no `lock_state`, and a `power` it sends anyway is answered with `UNAUTHORIZED`.
+   * *(M8.5)* While the sleep timer runs, `sleep`, `restart` and `shutdown` are answered with `timer_active` and nothing happens. Cancel the timer first. `lock` stays possible.
+
+18. **Sleep timer (`timer_get`, `timer_set`, `timer_cancel`)** *(M8.5; optional, backward compatible)*
+
+   ```json
+   {"type":"timer_get","request_id":"t1"}
+   {"type":"timer_set","request_id":"t2","action":"sleep","seconds":1800}
+   {"type":"timer_set","request_id":"t3","action":"shutdown","seconds":2700,"id":"9f2c61ab","revision":7}
+   {"type":"timer_cancel","request_id":"t4","id":"9f2c61ab","revision":8}
+   ```
+
+   * The PC owns the one timer. It keeps running when the phone disconnects, closes or is replaced (`4002`). The next phone that logs in with the PIN can manage it.
+   * `action` = `"sleep"`, `"shutdown"` or `"hibernate"`; send only what `auth_ok.timer` or `timer_state.actions` offers. `seconds` is a whole number from 1 to 86400, counted from the moment the PC accepts it. There is no unit field.
+   * `timer_set` without `id` and `revision` starts a timer, and is `stale` if one is already active. With both it replaces exactly that revision. `timer_cancel` needs both. `revision` never goes down, not even across timers.
+   * `request_id` as for the clipboard. The same request again within a session gets the first answer's result and is not carried out twice. The same id with other content is `INVALID_PAYLOAD`, and so is any unknown field.
+   * Clients ask the user before `timer_set`. After a lost answer they send `timer_get` only, never the command again.
+   * It needs the owner's opt-in on the PC (`timer_enabled`, default false), the PIN turned on, and a session that logged in with it. The PC checks this again right before the action. A new PIN, turning off the PIN or the opt-in ends a running timer.
+   * Home network only, like Power: over the remote route all three are answered with `UNAUTHORIZED`.
+   * Each is answered with `timer_state` (§6.5 item 9).
 
 ### 6.5 Server -> Client Status & Error Messages
 
@@ -544,7 +564,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
 
    `{"type":"power_result","action":"shutdown","result":"ok"}`
 
-   * `result`: `"ok" | "failed" | "other_users" | "busy" | "unavailable"`. `other_users`: someone else is signed in too, so Windows refused.
+   * `result`: `"ok" | "failed" | "other_users" | "busy" | "unavailable" | "timer_active"`. `other_users`: someone else is signed in too, so Windows refused. `timer_active` *(M8.5)*: the sleep timer is running (§6.4 item 17). Treat an unknown result as `failed`.
    * `ok` for `restart` and `shutdown` means that Windows accepted it. The PC is only off once the connection ends. If it stays, an app is holding it up.
    * `ok` for `lock` comes after the PC is really locked. `ok` for `sleep` comes just before the PC goes to sleep, and `failed` may follow.
 
@@ -553,6 +573,41 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    `{"type":"lock_state","locked":true}`
 
    Sent when the PC gets locked or unlocked, from the phone or at the PC, and right after `auth_ok` if it is already locked. Windows takes no input from PcRemote while it is locked.
+
+9. **Sleep timer (`timer_state`)** *(M8.5; reply to `timer_*`, and sent on every change)*
+
+   ```json
+   {
+     "type": "timer_state",
+     "request_id": "t2",
+     "result": "ok",
+     "actions": ["sleep", "shutdown"],
+     "timer": {"id": "9f2c61ab", "revision": 7, "state": "running", "action": "sleep", "seconds": 1800, "remaining_ms": 1799990},
+     "last": {"action": "shutdown", "result": "canceled", "at": 1798603200000}
+   }
+   ```
+
+   * `request_id` and `result` are missing when the PC reports a change by itself. It does that only for a session that has sent a `timer_*` message, so older phones never see this message. `result` is also missing in the answer to `timer_get`.
+   * `result`: `ok`; `disabled` (the PC doesn't allow it now); `stale` (another timer or revision is active, or none); `too_late` (the action has begun); `unavailable` (the PC doesn't offer this action); `failed` (it could not be saved, nothing changed).
+   * `actions`: what the timer offers now. `[]`: not allowed; `timer` and `last` are then `null`.
+   * `timer`: the active timer or `null`. `state` is `running` or `executing`; an executing one can't be changed or canceled. Count down from `remaining_ms` with a clock of your own, never with the time of day.
+   * `last`: how the previous timer ended, or `null`. `at` is the PC's time in ms since 1970, for display only. Its `result`:
+
+     | `result` | Meaning |
+     |---|---|
+     | `done` | The PC slept or hibernated and is awake again. |
+     | `accepted` | Windows took the shutdown. It is off only once the connection ends. |
+     | `blocked` | Windows took the shutdown, but the PC is still on a minute later. |
+     | `unverified` | It may have happened: Windows said yes without a trace of it, or PcRemote ended in the middle. |
+     | `failed`, `other_users`, `locked` | Windows refused; as in `power_result`. `locked`: because the PC is locked. |
+     | `canceled` | Canceled from a phone or at the PC. |
+     | `interrupted` | PcRemote was closed or restarted while the timer ran. |
+     | `missed` | The PC slept through the end, or was more than 5 s late. |
+     | `revoked` | The permission ended: opt-in, PIN on, or a new PIN. |
+     | `display_trial`, `busy` | Skipped: a display change waited for an answer, or another power command ran. |
+     | `not_saved`, `unavailable` | Skipped: the start of the action could not be saved, or the PC no longer offers it. |
+
+     Treat an unknown one as "did not run". Nothing on this list is ever made up for later.
 
 ### 6.6 Mock Backend & Independent Testing Strategy
 * **Backend `--dry-run` Mode:** `python -m pcremote --dry-run` runs the full UDP discovery + WebSocket server using `LoggingMockInputController` instead of `Win32InputController`, allowing automated integration tests and Android emulator testing on the developer's PC without hijacking the physical cursor.
