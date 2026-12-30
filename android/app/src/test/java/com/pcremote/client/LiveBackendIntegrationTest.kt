@@ -1,5 +1,12 @@
 package com.pcremote.client
 
+import kotlinx.coroutines.coroutineScope
+import javax.net.SocketFactory
+import java.net.Socket
+import java.net.InetSocketAddress
+import com.pcremote.client.data.transport.VpnLink
+import com.pcremote.client.data.transport.RouteProblem
+import com.pcremote.client.data.transport.RemoteTarget
 import com.pcremote.client.data.UdpDiscoveryClient
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.OkHttpWebSocketTransport
@@ -285,6 +292,68 @@ class LiveBackendIntegrationTest {
         } finally {
             transport.disconnect()
             transportScope.cancel()
+        }
+    }
+
+    /**
+     * The remote route against a real PC server that allows only the phone address given here. Needs addresses
+     * of 100.64.0.0/10 on this machine: use a throwaway network namespace, never a real network.
+     */
+    @Test
+    fun liveRemoteRoute_allowsOnlyTheApprovedPhoneAndItsFeatures() = runBlocking {
+        val host = System.getProperty("pcremote.remoteHost")
+        assumeTrue("Live remote route disabled (pass -Dpcremote.remoteHost, remotePhone and testPin)", host != null)
+        val phone = System.getProperty("pcremote.remotePhone")!!
+        val pin = System.getProperty("pcremote.testPin")!!
+        var own = phone
+        val link = object : VpnLink {
+            override val socketFactory = object : SocketFactory() {
+                override fun createSocket() = Socket().apply { bind(InetSocketAddress(own, 0)) }
+                override fun createSocket(host: String?, port: Int) = error("unused")
+                override fun createSocket(host: String?, port: Int, local: InetAddress?, localPort: Int) = error("unused")
+                override fun createSocket(host: InetAddress?, port: Int) = error("unused")
+                override fun createSocket(host: InetAddress?, port: Int, local: InetAddress?, localPort: Int) = error("unused")
+            }
+            override fun reaches(ip: String) = true
+            override fun resolve(name: String) = listOf(InetAddress.getByName(host))
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val transport = OkHttpWebSocketTransport(scope, clientName = "LiveRemoteTest", vpn = { link })
+        suspend fun settled() = withTimeout(5_000L) {
+            transport.connectionState.first {
+                it is ConnectionState.Connected || it is ConnectionState.PinRequired || it is ConnectionState.RouteFailed
+            }
+        }
+        suspend fun displays(message: ClientMessage): DisplaysMessage = coroutineScope {
+            val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<DisplaysMessage>().first() }
+            }
+            assertTrue(transport.send(message))
+            reply.await()
+        }
+        try {
+            transport.connect("tv-pc.example.ts.net", 9876, null, RemoteTarget())
+            assertEquals(host, (settled() as ConnectionState.PinRequired).remoteIp)
+            transport.submitPin(pin)
+            val connected = withTimeout(5_000L) {
+                transport.connectionState.filterIsInstance<ConnectionState.Connected>().first()
+            }
+            assertEquals(host, connected.remoteIp)
+            assertEquals(false, connected.clipboardText)
+            assertTrue(transport.send(MoveMessage(2f, 1f, 8)))
+            val list = displays(GetDisplaysMessage)
+            assertEquals(false, list.canSwitch)
+            assertTrue(list.displays.none { it.canRename })
+            assertEquals("not_allowed", displays(SetDisplayConfigMessage("extend_all")).result)
+            assertTrue(transport.connectionState.value is ConnectionState.Connected)
+
+            transport.disconnect()
+            own = System.getProperty("pcremote.remoteStranger")!!
+            transport.connect(host, 9876, pin, RemoteTarget(host))
+            assertEquals(ConnectionState.RouteFailed(RouteProblem.REFUSED), settled())
+        } finally {
+            transport.disconnect()
+            scope.cancel()
         }
     }
 }

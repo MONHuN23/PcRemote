@@ -67,6 +67,7 @@ fun displayResultHint(result: String?, detail: String? = null, action: String? =
     "unavailable" -> "This PC can't list its displays."
     "last_display" -> "At least one display has to stay on."
     "rejected" -> "Windows doesn't allow that display setup."
+    "not_allowed" -> "The PC doesn't allow that over Tailscale."
     "busy" -> "The last display change isn't finished yet."
     else -> null
 }
@@ -291,32 +292,37 @@ fun DisplaySheet(
                 val idle = state.switching == null
                 Text(if (idle) "Display setup" else "Display setup · changing…", Modifier.testTag("display_setup"),
                     style = Detail.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { if (onSwitch("extend_all", null)) tick() }, Modifier.testTag("display_extend_all"), idle) {
-                        Text("Extend all")
-                    }
-                    if (picked != null && state.displays.size > 1) {
-                        OutlinedButton(onClick = { if (onSwitch("only", picked.id)) tick() }, Modifier.testTag("display_only"), idle) {
-                            Text("Only ${picked.label}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!state.canSwitch) {
+                    Text("Changing the display setup only works on the home network, where someone can fix the " +
+                        "picture on the PC.", Modifier.testTag("display_setup_home_only"), TextSecondary, style = Detail)
+                } else {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { if (onSwitch("extend_all", null)) tick() }, Modifier.testTag("display_extend_all"), idle) {
+                            Text("Extend all")
                         }
-                        if (!picked.primary) {
-                            OutlinedButton(onClick = { if (onSwitch("set_primary", picked.id)) tick() }, Modifier.testTag("display_set_primary"), idle) {
-                                Text("Make primary")
+                        if (picked != null && state.displays.size > 1) {
+                            OutlinedButton(onClick = { if (onSwitch("only", picked.id)) tick() }, Modifier.testTag("display_only"), idle) {
+                                Text("Only ${picked.label}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (!picked.primary) {
+                                OutlinedButton(onClick = { if (onSwitch("set_primary", picked.id)) tick() }, Modifier.testTag("display_set_primary"), idle) {
+                                    Text("Make primary")
+                                }
+                            }
+                            OutlinedButton(onClick = { if (onSwitch("disable", picked.id)) tick() }, Modifier.testTag("display_disable"), idle) {
+                                Text("Disconnect from desktop")
                             }
                         }
-                        OutlinedButton(onClick = { if (onSwitch("disable", picked.id)) tick() }, Modifier.testTag("display_disable"), idle) {
-                            Text("Disconnect from desktop")
-                        }
                     }
+                    Text(
+                        "These change the Windows layout only, not a screen's power. Extend all may bring back just " +
+                            "the last extended layout. If a screen is missing, or PcRemote stops before it could go " +
+                            "back, press Win+P on the PC or use Windows display settings.",
+                        Modifier.testTag("display_setup_hint"),
+                        color = TextSecondary,
+                        style = Detail.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                    )
                 }
-                Text(
-                    "These change the Windows layout only, not a screen's power. Extend all may bring back just " +
-                        "the last extended layout. If a screen is missing, or PcRemote stops before it could go " +
-                        "back, press Win+P on the PC or use Windows display settings.",
-                    Modifier.testTag("display_setup_hint"),
-                    color = TextSecondary,
-                    style = Detail.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                )
 
             }
         }

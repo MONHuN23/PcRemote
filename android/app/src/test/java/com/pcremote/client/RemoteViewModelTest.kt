@@ -1,5 +1,10 @@
 package com.pcremote.client
 
+import com.pcremote.client.protocol.DisplaysMessage
+import com.pcremote.client.protocol.DisplayInfo
+import com.pcremote.client.data.transport.RouteProblem
+import com.pcremote.client.data.transport.RemoteTarget
+import com.pcremote.client.data.RemoteEndpoint
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import com.pcremote.client.data.AppSettings
@@ -726,5 +731,184 @@ class RemoteViewModelTest {
         vm.connectToHost("another")
         runPending()
         assertEquals(List(3) { false }, panels())
+    }
+
+    // -- remote route (Tailscale) ---------------------------------------------------------
+
+    private val home = AppSettings(lastHost = "192.168.1.5", lastHostname = "TV-PC", savedPin = "1111")
+    private val paired = RemoteEndpoint("100.64.0.1", 9876, "2222", "100.64.0.1", "TV-PC")
+
+    @Test
+    fun remote_isPairedSeparatelyAndNoPinCrossesOver() {
+        val link = LoopbackMockTransport(mockAuthRequired = true, mockExpectedPin = "1111", mockHostname = "TV-PC")
+        val store = InMemorySettingsStore(home)
+        val vm = createViewModel(link, store)
+        runPending()
+        assertNull(link.lastRemote)
+
+        link.mockRemoteIp = "100.64.0.1"
+        vm.connectToHost("TV-PC.example.ts.net")
+        runPending()
+        assertEquals("tv-pc.example.ts.net", link.lastConnectedHost)
+        assertEquals(RemoteTarget(), link.lastRemote)
+        assertNull(link.lastConnectedPin)
+        assertEquals("100.64.0.1", vm.uiState.value.remoteIp)
+        assertNull(store.current.remote)
+
+        vm.submitPin("1111") // the PC has one PIN; the phone still keeps two entries
+        runPending()
+        assertTrue(vm.uiState.value.onRemote)
+        assertEquals(RemoteEndpoint("tv-pc.example.ts.net", 9876, "1111", "100.64.0.1", "TV-PC"), store.current.remote)
+        assertEquals(home.copy(remote = store.current.remote, useRemote = true), store.current)
+
+        // Reconnects stay bound to what was paired.
+        vm.reconnect()
+        assertEquals(RemoteTarget("100.64.0.1", "TV-PC"), link.lastRemote)
+        assertEquals("1111", link.lastConnectedPin)
+
+        link.mockSessionId = "s2"
+        vm.selectRoute(remote = false)
+        runPending()
+        assertEquals("192.168.1.5", link.lastConnectedHost)
+        assertNull(link.lastRemote)
+        assertFalse(store.current.useRemote)
+        assertEquals("tv-pc.example.ts.net", store.current.remote?.host)
+    }
+
+    @Test
+    fun remote_eachEndpointGetsOnlyItsOwnPin() {
+        val link = LoopbackMockTransport(mockAuthRequired = true, mockExpectedPin = "none")
+        val vm = createViewModel(link, InMemorySettingsStore(home.copy(remote = paired, useRemote = true)))
+        runPending()
+        assertEquals("100.64.0.1" to "2222", link.lastConnectedHost to link.lastConnectedPin) // the last used route
+        vm.selectRoute(remote = false)
+        assertEquals("192.168.1.5" to "1111", link.lastConnectedHost to link.lastConnectedPin)
+        vm.selectRoute(remote = true)
+        assertEquals("100.64.0.1" to "2222", link.lastConnectedHost to link.lastConnectedPin)
+        assertEquals(RemoteTarget("100.64.0.1", "TV-PC"), link.lastRemote)
+        for ((host, port) in listOf("100.64.0.1" to 9880, "100.64.0.2" to 9876, "tv-pc.example.ts.net" to 9876)) {
+            vm.connectToHost(host, port)
+            assertNull(host, link.lastConnectedPin)
+            assertEquals(RemoteTarget(), link.lastRemote)
+        }
+    }
+
+    @Test
+    fun remote_addressSavedByAnOlderVersionIsPairedAgain() {
+        val link = LoopbackMockTransport(mockAuthRequired = true, mockExpectedPin = "1111")
+        val store = InMemorySettingsStore(AppSettings(lastHost = "100.101.102.103", savedPin = "1111"))
+        val vm = createViewModel(link, store)
+        runPending()
+        assertEquals(RemoteTarget(), link.lastRemote)
+        assertNull(link.lastConnectedPin)
+        assertNull(vm.uiState.value.localHost)
+        vm.submitPin("1111")
+        runPending()
+        assertEquals("100.101.102.103", store.current.remote?.host)
+        assertNull(store.current.lastHost)
+        assertNull(store.current.savedPin)
+        assertFalse(store.current.dragLockEnabled) // still not a new install
+    }
+
+    @Test
+    fun remote_badAddressesAreExplained() {
+        val link = LoopbackMockTransport()
+        val vm = createViewModel(link, InMemorySettingsStore(AppSettings()))
+        runPending()
+        for (bad in listOf("fd7a:115c:a1e0::1", "pc.ts.net")) {
+            vm.clearError()
+            vm.connectToHost(bad)
+            assertTrue(vm.uiState.value.errorMessage!!.contains("100.x.y.z"))
+        }
+        assertNull(link.lastConnectedHost)
+    }
+
+    @Test
+    fun remote_failuresOpenTheSheetAndComingBackTriesAgain() {
+        val link = LoopbackMockTransport(mockAuthRequired = true, mockExpectedPin = "2222")
+        link.mockRouteProblem = RouteProblem.VPN_OFF
+        val vm = createViewModel(link, InMemorySettingsStore(home.copy(remote = paired, useRemote = true)))
+        runPending()
+        assertTrue(vm.uiState.value.isConnectionSheetOpen)
+        assertEquals(RouteProblem.VPN_OFF.help, vm.uiState.value.errorMessage)
+        // Off to the Tailscale app and back.
+        vm.onAppBackground()
+        runPending()
+        link.mockRouteProblem = null
+        vm.onAppForeground()
+        runPending()
+        assertTrue(vm.uiState.value.connectionState is ConnectionState.Connected)
+        assertEquals("100.64.0.1", link.lastConnectedHost)
+
+        for (final in listOf(RouteProblem.REFUSED, RouteProblem.ADDRESS_CHANGED, RouteProblem.PIN_OFF)) {
+            link.simulateRouteProblem(final)
+            runPending()
+            vm.onAppBackground()
+            vm.onAppForeground()
+            runPending()
+            assertEquals(ConnectionState.RouteFailed(final), vm.uiState.value.connectionState)
+        }
+    }
+
+    @Test
+    fun remote_lostPcIsNotSearchedAtHomeAndDiscoveryListsHomeOnly() {
+        val link = LoopbackMockTransport(mockAuthRequired = true, mockExpectedPin = "2222")
+        var scans = 0
+        val vm = createViewModel(link, InMemorySettingsStore(home.copy(remote = paired, useRemote = true))) {
+            scans++
+            listOf(DiscoveredHost("192.168.1.9", 9876, "TV-PC", true), DiscoveredHost("100.64.0.1", 9876, "TV-PC", true))
+        }
+        runPending()
+        link.simulateNetworkDrop(RemoteViewModel.FIND_MOVED_PC_ATTEMPT)
+        runPending()
+        assertEquals(0, scans)
+        assertNull(vm.uiState.value.movedHost)
+        vm.discoverHosts()
+        runPending()
+        assertEquals(listOf("192.168.1.9"), vm.uiState.value.discoveredHosts.map { it.host })
+    }
+
+    @Test
+    fun remote_forgetGoesBackToTheHomePc() {
+        val link = LoopbackMockTransport(mockAuthRequired = true, mockExpectedPin = "2222")
+        val store = InMemorySettingsStore(home.copy(remote = paired, useRemote = true))
+        val vm = createViewModel(link, store)
+        runPending()
+        vm.forgetRemote()
+        runPending()
+        assertEquals(home, store.current)
+        assertEquals(ConnectionState.Disconnected, vm.uiState.value.connectionState)
+        assertEquals("192.168.1.5", vm.uiState.value.currentHost)
+        assertFalse(vm.uiState.value.onRemote)
+        vm.reconnect()
+        assertEquals("192.168.1.5" to "1111", link.lastConnectedHost to link.lastConnectedPin)
+        assertNull(link.lastRemote)
+
+        // Forgetting while the home PC is in use disturbs nothing.
+        val used = InMemorySettingsStore(home.copy(remote = paired))
+        link.mockExpectedPin = "1111"
+        val other = createViewModel(link, used)
+        runPending()
+        other.forgetRemote()
+        runPending()
+        assertTrue(other.uiState.value.connectionState is ConnectionState.Connected)
+        assertNull(used.current.remote)
+    }
+
+    @Test
+    fun remote_displaySetupFollowsThePcsPermission() {
+        val link = LoopbackMockTransport()
+        val vm = createViewModel(link, InMemorySettingsStore(home.copy(savedPin = null)))
+        runPending()
+        link.clearSentMessages()
+        val tv = DisplayInfo("tv", "TV", 0, 0, 1920, 1080)
+        link.simulateServerMessage(DisplaysMessage(true, listOf(tv), canSwitch = false))
+        runPending()
+        assertFalse(vm.uiState.value.displays.canSwitch)
+        assertFalse(vm.switchDisplays("extend_all"))
+        assertTrue(link.getSentMessages().isEmpty())
+        link.simulateServerMessage(DisplaysMessage(true, listOf(tv)))
+        runPending()
+        assertTrue(vm.switchDisplays("extend_all"))
     }
 }

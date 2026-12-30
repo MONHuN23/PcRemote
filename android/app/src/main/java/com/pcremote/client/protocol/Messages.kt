@@ -581,4 +581,7 @@ data class DisplaysMessage(
     /** What [result] can't say about a display change, see [DisplayChangeDetail]. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("change_detail") val changeDetail: String? = null,
+    /** False when the PC doesn't let this connection change its display setup (remote route). */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("can_switch") val canSwitch: Boolean = true,
 ) : ServerMessage

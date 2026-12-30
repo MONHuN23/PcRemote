@@ -3,6 +3,7 @@ package com.pcremote.client
 import android.content.ClipboardManager
 import android.graphics.Color
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -31,6 +32,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pcremote.client.data.DataStoreSettingsStore
 import com.pcremote.client.data.UdpDiscoveryClient
+import com.pcremote.client.data.transport.AndroidVpnAccess
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.OkHttpWebSocketTransport
 import com.pcremote.client.protocol.MediaMessage
@@ -53,7 +55,10 @@ class MainActivity : ComponentActivity() {
     private val viewModel: RemoteViewModel by viewModels {
         val settingsStore = DataStoreSettingsStore(applicationContext)
         val transportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val transport = OkHttpWebSocketTransport(scope = transportScope)
+        val transport = OkHttpWebSocketTransport(
+            scope = transportScope,
+            vpn = AndroidVpnAccess(applicationContext.getSystemService(ConnectivityManager::class.java)),
+        )
         val discoveryClient = UdpDiscoveryClient()
         RemoteViewModel.factory(
             transport = transport,
@@ -75,11 +80,19 @@ class MainActivity : ComponentActivity() {
         }
         val wifi = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
 
+        val vpnBack = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = viewModel.onVpnAvailable()
+            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = viewModel.onVpnAvailable()
+        }
+        val vpn = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
+
         lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {
                     viewModel.onAppForeground()
                     connectivity.registerNetworkCallback(wifi, wifiBack, Handler(Looper.getMainLooper()))
+                    connectivity.registerNetworkCallback(vpn, vpnBack, Handler(Looper.getMainLooper()))
                 }
 
                 override fun onPause(owner: LifecycleOwner) {
@@ -89,6 +102,7 @@ class MainActivity : ComponentActivity() {
 
                 override fun onStop(owner: LifecycleOwner) {
                     connectivity.unregisterNetworkCallback(wifiBack)
+                    connectivity.unregisterNetworkCallback(vpnBack)
                     // Rotation, theme or fold changes recreate the activity: keep the session.
                     if (!isChangingConfigurations) viewModel.onAppBackground()
                 }
@@ -228,6 +242,8 @@ class MainActivity : ComponentActivity() {
                             onSubmitPin = viewModel::submitPin,
                             onDisconnect = viewModel::disconnect,
                             onDismiss = viewModel::dismissConnectionSheet,
+                            onSelectRoute = viewModel::selectRoute,
+                            onForgetRemote = viewModel::forgetRemote,
                         )
                     }
 

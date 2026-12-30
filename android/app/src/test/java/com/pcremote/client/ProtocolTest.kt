@@ -36,6 +36,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -338,5 +339,13 @@ class ProtocolTest {
             """{"type":"focus","text_input":true,"intent":"maybe"}""",
         ) as FocusMessage
         assertEquals("maybe", future.intent)
+    }
+
+    @Test
+    fun displays_canSwitchDefaultsToAllowed() {
+        fun read(json: String) = ProtocolJson.decodeFromString(ServerMessage.serializer(), json) as
+            com.pcremote.client.protocol.DisplaysMessage
+        assertTrue(read("""{"type":"displays","available":true,"displays":[]}""").canSwitch)
+        assertFalse(read("""{"type":"displays","available":true,"displays":[],"can_switch":false}""").canSwitch)
     }
 }

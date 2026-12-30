@@ -40,11 +40,12 @@ internal fun TopStatusBar(
     displays: DisplayUiState,
     isDisplaysOpen: Boolean,
     onToggleDisplays: () -> Unit,
+    status: String = connectionState.status,
 ) {
     val connected = connectionState is ConnectionState.Connected
     Row(Modifier.height(height).fillMaxWidth().padding(start = 12.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        PcStatus(connectionState, currentHost, onOpenConnectionSheet, Modifier.weight(1f))
+        PcStatus(connectionState, status, currentHost, onOpenConnectionSheet, Modifier.weight(1f))
         // Also with one screen: after "Disconnect from desktop" this is the way back.
         if (connected && (displays.hasList || displays.locked != null)) {
             DisplaysButton(displays, isDisplaysOpen, onToggleDisplays)
@@ -67,23 +68,23 @@ internal fun TopStatusBar(
 }
 
 @Composable
-private fun PcStatus(state: ConnectionState, host: String?, onClick: () -> Unit, modifier: Modifier) {
+private fun PcStatus(state: ConnectionState, status: String, host: String?, onClick: () -> Unit, modifier: Modifier) {
     val measure = widths(Detail)
     BoxWithConstraints(modifier.fillMaxHeight().testTag("connection_status_badge")
         .clickable(role = Role.Button, onClick = onClick)
-        .semantics { contentDescription = listOfNotNull(state.status, host).joinToString(", ") }
+        .semantics { contentDescription = listOfNotNull(status, host).joinToString(", ") }
         .padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
         val showHost = host != null && LocalDensity.current.fontScale <= 1.3f
-        if (showHost || measure(state.status) + 12.dp <= maxWidth) Column {
+        if (showHost || measure(status) + 12.dp <= maxWidth) Column {
             if (showHost) Text(host.orEmpty(), style = Action.copy(lineHeight = Control.lineHeight, fontWeight = FontWeight.SemiBold),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            ConnectionStatus(state, singleLine = true)
+            ConnectionStatus(state, status, singleLine = true)
         } else Icon(when (state) {
             is ConnectionState.Connected -> Icons.Default.CheckCircle
             is ConnectionState.PinRequired -> Icons.Default.Lock
             is ConnectionState.NoPinConfirmation -> Icons.Default.LockOpen
             ConnectionState.ReplacedElsewhere -> Icons.Default.DevicesOther
-            ConnectionState.Disconnected -> Icons.Default.LinkOff
+            ConnectionState.Disconnected, is ConnectionState.RouteFailed -> Icons.Default.LinkOff
             else -> Icons.Default.Sync
         }, null, Modifier.size(20.dp), tint = TextPrimary)
     }

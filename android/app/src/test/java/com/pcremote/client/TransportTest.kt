@@ -1,5 +1,27 @@
 package com.pcremote.client
 
+import okhttp3.Protocol
+import okhttp3.Response
+import kotlin.concurrent.thread
+import javax.net.SocketFactory
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.LinkedBlockingQueue
+import java.net.UnknownHostException
+import java.net.URI
+import java.net.SocketAddress
+import java.net.Socket
+import java.net.ServerSocket
+import java.net.ProxySelector
+import java.net.Proxy
+import java.net.InetSocketAddress
+import java.net.InetAddress
+import com.pcremote.client.data.transport.remoteHostOrNull
+import com.pcremote.client.data.transport.isRemoteAddress
+import com.pcremote.client.data.transport.SharedAddressException
+import com.pcremote.client.data.transport.VpnAccess
+import com.pcremote.client.data.transport.VpnLink
+import com.pcremote.client.data.transport.RouteProblem
+import com.pcremote.client.data.transport.RemoteTarget
 import com.pcremote.client.protocol.ScrollMessage
 import com.pcremote.client.protocol.MouseButtonMessage
 import com.pcremote.client.protocol.MouseButton
@@ -81,9 +103,11 @@ class TransportTest {
             listener.onClosed(this, code, reason)
         }
 
-        fun simulateFailure(t: Throwable = IOException("Connection reset")) {
+        fun simulateFailure(t: Throwable = IOException("Connection reset"), httpCode: Int? = null) {
             isClosed = true
-            listener.onFailure(this, t, null)
+            listener.onFailure(this, t, httpCode?.let {
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(it).message("").build()
+            })
         }
     }
 
@@ -394,7 +418,7 @@ class TransportTest {
 
     @Test
     fun fe04_socketsDisableNagle() {
-        NoDelaySocketFactory.createSocket().use { assertTrue(it.tcpNoDelay) }
+        NoDelaySocketFactory().createSocket().use { assertTrue(it.tcpNoDelay) }
     }
 
     @Test
@@ -513,5 +537,318 @@ class TransportTest {
         assertEquals(ConnectionState.Connecting, transport.connectionState.value)
         connector.latest.receiveServer(HelloMessage(1, "x".repeat(1000), false))
         assertEquals(ConnectionState.Authenticating("x".repeat(64)), transport.connectionState.value)
+    }
+
+    // -- remote route (Tailscale) ---------------------------------------------------------
+
+    private class FakeVpn(
+        var on: Boolean = true,
+        var routes: Boolean = true,
+        var dns: Map<String, List<String>> = emptyMap(),
+        override val socketFactory: SocketFactory = SocketFactory.getDefault(),
+    ) : VpnLink, VpnAccess {
+        var onResolve: () -> Unit = {}
+        override fun current(): VpnLink? = takeIf { on }
+        override fun reaches(ip: String) = routes
+        override fun resolve(name: String): List<InetAddress> {
+            onResolve()
+            return dns[name]?.map(InetAddress::getByName) ?: throw UnknownHostException(name)
+        }
+    }
+
+    private fun TestScope.remoteTransport(home: RecordingConnector, tail: RecordingConnector, vpn: FakeVpn) =
+        OkHttpWebSocketTransport(
+            scope = backgroundScope, clientName = "TestPhone", backoffDispatcher = StandardTestDispatcher(testScheduler),
+            connector = home, clockMs = { testScheduler.currentTime }, vpn = vpn, remoteConnector = { tail },
+        )
+
+    private fun OkHttpWebSocketTransport.problem() = (connectionState.value as? ConnectionState.RouteFailed)?.problem
+
+    private val name = "tv-pc.example.ts.net"
+
+    @Test
+    fun remoteAddresses_areToldApartFromHomeOnes() {
+        for (ip in listOf("100.64.0.1", "100.127.255.255")) assertEquals(ip, remoteHostOrNull(" $ip "))
+        assertEquals(name, remoteHostOrNull("TV-PC.Example.ts.net."))
+        for (bad in listOf("100.63.1.1", "100.128.0.1", "100.064.0.1", "100.64.0", "ts.net", "pc.ts.net", "tv-pc",
+            "192.168.1.5", "fd7a:115c:a1e0::1", "pc.example.ts.net.evil.com", "a b.example.ts.net", "")) {
+            assertNull(bad, remoteHostOrNull(bad))
+        }
+        // Not usable, but not a home address either.
+        for (odd in listOf("fd7a:115c:a1e0::1", "[fd7a:115c:a1e0:ab::1]", "pc.ts.net")) assertTrue(odd, isRemoteAddress(odd))
+        for (home in listOf("192.168.1.5", "10.0.0.2", "tv-pc", "fd00::1", "100.63.1.1")) assertFalse(home, isRemoteAddress(home))
+    }
+
+    @Test
+    fun remote_usesOnlyTheVpnAndTheCheckedAddress() = runTest {
+        val home = RecordingConnector()
+        val tail = RecordingConnector()
+        val vpn = FakeVpn(dns = mapOf(name to listOf("100.101.102.103", "fd7a:115c:a1e0::5")))
+        val transport = remoteTransport(home, tail, vpn)
+        transport.connect(name, 9876, null, RemoteTarget())
+        assertEquals(ConnectionState.Connecting, transport.connectionState.value)
+        testScheduler.runCurrent()
+        assertEquals("http://100.101.102.103:9876/ws", tail.latest.request.url.toString())
+        tail.latest.receiveServer(HelloMessage(1, "TV-PC", true))
+        assertEquals(ConnectionState.PinRequired("TV-PC", null, "100.101.102.103"), transport.connectionState.value)
+
+        // Between showing the PC and the PIN, the name starts to lead elsewhere: the PIN stays here.
+        vpn.dns = mapOf(name to listOf("100.66.6.6"))
+        transport.submitPin("1234")
+        testScheduler.runCurrent()
+        assertEquals(RouteProblem.ADDRESS_CHANGED, transport.problem())
+        assertEquals(1, tail.connections.size)
+
+        vpn.dns = mapOf(name to listOf("100.101.102.103"))
+        transport.submitPin("1234")
+        testScheduler.runCurrent()
+        tail.latest.receiveServer(HelloMessage(1, "TV-PC", true))
+        assertEquals(listOf(AuthMessage("1234", "TestPhone")), tail.latest.sent())
+        tail.latest.receiveServer(AuthOkMessage("s1"))
+        assertEquals(ConnectionState.Connected("TV-PC", "s1", true, remoteIp = "100.101.102.103"), transport.connectionState.value)
+        assertTrue(home.connections.isEmpty())
+        transport.disconnect()
+    }
+
+    @Test
+    fun remote_withoutVpnOpensNothingAndWaitsForIt() = runTest {
+        val home = RecordingConnector()
+        val tail = RecordingConnector()
+        val vpn = FakeVpn(on = false)
+        val transport = remoteTransport(home, tail, vpn)
+        transport.connect("100.101.102.103", 9876, "1234", RemoteTarget("100.101.102.103", "TV-PC"))
+        advance(60_000)
+        assertEquals(RouteProblem.VPN_OFF, transport.problem())
+        vpn.on = true
+        vpn.routes = false // another VPN, or Tailscale without this PC
+        transport.retryRemote()
+        testScheduler.runCurrent()
+        assertEquals(RouteProblem.VPN_OFF, transport.problem())
+        transport.retryNow() // Wi-Fi alone doesn't help
+        assertEquals(RouteProblem.VPN_OFF, transport.problem())
+        assertTrue(home.connections.isEmpty() && tail.connections.isEmpty())
+
+        vpn.routes = true
+        transport.retryRemote()
+        testScheduler.runCurrent()
+        tail.latest.receiveServer(HelloMessage(1, "TV-PC", true))
+        tail.latest.receiveServer(AuthOkMessage("s1"))
+        assertTrue(transport.connectionState.value is ConnectionState.Connected)
+
+        // The VPN drops during the session: again no other way is tried.
+        vpn.on = false
+        tail.latest.simulateFailure()
+        advance(60_000)
+        assertEquals(RouteProblem.VPN_OFF, transport.problem())
+        assertEquals(1, tail.connections.size)
+        transport.disconnect()
+        vpn.on = true
+        transport.retryRemote() // the user stopped it
+        advance(60_000)
+        assertEquals(ConnectionState.Disconnected, transport.connectionState.value)
+        assertTrue(home.connections.isEmpty())
+    }
+
+    @Test
+    fun remote_rejectsUnclearNames() = runTest {
+        val tail = RecordingConnector()
+        val vpn = FakeVpn()
+        val transport = remoteTransport(RecordingConnector(), tail, vpn)
+        for (answer in listOf(emptyList(), listOf("192.168.1.5"), listOf("100.64.0.1", "100.64.0.2"),
+            listOf("100.64.0.1", "8.8.8.8"), listOf("100.64.0.1", "2001:db8::1"), listOf("fd7a:115c:a1e0::5"))) {
+            vpn.dns = mapOf(name to answer)
+            transport.connect(name, 9876, "1234", RemoteTarget())
+            testScheduler.runCurrent()
+            assertEquals("$answer", RouteProblem.NAME_NOT_FOUND, transport.problem())
+        }
+        vpn.dns = emptyMap()
+        transport.connect(name, 9876, "1234", RemoteTarget())
+        testScheduler.runCurrent()
+        assertEquals(RouteProblem.NAME_NOT_FOUND, transport.problem())
+        assertTrue(tail.connections.isEmpty())
+    }
+
+    @Test
+    fun remote_dnsGapDuringASessionIsWaitedOut() = runTest {
+        val tail = RecordingConnector()
+        val vpn = FakeVpn(dns = mapOf(name to listOf("100.64.0.1")))
+        val transport = remoteTransport(RecordingConnector(), tail, vpn)
+        transport.connect(name, 9876, "1234", RemoteTarget("100.64.0.1", "TV-PC"))
+        testScheduler.runCurrent()
+        tail.latest.receiveServer(HelloMessage(1, "TV-PC", true))
+        tail.latest.receiveServer(AuthOkMessage("s1"))
+        vpn.dns = emptyMap()
+        tail.latest.simulateFailure()
+        advance(2_000)
+        assertTrue(transport.connectionState.value is ConnectionState.Reconnecting)
+        vpn.dns = mapOf(name to listOf("100.64.0.9"))
+        advance(10_000)
+        assertEquals(RouteProblem.ADDRESS_CHANGED, transport.problem())
+        assertEquals(1, tail.connections.size)
+    }
+
+    @Test
+    fun remote_refusalStopsButHomeKeepsTrying() = runTest {
+        val home = RecordingConnector()
+        val tail = RecordingConnector()
+        val transport = remoteTransport(home, tail, FakeVpn())
+        transport.connect("100.64.0.1", 9876, "1234", RemoteTarget())
+        testScheduler.runCurrent()
+        tail.latest.simulateFailure(httpCode = 403)
+        advance(60_000)
+        assertEquals(RouteProblem.REFUSED, transport.problem())
+        transport.retryRemote()
+        advance(60_000)
+        assertEquals(1, tail.connections.size)
+
+        transport.connect("192.168.1.5", 9876, null)
+        home.latest.simulateFailure(httpCode = 403)
+        advance(600)
+        assertEquals(2, home.connections.size)
+        transport.disconnect()
+    }
+
+    @Test
+    fun remote_neverGoesOnWithoutPin() = runTest {
+        val tail = RecordingConnector()
+        val transport = remoteTransport(RecordingConnector(), tail, FakeVpn())
+        for (pin in listOf(null, "1234")) {
+            transport.connect("100.64.0.1", 9876, pin, RemoteTarget())
+            testScheduler.runCurrent()
+            val socket = tail.latest
+            socket.receiveServer(HelloMessage(1, "TV-PC", false))
+            socket.receiveServer(AuthOkMessage("s1"))
+            assertEquals(RouteProblem.PIN_OFF, transport.problem())
+            assertTrue(socket.isClosed && socket.sentTexts.isEmpty())
+            transport.acceptNoPin()
+            advance(60_000)
+            assertEquals(RouteProblem.PIN_OFF, transport.problem())
+        }
+        assertEquals(2, tail.connections.size)
+    }
+
+    @Test
+    fun remote_otherPcAtTheAddressGetsNoSavedPin() = runTest {
+        val tail = RecordingConnector()
+        val transport = remoteTransport(RecordingConnector(), tail, FakeVpn())
+        transport.connect("100.64.0.1", 9876, "1234", RemoteTarget("100.64.0.1", "TV-PC"))
+        testScheduler.runCurrent()
+        tail.latest.receiveServer(HelloMessage(1, "OTHER-PC", true))
+        val asked = transport.connectionState.value as ConnectionState.PinRequired
+        assertEquals("OTHER-PC", asked.hostname)
+        assertTrue(asked.errorMessage!!.contains("TV-PC"))
+        assertTrue(tail.latest.sentTexts.isEmpty())
+        transport.submitPin("9999")
+        testScheduler.runCurrent()
+        tail.latest.receiveServer(HelloMessage(1, "OTHER-PC", true))
+        assertEquals(listOf(AuthMessage("9999", "TestPhone")), tail.latest.sent())
+    }
+
+    @Test
+    fun remote_wrongPinAndTakeoverStopLikeAtHome() = runTest {
+        val tail = RecordingConnector()
+        val transport = remoteTransport(RecordingConnector(), tail, FakeVpn())
+        transport.connect("100.64.0.1", 9876, "1234", RemoteTarget())
+        testScheduler.runCurrent()
+        tail.latest.receiveServer(HelloMessage(1, "TV-PC", true))
+        tail.latest.simulateClosed(ProtocolConstants.CLOSE_AUTH_FAILED)
+        transport.retryRemote()
+        advance(60_000)
+        assertTrue(transport.connectionState.value is ConnectionState.PinRequired)
+        transport.connect("100.64.0.1", 9876, "1234", RemoteTarget())
+        testScheduler.runCurrent()
+        tail.latest.simulateClosed(ProtocolConstants.CLOSE_SESSION_REPLACED)
+        transport.retryRemote()
+        advance(60_000)
+        assertEquals(ConnectionState.ReplacedElsewhere, transport.connectionState.value)
+        assertEquals(2, tail.connections.size)
+    }
+
+    @Test
+    fun remote_lateNameAnswerIsIgnored() = runTest {
+        val home = RecordingConnector()
+        val tail = RecordingConnector()
+        val vpn = FakeVpn(dns = mapOf(name to listOf("100.64.0.1")))
+        val transport = remoteTransport(home, tail, vpn)
+        vpn.onResolve = { transport.connect("192.168.1.5", 9876, null) }
+        transport.connect(name, 9876, "1234", RemoteTarget())
+        testScheduler.runCurrent()
+        assertTrue(tail.connections.isEmpty())
+        home.latest.receiveServer(HelloMessage(1, "HOME-PC", false))
+        home.latest.receiveServer(AuthOkMessage("s1"))
+        assertEquals(ConnectionState.Connected("HOME-PC", "s1"), transport.connectionState.value)
+        vpn.onResolve = { transport.disconnect() }
+        transport.connect(name, 9876, "1234", RemoteTarget())
+        testScheduler.runCurrent()
+        assertEquals(ConnectionState.Disconnected, transport.connectionState.value)
+        assertTrue(tail.connections.isEmpty())
+    }
+
+    @Test
+    fun home_neverOpensATailscaleAddress() = runTest {
+        val home = RecordingConnector()
+        val transport = remoteTransport(home, RecordingConnector(), FakeVpn())
+        transport.connect("100.64.0.1", 9876, "1234")
+        assertEquals(RouteProblem.FULL_NAME_NEEDED, transport.problem())
+        assertTrue(home.connections.isEmpty())
+        transport.connect("tv-pc", 9876, "1234") // a short MagicDNS name: found out when it is looked up
+        home.latest.simulateFailure(SharedAddressException("tv-pc"))
+        advance(60_000)
+        assertEquals(RouteProblem.FULL_NAME_NEEDED, transport.problem())
+        assertEquals(1, home.connections.size)
+    }
+
+    @Test
+    fun remoteClient_followsNoRedirectAndUsesNoProxy() {
+        ServerSocket(0, 5, InetAddress.getLoopbackAddress()).use { server ->
+            val asked = LinkedBlockingQueue<String>()
+            thread(isDaemon = true) {
+                while (true) {
+                    val socket = try { server.accept() } catch (_: IOException) { return@thread }
+                    socket.use {
+                        val lines = it.getInputStream().bufferedReader()
+                        val request = StringBuilder()
+                        while (true) request.append(lines.readLine().takeUnless(String?::isNullOrEmpty) ?: break).append('\n')
+                        asked += request.toString()
+                        it.getOutputStream().write(("HTTP/1.1 302 Found\r\nLocation: http://100.64.0.2:9876/ws\r\n" +
+                            "Content-Length: 0\r\nConnection: close\r\n\r\n").toByteArray())
+                    }
+                }
+            }
+            val targets = mutableListOf<InetSocketAddress>()
+            // The "VPN": notes where the app wants to go, and leads to the test server.
+            val vpn = FakeVpn(socketFactory = object : SocketFactory() {
+                override fun createSocket() = object : Socket() {
+                    override fun connect(address: SocketAddress, timeout: Int) {
+                        targets += address as InetSocketAddress
+                        super.connect(server.localSocketAddress, timeout)
+                    }
+                }
+                override fun createSocket(host: String?, port: Int) = error("unused")
+                override fun createSocket(host: String?, port: Int, local: InetAddress?, localPort: Int) = error("unused")
+                override fun createSocket(host: InetAddress?, port: Int) = error("unused")
+                override fun createSocket(host: InetAddress?, port: Int, local: InetAddress?, localPort: Int) = error("unused")
+            })
+            val before = ProxySelector.getDefault()
+            ProxySelector.setDefault(object : ProxySelector() {
+                override fun select(uri: URI) = listOf(Proxy(Proxy.Type.HTTP, server.localSocketAddress))
+                override fun connectFailed(uri: URI?, address: SocketAddress?, e: IOException?) = Unit
+            })
+            try {
+                val failure = LinkedBlockingQueue<Int>()
+                OkHttpWebSocketTransport.defaultConnector(OkHttpWebSocketTransport.remoteOkHttpClient(vpn)).connect(
+                    Request.Builder().url("http://100.64.0.1:9876/ws").build(),
+                    object : WebSocketListener() {
+                        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                            failure += response?.code ?: -1
+                        }
+                    })
+                assertEquals(302, failure.poll(10, TimeUnit.SECONDS))
+            } finally {
+                ProxySelector.setDefault(before)
+            }
+            assertEquals(listOf(InetSocketAddress("100.64.0.1", 9876)), targets)
+            assertTrue(asked.single().startsWith("GET /ws HTTP/1.1")) // a proxy would get the whole URL
+        }
     }
 }

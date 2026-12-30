@@ -1,5 +1,9 @@
 package com.pcremote.client
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import com.pcremote.client.data.transport.RouteProblem
+import com.pcremote.client.data.RemoteEndpoint
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
@@ -306,5 +310,66 @@ class ConnectionSheetTest {
         composeRule.runOnIdle { assertEquals(1, saved.size) }
         slider.performSemanticsAction(SemanticsActions.SetProgress) { it(2f) } // what TalkBack does
         composeRule.runOnIdle { assertEquals(listOf(2f), saved.drop(1)) }
+    }
+
+    private val paired = RemoteEndpoint("tv-pc.example.ts.net", 9876, "2222", "100.101.102.103", "TV-PC")
+
+    @Test
+    fun remote_firstPairingChecksTheAddress() {
+        val sent = mutableListOf<Triple<String, Int, String?>>()
+        composeRule.setContent {
+            PcRemoteTheme {
+                ConnectionSheetContent(UiState(currentHost = "192.168.1.5", localHost = "192.168.1.5"), {},
+                    { h, p, pin -> sent += Triple(h, p, pin) }, {}, {})
+            }
+        }
+        composeRule.onNodeWithTag("route_choice").assertDoesNotExist() // nothing to choose between yet
+        composeRule.onNodeWithTag("remote_access").performScrollTo().performClick()
+        composeRule.onNodeWithTag("btn_forget_remote").assertDoesNotExist()
+        val address = composeRule.onNodeWithTag("remote_host_input")
+        val connect = composeRule.onNodeWithTag("btn_remote_connect")
+        connect.performScrollTo().assertIsNotEnabled()
+        for (bad in listOf("192.168.1.5", "tv-pc", "fd7a:115c:a1e0::1")) {
+            address.performScrollTo().performTextReplacement(bad)
+            composeRule.onNodeWithTag("remote_host_error").performScrollTo().assertIsDisplayed()
+            connect.performScrollTo().assertIsNotEnabled()
+        }
+        for (good in listOf("100.101.102.103:9880", "TV-PC.example.ts.net")) {
+            address.performScrollTo().performTextReplacement(good)
+            connect.performScrollTo().performClick()
+        }
+        assertEquals(listOf(Triple("100.101.102.103", 9880, null), Triple("tv-pc.example.ts.net", 9876, null)), sent)
+    }
+
+    @Test
+    fun remote_showsRouteAddressAndProblem() {
+        val routes = mutableListOf<Boolean>()
+        var forgot = 0
+        var state by mutableStateOf(UiState(connectionState = ConnectionState.Connected("TV-PC", "s1", true, remoteIp = paired.ip),
+            currentHost = paired.host, onRemote = true, remoteIp = paired.ip, remote = paired, localHost = "192.168.1.5"))
+        composeRule.setContent {
+            PcRemoteTheme {
+                ConnectionSheetContent(state, {}, { _, _, _ -> }, {}, {}, onSelectRoute = { routes += it },
+                    onForgetRemote = { forgot++ })
+            }
+        }
+        composeRule.onNodeWithText("Connected · Tailscale").assertIsDisplayed()
+        composeRule.onNodeWithTag("remote_ip").assertTextContains("100.101.102.103", substring = true)
+        composeRule.onNodeWithTag("route_tailscale").assertIsSelected()
+        composeRule.onNodeWithTag("route_local").assertIsNotSelected().performClick()
+        assertEquals(listOf(false), routes)
+        composeRule.onNodeWithTag("remote_access").performScrollTo().performClick()
+        composeRule.onNodeWithTag("btn_forget_remote").performScrollTo().performClick()
+        assertEquals(1, forgot)
+
+        for (problem in RouteProblem.entries) {
+            state = state.copy(connectionState = ConnectionState.RouteFailed(problem), errorMessage = problem.help)
+            composeRule.onNodeWithText(problem.title).assertExists()
+            composeRule.onNodeWithTag("connection_error").assertTextContains(problem.help)
+            composeRule.onNodeWithTag("btn_accept_no_pin").assertDoesNotExist()
+        }
+        // The home address form never fills itself with the remote one.
+        composeRule.onNodeWithTag("manual_connection").performScrollTo().performClick()
+        composeRule.onNodeWithTag("manual_host_input").assertTextContains("192.168.1.5")
     }
 }

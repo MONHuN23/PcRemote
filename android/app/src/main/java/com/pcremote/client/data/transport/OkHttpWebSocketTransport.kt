@@ -31,13 +31,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.net.InetAddress
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 
 fun interface WebSocketConnector {
     fun connect(request: Request, listener: WebSocketListener): WebSocket
@@ -50,6 +54,8 @@ class OkHttpWebSocketTransport(
     private val backoffDelaysMs: List<Long> = DEFAULT_BACKOFF_DELAYS_MS,
     private val connector: WebSocketConnector = defaultConnector(),
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val vpn: VpnAccess = VpnAccess { null },
+    private val remoteConnector: (VpnLink) -> WebSocketConnector = { defaultConnector(remoteOkHttpClient(it)) },
 ) : RemoteTransport {
 
     private val lock = Any()
@@ -65,6 +71,10 @@ class OkHttpWebSocketTransport(
     private var targetHost: String? = null
     private var targetPort: Int = ProtocolConstants.DEFAULT_WS_PORT
     private var targetPin: String? = null
+    /** Null on the home network. Its IP is kept from the first answer on, so retries can't drift elsewhere. */
+    private var targetRemote: RemoteTarget? = null
+    /** Connected since [connect]: a short DNS gap is then waited out. */
+    private var wasConnected: Boolean = false
     private var activeSocket: WebSocket? = null
     private var activeGen: Long = 0L
     private var closedGen: Long = 0L
@@ -79,7 +89,7 @@ class OkHttpWebSocketTransport(
     private var pingSentAtMs: Long? = null
     private var pingJob: Job? = null
 
-    override fun connect(host: String, port: Int, pin: String?) {
+    override fun connect(host: String, port: Int, pin: String?, remote: RemoteTarget?) {
         val oldSocket: WebSocket?
         val gen: Long
         synchronized(lock) {
@@ -94,6 +104,8 @@ class OkHttpWebSocketTransport(
             targetHost = host.trim()
             targetPort = port
             targetPin = pin
+            targetRemote = remote
+            wasConnected = false
             manualDisconnect = false
             reconnectHalted = false
             reconnectAttempt = 0
@@ -102,13 +114,14 @@ class OkHttpWebSocketTransport(
             _connectionState.value = ConnectionState.Connecting
         }
         oldSocket?.close(1000, "Reconnect")
-        openWebSocket(host.trim(), port, gen)
+        open(host.trim(), port, gen)
     }
 
     override fun submitPin(pin: String) {
         val wsToUse: WebSocket?
         val hostToConnect: String?
         val portToConnect: Int
+        val remote: RemoteTarget?
         val jsonPayload: String
         synchronized(lock) {
             targetPin = pin
@@ -117,6 +130,7 @@ class OkHttpWebSocketTransport(
             wsToUse = activeSocket
             hostToConnect = targetHost
             portToConnect = targetPort
+            remote = targetRemote
             if (wsToUse != null) {
                 _connectionState.value = ConnectionState.Authenticating(currentHostname)
             }
@@ -132,7 +146,7 @@ class OkHttpWebSocketTransport(
         }
 
         if (hostToConnect != null) {
-            connect(hostToConnect, portToConnect, pin)
+            connect(hostToConnect, portToConnect, pin, remote)
         }
     }
 
@@ -147,19 +161,27 @@ class OkHttpWebSocketTransport(
         connect(host, port, null)
     }
 
-    override fun retryNow() {
+    override fun retryNow() = retry { it is ConnectionState.Reconnecting }
+
+    override fun retryRemote() = retry {
+        targetRemote != null && (it is ConnectionState.Reconnecting ||
+            it is ConnectionState.RouteFailed && it.problem.retryable)
+    }
+
+    private fun retry(worthIt: (ConnectionState) -> Boolean) {
         val host: String
         val port: Int
         val gen: Long
         synchronized(lock) {
-            if (_connectionState.value !is ConnectionState.Reconnecting) return
+            if (manualDisconnect || !worthIt(_connectionState.value)) return
+            reconnectHalted = false
             host = targetHost ?: return
             port = targetPort
             reconnectJob?.cancel()
             reconnectAttempt = 0
             gen = beginAttemptLocked(activeGen) ?: return
         }
-        openWebSocket(host, port, gen)
+        open(host, port, gen)
     }
 
     override fun disconnect(expectedSession: String?) {
@@ -198,7 +220,38 @@ class OkHttpWebSocketTransport(
         return socket.send(encoded)
     }
 
-    private fun openWebSocket(host: String, port: Int, gen: Long) {
+    private fun open(host: String, port: Int, gen: Long) {
+        val remote = synchronized(lock) { if (activeGen != gen) return else targetRemote }
+        if (remote == null) {
+            if (!isRemoteAddress(host)) return openWebSocket(host, port, gen, connector)
+            return synchronized(lock) { if (activeGen == gen) failRouteLocked(RouteProblem.FULL_NAME_NEEDED) }
+        }
+        scope.launch(backoffDispatcher) {
+            when (val route = findRemoteRoute(vpn.current(), host, remote)) {
+                is RouteResult.Failed -> synchronized(lock) {
+                    if (activeGen != gen || manualDisconnect) return@launch
+                    if (route.problem == RouteProblem.NAME_NOT_FOUND && wasConnected) scheduleReconnectLocked()
+                    else failRouteLocked(route.problem)
+                }
+                is RouteResult.Found -> {
+                    synchronized(lock) {
+                        if (activeGen != gen || manualDisconnect) return@launch
+                        targetRemote = remote.copy(ip = route.ip)
+                    }
+                    openWebSocket(route.ip, port, gen, remoteConnector(route.link))
+                }
+            }
+        }
+    }
+
+    private fun failRouteLocked(problem: RouteProblem) {
+        reconnectHalted = true
+        reconnectJob?.cancel()
+        reconnectJob = null
+        _connectionState.value = ConnectionState.RouteFailed(problem)
+    }
+
+    private fun openWebSocket(host: String, port: Int, gen: Long, connector: WebSocketConnector) {
         val url = wsUrlOrNull(host, port)
         if (url == null) { // never throw on the UI thread: a bad address is just "not connected"
             synchronized(lock) {
@@ -280,7 +333,7 @@ class OkHttpWebSocketTransport(
             delay(delayMs)
             val nextGen = synchronized(lock) { beginAttemptLocked(scheduledGen) }
             if (nextGen != null) {
-                openWebSocket(host, port, nextGen)
+                open(host, port, nextGen)
             }
         }
     }
@@ -318,7 +371,13 @@ class OkHttpWebSocketTransport(
                     is HelloMessage -> {
                         requiresPin = msg.authRequired
                         currentHostname = msg.hostname
-                        if (!msg.authRequired && !targetPin.isNullOrBlank()) {
+                        val remote = targetRemote
+                        if (remote != null && !msg.authRequired) {
+                            activeGen += 1L // ignores the auth_ok that follows at once
+                            activeSocket = null
+                            failRouteLocked(RouteProblem.PIN_OFF)
+                            socketToCloseForPin = webSocket
+                        } else if (!msg.authRequired && !targetPin.isNullOrBlank()) {
                             reconnectHalted = true
                             activeGen += 1L // ignores the auth_ok that follows at once
                             activeSocket = null
@@ -327,7 +386,9 @@ class OkHttpWebSocketTransport(
                         } else if (!msg.authRequired) {
                             targetPin = null
                             _connectionState.value = ConnectionState.Authenticating(msg.hostname)
-                        } else if (!targetPin.isNullOrBlank()) {
+                        } else if (!targetPin.isNullOrBlank() &&
+                            (remote?.hostname == null || remote.hostname == msg.hostname)
+                        ) {
                             _connectionState.value = ConnectionState.Authenticating(msg.hostname)
                             authPayloadToSend = ProtocolJson.encodeToString(
                                 ClientMessage.serializer(),
@@ -337,9 +398,13 @@ class OkHttpWebSocketTransport(
                             reconnectHalted = true
                             activeGen += 1L
                             activeSocket = null
+                            // From here the user decides about this name, not the one saved before.
+                            targetRemote = remote?.copy(hostname = msg.hostname)
                             _connectionState.value = ConnectionState.PinRequired(
                                 hostname = msg.hostname,
-                                errorMessage = null,
+                                errorMessage = if (targetPin.isNullOrBlank()) null else
+                                    "This address used to be ${remote?.hostname}. Enter the PIN only if this is your PC.",
+                                remoteIp = remote?.ip,
                             )
                             socketToCloseForPin = webSocket
                         }
@@ -355,6 +420,7 @@ class OkHttpWebSocketTransport(
                             _connectionState.value = ConnectionState.PinRequired(
                                 hostname = currentHostname,
                                 errorMessage = msg.message,
+                                remoteIp = targetRemote?.ip,
                             )
                         }
                     }
@@ -364,11 +430,14 @@ class OkHttpWebSocketTransport(
                         reconnectAttempt = 0
                         lastAuthErrorMessage = null
                         reconnectHalted = false
+                        wasConnected = true
+                        targetRemote = targetRemote?.copy(hostname = currentHostname)
                         _connectionState.value = ConnectionState.Connected(
                             hostname = currentHostname,
                             sessionId = msg.sessionId,
                             pinAuthenticated = requiresPin,
                             clipboardText = requiresPin && msg.clipboardText,
+                            remoteIp = targetRemote?.ip,
                         )
                         startPingLocked(webSocket)
                     }
@@ -421,6 +490,7 @@ class OkHttpWebSocketTransport(
                         _connectionState.value = ConnectionState.PinRequired(
                             hostname = currentHostname,
                             errorMessage = lastAuthErrorMessage ?: "Authentication failed",
+                            remoteIp = targetRemote?.ip,
                         )
                     }
 
@@ -447,7 +517,11 @@ class OkHttpWebSocketTransport(
                 activeSocket = null
                 stopPingLocked()
                 if (manualDisconnect || reconnectHalted) return
-                scheduleReconnectLocked()
+                when {
+                    targetRemote != null && response?.code == 403 -> failRouteLocked(RouteProblem.REFUSED)
+                    t is SharedAddressException -> failRouteLocked(RouteProblem.FULL_NAME_NEEDED)
+                    else -> scheduleReconnectLocked()
+                }
             }
         }
     }
@@ -477,9 +551,21 @@ class OkHttpWebSocketTransport(
 
         fun defaultOkHttpClient(): OkHttpClient =
             OkHttpClient.Builder()
-                .socketFactory(NoDelaySocketFactory)
+                .socketFactory(NoDelaySocketFactory())
                 .connectTimeout(3, TimeUnit.SECONDS)
                 .pingInterval(15, TimeUnit.SECONDS)
+                // The home network path stays there: Tailscale addresses have their own route.
+                .dns(HomeDns)
+                .build()
+
+        /** Only through [link], straight to the address that was checked: no proxy, no redirects. */
+        fun remoteOkHttpClient(link: VpnLink): OkHttpClient =
+            defaultOkHttpClient().newBuilder()
+                .socketFactory(NoDelaySocketFactory(link.socketFactory))
+                .proxy(Proxy.NO_PROXY)
+                .dns(Dns.SYSTEM)
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .build()
 
         fun defaultConnector(client: OkHttpClient = defaultOkHttpClient()): WebSocketConnector =
@@ -487,9 +573,16 @@ class OkHttpWebSocketTransport(
     }
 }
 
+private object HomeDns : Dns {
+    override fun lookup(hostname: String): List<InetAddress> =
+        Dns.SYSTEM.lookup(hostname).filterNot { isRemoteAddress(it.hostAddress.orEmpty()) }
+            .ifEmpty { throw SharedAddressException(hostname) }
+}
+
 /** OkHttp leaves Nagle on; small move frames then wait for the previous ACK. */
-internal object NoDelaySocketFactory : javax.net.SocketFactory() {
-    private val delegate = getDefault()
+internal class NoDelaySocketFactory(
+    private val delegate: SocketFactory = getDefault(),
+) : SocketFactory() {
     private fun java.net.Socket.noDelay() = apply { tcpNoDelay = true }
     override fun createSocket() = delegate.createSocket().noDelay()
     override fun createSocket(host: String?, port: Int) = delegate.createSocket(host, port).noDelay()

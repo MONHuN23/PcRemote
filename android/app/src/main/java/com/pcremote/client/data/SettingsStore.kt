@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.pcremote.client.data.transport.isRemoteAddress
 import com.pcremote.client.protocol.KeyboardPopupMode
 import com.pcremote.client.protocol.ProtocolConstants
 import kotlinx.coroutines.flow.Flow
@@ -45,12 +46,26 @@ enum class MediaVolumeTarget {
 /** The button at the end of the quick row on the touchpad. */
 enum class LastButton { DOUBLE_CLICK, ZOOM }
 
+/** The PC paired over Tailscale. Its PIN is only ever sent to [ip], and never to the home address. */
+data class RemoteEndpoint(
+    /** What the user entered: a 100.x.y.z address or a full MagicDNS name. */
+    val host: String,
+    val port: Int,
+    val pin: String,
+    /** The address [host] led to when the PIN was accepted. */
+    val ip: String,
+    val hostname: String? = null,
+)
+
 data class AppSettings(
     val lastHost: String? = null,
     /** Name the PC at [lastHost] gave, to find it again at a new address. */
     val lastHostname: String? = null,
     val lastPort: Int = ProtocolConstants.DEFAULT_WS_PORT,
     val savedPin: String? = null,
+    val remote: RemoteEndpoint? = null,
+    /** The last connection used [remote]. */
+    val useRemote: Boolean = false,
     val shortcuts: List<KeyboardShortcut> = KeyboardShortcut.defaults,
     val gestures: GesturePreferences = GesturePreferences(),
     val dragLockEnabled: Boolean = lastHost.isNullOrBlank(),
@@ -73,6 +88,9 @@ private fun parseMediaVolumeTarget(name: String?): MediaVolumeTarget =
 interface SettingsStore {
     val settings: Flow<AppSettings>
     suspend fun saveLastHost(host: String, port: Int, pin: String? = null, hostname: String? = null)
+    /** Leaves the home address and its PIN alone. */
+    suspend fun saveRemote(value: RemoteEndpoint)
+    suspend fun forgetRemote()
     suspend fun saveShortcuts(value: List<KeyboardShortcut>)
     suspend fun saveGestures(value: GesturePreferences)
     suspend fun saveDragLock(enabled: Boolean)
@@ -104,6 +122,12 @@ class DataStoreSettingsStore(
         val LAST_HOSTNAME = stringPreferencesKey("last_hostname")
         val LAST_PORT = intPreferencesKey("last_port")
         val SAVED_PIN = stringPreferencesKey("saved_pin")
+        val REMOTE_HOST = stringPreferencesKey("remote_host")
+        val REMOTE_PORT = intPreferencesKey("remote_port")
+        val REMOTE_PIN = stringPreferencesKey("remote_pin")
+        val REMOTE_IP = stringPreferencesKey("remote_ip")
+        val REMOTE_HOSTNAME = stringPreferencesKey("remote_hostname")
+        val USE_REMOTE = booleanPreferencesKey("use_remote")
         val SENSITIVITY = floatPreferencesKey("sensitivity")
         val SCROLL_SPEED = floatPreferencesKey("scroll_speed")
         val NATURAL_SCROLL = booleanPreferencesKey("natural_scroll")
@@ -127,6 +151,8 @@ class DataStoreSettingsStore(
             dragLockEnabled = prefs[Keys.DRAG_LOCK] ?: prefs[Keys.LAST_HOST].isNullOrBlank(),
             lastPort = prefs[Keys.LAST_PORT] ?: ProtocolConstants.DEFAULT_WS_PORT,
             savedPin = prefs[Keys.SAVED_PIN],
+            remote = remoteEndpoint(prefs),
+            useRemote = prefs[Keys.USE_REMOTE] ?: false,
             sensitivity = sanitizeUiScale(prefs[Keys.SENSITIVITY] ?: 1.0f),
             scrollSpeed = sanitizeUiScale(prefs[Keys.SCROLL_SPEED] ?: 1.0f),
             naturalScroll = prefs[Keys.NATURAL_SCROLL] ?: true,
@@ -146,6 +172,40 @@ class DataStoreSettingsStore(
             prefs[Keys.LAST_PORT] = port
             if (pin != null) prefs[Keys.SAVED_PIN] = pin else prefs.remove(Keys.SAVED_PIN)
             if (hostname != null) prefs[Keys.LAST_HOSTNAME] = hostname else prefs.remove(Keys.LAST_HOSTNAME)
+            prefs[Keys.USE_REMOTE] = false
+        }
+    }
+
+    private fun remoteEndpoint(prefs: Preferences): RemoteEndpoint? {
+        return RemoteEndpoint(
+            host = prefs[Keys.REMOTE_HOST] ?: return null,
+            port = prefs[Keys.REMOTE_PORT] ?: return null,
+            pin = prefs[Keys.REMOTE_PIN] ?: return null,
+            ip = prefs[Keys.REMOTE_IP] ?: return null,
+            hostname = prefs[Keys.REMOTE_HOSTNAME],
+        )
+    }
+
+    override suspend fun saveRemote(value: RemoteEndpoint) {
+        context.pcRemoteDataStore.edit { prefs ->
+            prefs[Keys.REMOTE_HOST] = value.host
+            prefs[Keys.REMOTE_PORT] = value.port
+            prefs[Keys.REMOTE_PIN] = value.pin
+            prefs[Keys.REMOTE_IP] = value.ip
+            if (value.hostname != null) prefs[Keys.REMOTE_HOSTNAME] = value.hostname else prefs.remove(Keys.REMOTE_HOSTNAME)
+            prefs[Keys.USE_REMOTE] = true
+            // Older versions kept a Tailscale address in the place of the home address.
+            if (prefs[Keys.LAST_HOST]?.let(::isRemoteAddress) == true) {
+                prefs[Keys.DRAG_LOCK] = prefs[Keys.DRAG_LOCK] ?: false
+                listOf(Keys.LAST_HOST, Keys.LAST_HOSTNAME, Keys.LAST_PORT, Keys.SAVED_PIN).forEach { prefs.remove(it) }
+            }
+        }
+    }
+
+    override suspend fun forgetRemote() {
+        context.pcRemoteDataStore.edit { prefs ->
+            listOf(Keys.REMOTE_HOST, Keys.REMOTE_PORT, Keys.REMOTE_PIN, Keys.REMOTE_IP, Keys.REMOTE_HOSTNAME,
+                Keys.USE_REMOTE).forEach { prefs.remove(it) }
         }
     }
 
@@ -240,8 +300,23 @@ class InMemorySettingsStore(
                 lastPort = port,
                 savedPin = pin,
                 lastHostname = hostname,
+                useRemote = false,
             )
         }
+    }
+
+    override suspend fun saveRemote(value: RemoteEndpoint) {
+        state.update { curr ->
+            val home = if (curr.lastHost?.let(::isRemoteAddress) == true) {
+                curr.copy(lastHost = null, lastHostname = null, savedPin = null,
+                    lastPort = ProtocolConstants.DEFAULT_WS_PORT)
+            } else curr
+            home.copy(remote = value, useRemote = true)
+        }
+    }
+
+    override suspend fun forgetRemote() {
+        state.update { it.copy(remote = null, useRemote = false) }
     }
 
     override suspend fun saveDragLock(enabled: Boolean) {

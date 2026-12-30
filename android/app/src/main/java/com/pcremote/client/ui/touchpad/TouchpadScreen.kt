@@ -217,6 +217,7 @@ fun TouchpadScreen(
                 displays = uiState.displays,
                 isDisplaysOpen = uiState.isDisplaySheetOpen,
                 onToggleDisplays = onToggleDisplays,
+                status = uiState.status,
             )
             Row(Modifier.weight(1f).fillMaxWidth()) {
             Surface(

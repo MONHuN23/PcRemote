@@ -9,10 +9,14 @@ import com.pcremote.client.data.AppSettings
 import com.pcremote.client.data.DiscoveredHost
 import com.pcremote.client.data.LastButton
 import com.pcremote.client.data.MediaVolumeTarget
+import com.pcremote.client.data.RemoteEndpoint
 import com.pcremote.client.data.SettingsStore
 import com.pcremote.client.data.UdpDiscoveryClient
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.RemoteTransport
+import com.pcremote.client.data.transport.RemoteTarget
+import com.pcremote.client.data.transport.isRemoteAddress
+import com.pcremote.client.data.transport.remoteHostOrNull
 import com.pcremote.client.data.transport.wsUrlOrNull
 import com.pcremote.client.protocol.BrowserTab
 import com.pcremote.client.protocol.ClientMessage
@@ -108,6 +112,8 @@ data class DisplayUiState(
     val loading: Boolean = false,
     /** Left to right, as Windows arranges them. */
     val displays: List<DisplayInfo> = emptyList(),
+    /** False when the PC refuses layout changes on this connection (over Tailscale). */
+    val canSwitch: Boolean = true,
     /** Display the cursor is locked to (phone moves can't leave it); null = free. */
     val locked: String? = null,
     /** Result of the last display command. */
@@ -142,6 +148,15 @@ data class UiState(
     val connectionState: ConnectionState = ConnectionState.Disconnected,
     val currentHost: String? = null,
     val currentPort: Int = ProtocolConstants.DEFAULT_WS_PORT,
+    /** [currentHost] is a Tailscale address, used through the VPN only. */
+    val onRemote: Boolean = false,
+    /** The address behind a remote [currentHost], once known. */
+    val remoteIp: String? = null,
+    /** The saved home network PC. */
+    val localHost: String? = null,
+    val localPort: Int = ProtocolConstants.DEFAULT_WS_PORT,
+    /** The PC paired over Tailscale. */
+    val remote: RemoteEndpoint? = null,
     val discoveredHosts: List<DiscoveredHost> = emptyList(),
     val isScanning: Boolean = false,
     val scanFailed: Boolean = false,
@@ -208,7 +223,10 @@ class RemoteViewModel(
     val videoFeedback = _videoFeedback.asSharedFlow()
 
     private var latestSettings: AppSettings = AppSettings()
+    /** The PIN for the current endpoint; never carried over to another one. */
     private var candidatePin: String? = null
+    /** Set while the current endpoint is a remote one: which PC has to answer there. */
+    private var remoteTarget: RemoteTarget? = null
     var resetPad: ((Boolean) -> Unit)? = null
     var protectDraft = false
     private var locked = false
@@ -330,13 +348,20 @@ class RemoteViewModel(
                         dragLockEnabled = settings.dragLockEnabled,
                         mediaVolumeTarget = settings.mediaVolumeTarget,
                         lastButton = settings.lastButton,
+                        localHost = settings.lastHost?.takeUnless { it.isBlank() || isRemoteAddress(it) },
+                        localPort = settings.lastPort,
+                        remote = settings.remote,
                     )
                 }
                 if (!initialSettingsHandled) {
                     initialSettingsHandled = true
-                    if (!settings.lastHost.isNullOrBlank()) {
+                    val remote = settings.remote
+                    if (remote != null && (settings.useRemote || settings.lastHost.isNullOrBlank())) {
                         _uiState.update { it.copy(isConnectionSheetOpen = false) }
-                        connectToHost(settings.lastHost, settings.lastPort, settings.savedPin)
+                        connectToHost(remote.host, remote.port)
+                    } else if (!settings.lastHost.isNullOrBlank()) {
+                        _uiState.update { it.copy(isConnectionSheetOpen = false) }
+                        connectToHost(settings.lastHost, settings.lastPort)
                     } else {
                         _uiState.update { it.copy(isConnectionSheetOpen = true, isSettingsSheetOpen = false) }
                         discoverHosts()
@@ -382,7 +407,12 @@ class RemoteViewModel(
                     switchTimeout?.cancel()
                     lateAnswer = false
                 }
-                if (newState is ConnectionState.PinRequired) candidatePin = null
+                if (newState is ConnectionState.PinRequired) {
+                    candidatePin = null
+                    // The PC the user is about to enter the PIN for.
+                    remoteTarget = remoteTarget?.let { it.copy(newState.remoteIp ?: it.ip, newState.hostname ?: it.hostname) }
+                }
+                if (connected != null) remoteTarget = remoteTarget?.copy(ip = connected.remoteIp, hostname = connected.hostname)
                 previousConnectionState = newState
 
                 _uiState.update { state ->
@@ -392,6 +422,16 @@ class RemoteViewModel(
                             isConnectionSheetOpen = true,
                             isSettingsSheetOpen = false,
                             errorMessage = newState.errorMessage,
+                            remoteIp = newState.remoteIp,
+                        )
+
+                        is ConnectionState.RouteFailed -> state.copy(
+                            connectionState = newState,
+                            isConnectionSheetOpen = true,
+                            isSettingsSheetOpen = false,
+                            errorMessage = newState.problem.help,
+                            pcTextFieldFocused = false,
+                            displays = state.displays.copy(locked = null, displays = reportedDisplays),
                         )
 
                         // The saved PIN stays until the user agrees to go on without it.
@@ -407,6 +447,7 @@ class RemoteViewModel(
                             isConnectionSheetOpen = false,
                             errorMessage = null,
                             movedHost = null,
+                            remoteIp = newState.remoteIp,
                         )
 
                         is ConnectionState.ReplacedElsewhere -> state.copy(
@@ -436,8 +477,12 @@ class RemoteViewModel(
                     if (!newState.pinAuthenticated) candidatePin = null
                     val target = _uiState.value
                     val verified = candidatePin
-                    target.currentHost?.let { host ->
+                    val ip = newState.remoteIp
+                    if (remoteTarget == null) target.currentHost?.let { host ->
                         launch { settingsStore.saveLastHost(host, target.currentPort, verified, newState.hostname) }
+                    } else if (target.currentHost != null && verified != null && ip != null) {
+                        val endpoint = RemoteEndpoint(target.currentHost, target.currentPort, verified, ip, newState.hostname)
+                        launch { settingsStore.saveRemote(endpoint) }
                     }
                     sendTransportMessage(currentConfig())
                     // Ask for the PC's displays once: the top bar shows a Displays button for 2+.
@@ -457,6 +502,7 @@ class RemoteViewModel(
      * A name is easy to fake, so the user decides, and the saved PIN never goes to the new address.
      */
     private fun findMovedPc() {
+        if (remoteTarget != null) return
         val host = _uiState.value.currentHost
         val port = _uiState.value.currentPort
         val name = latestSettings.lastHostname
@@ -464,7 +510,7 @@ class RemoteViewModel(
         findMovedJob?.cancel()
         findMovedJob = viewModelScope.launch {
             val hosts = try {
-                discoverHostsFn()
+                homePcs()
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
@@ -605,7 +651,9 @@ class RemoteViewModel(
         val activeOrRetrying = current is ConnectionState.Connected ||
             current is ConnectionState.Connecting ||
             current is ConnectionState.Authenticating ||
-            current is ConnectionState.Reconnecting
+            current is ConnectionState.Reconnecting ||
+            // The user may be on the way to the Tailscale app: try again when they come back.
+            (current is ConnectionState.RouteFailed && current.problem.retryable)
         if (activeOrRetrying) {
             wasPausedByLifecycle = true
             transport.disconnect()
@@ -624,14 +672,19 @@ class RemoteViewModel(
     /** Wi-Fi is back: don't sit out the rest of the reconnect wait. */
     fun onNetworkAvailable() = transport.retryNow()
 
+    /** The VPN came up or changed. */
+    fun onVpnAvailable() = transport.retryRemote()
+
     fun acceptNoPin() = transport.acceptNoPin()
+
+    private suspend fun homePcs() = discoverHostsFn().filterNot { isRemoteAddress(it.host) }
 
     fun discoverHosts() {
         discoverJob?.cancel()
         _uiState.update { it.copy(isScanning = true, scanFailed = false) }
         discoverJob = viewModelScope.launch {
             try {
-                val hosts = discoverHostsFn()
+                val hosts = homePcs()
                 _uiState.update { it.copy(discoveredHosts = hosts, isScanning = false) }
             } catch (ce: CancellationException) {
                 throw ce
@@ -641,12 +694,18 @@ class RemoteViewModel(
         }
     }
 
+    /** [host] decides the route: Tailscale addresses go through the VPN only, all others through the home network. */
     fun connectToHost(
         host: String,
         port: Int = ProtocolConstants.DEFAULT_WS_PORT,
         pin: String? = null,
     ) {
-        val trimmedHost = host.trim()
+        val remote = isRemoteAddress(host)
+        val trimmedHost = if (remote) remoteHostOrNull(host).orEmpty() else host.trim()
+        if (remote && trimmedHost.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Enter the PC's 100.x.y.z address or its full name ending in .ts.net") }
+            return
+        }
         if (port !in 1..65535 || wsUrlOrNull(trimmedHost, port) == null) {
             _uiState.update { it.copy(errorMessage = "Enter a valid host and port (1-65535)") }
             return
@@ -656,7 +715,9 @@ class RemoteViewModel(
         leaveContext()
         val previous = _uiState.value
         val switching = previous.currentHost != trimmedHost || previous.currentPort != port
-        candidatePin = explicitPin ?: latestSettings.savedPin?.takeIf {
+        val paired = latestSettings.remote?.takeIf { remote && it.host == trimmedHost && it.port == port }
+        remoteTarget = if (remote) RemoteTarget(paired?.ip, paired?.hostname) else null
+        candidatePin = explicitPin ?: if (remote) paired?.pin else latestSettings.savedPin?.takeIf {
             latestSettings.lastHost?.trim() == trimmedHost && latestSettings.lastPort == port
         }
         if (switching) {
@@ -674,12 +735,35 @@ class RemoteViewModel(
             it.copy(
                 currentHost = trimmedHost,
                 currentPort = port,
+                onRemote = remote,
+                remoteIp = paired?.ip,
                 errorMessage = null,
                 movedHost = null,
             )
         }
 
-        transport.connect(trimmedHost, port, candidatePin)
+        transport.connect(trimmedHost, port, candidatePin, remoteTarget)
+    }
+
+    /** Switches between the saved home network PC and the one paired over Tailscale. */
+    fun selectRoute(remote: Boolean) {
+        val state = _uiState.value
+        if (state.onRemote == remote && state.currentHost != null) return
+        if (remote) state.remote?.let { connectToHost(it.host, it.port) }
+        else state.localHost?.let { connectToHost(it, state.localPort) }
+    }
+
+    fun forgetRemote() {
+        if (remoteTarget != null) {
+            disconnect()
+            remoteTarget = null
+            candidatePin = latestSettings.savedPin.takeIf { _uiState.value.localHost != null }
+            _uiState.update {
+                it.copy(currentHost = it.localHost, currentPort = it.localPort, onRemote = false, remoteIp = null,
+                    errorMessage = null, media = MediaUiState(), displays = DisplayUiState())
+            }
+        }
+        viewModelScope.launch { settingsStore.forgetRemote() }
     }
 
     fun submitPin(pin: String) {
@@ -708,10 +792,10 @@ class RemoteViewModel(
     fun reconnect() {
         wasPausedByLifecycle = false
         leaveContext()
-        val host = _uiState.value.currentHost ?: latestSettings.lastHost
+        val host = _uiState.value.currentHost
         val port = _uiState.value.currentPort
         if (!host.isNullOrBlank()) {
-            transport.connect(host, port, candidatePin)
+            transport.connect(host, port, candidatePin, remoteTarget)
         } else {
             openConnectionSheet()
         }
@@ -1188,7 +1272,7 @@ class RemoteViewModel(
     /** Switch the Windows display setup; the PC reverts it unless [confirmDisplayChange] follows. */
     fun switchDisplays(action: String, id: String? = null): Boolean {
         val d = _uiState.value.displays
-        if (!d.supported || !d.available || d.pendingRevertSeconds != null || d.switching != null) return false
+        if (!d.supported || !d.available || !d.canSwitch || d.pendingRevertSeconds != null || d.switching != null) return false
         if (!sendTransportMessage(SetDisplayConfigMessage(action, id))) return false
         lateAnswer = false
         _uiState.update { it.copy(displays = it.displays.copy(switching = action, lastResult = null, lastDetail = null)) }
@@ -1290,6 +1374,7 @@ class RemoteViewModel(
                 displays = it.displays.copy(
                     supported = true,
                     available = msg.available,
+                    canSwitch = msg.canSwitch,
                     loading = false,
                     displays = reportedDisplays,
                     locked = msg.locked,

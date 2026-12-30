@@ -217,6 +217,8 @@ class AdversarialRegressionTest {
         val store = object : SettingsStore {
             override val settings: Flow<AppSettings> = delayedSettings
             override suspend fun saveLastHost(host: String, port: Int, pin: String?, hostname: String?) = Unit
+            override suspend fun saveRemote(value: com.pcremote.client.data.RemoteEndpoint) = Unit
+            override suspend fun forgetRemote() = Unit
             override suspend fun saveShortcuts(value: List<KeyboardShortcut>) = Unit
             override suspend fun saveGestures(value: GesturePreferences) = Unit
             override suspend fun saveDragLock(enabled: Boolean) = Unit

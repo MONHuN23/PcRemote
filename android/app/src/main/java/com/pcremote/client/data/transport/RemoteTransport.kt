@@ -14,23 +14,33 @@ sealed interface ConnectionState {
         val sessionId: String,
         val pinAuthenticated: Boolean = false,
         val clipboardText: Boolean = false,
+        /** The checked address of a remote route; null on the home network. */
+        val remoteIp: String? = null,
     ) : ConnectionState
-    data class PinRequired(val hostname: String? = null, val errorMessage: String? = null) : ConnectionState
+    data class PinRequired(
+        val hostname: String? = null,
+        val errorMessage: String? = null,
+        val remoteIp: String? = null,
+    ) : ConnectionState
     /** A PC we have a PIN for says it needs none: nothing is sent until the user agrees. */
     data class NoPinConfirmation(val hostname: String? = null) : ConnectionState
     data object ReplacedElsewhere : ConnectionState
     data class Reconnecting(val attempt: Int) : ConnectionState
+    data class RouteFailed(val problem: RouteProblem) : ConnectionState
 }
 
 interface RemoteTransport {
     val connectionState: StateFlow<ConnectionState>
     val incomingMessages: Flow<ServerMessage>
-    fun connect(host: String, port: Int, pin: String?)
+    /** [remote] is null on the home network; otherwise the connection may only use the VPN. */
+    fun connect(host: String, port: Int, pin: String?, remote: RemoteTarget? = null)
     fun submitPin(pin: String)
     /** Answer to [ConnectionState.NoPinConfirmation]: connect without a PIN. */
     fun acceptNoPin()
     /** The network is back: end a reconnect wait early. Does nothing in any other state. */
     fun retryNow() {}
+    /** The VPN is (back) on: like [retryNow] for a remote route, also after it failed without one. */
+    fun retryRemote() {}
     fun disconnect(expectedSession: String? = null)
     fun send(message: ClientMessage, expectedSession: String? = null): Boolean
 }
