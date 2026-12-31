@@ -41,9 +41,10 @@ internal fun AppOutcome(state: AppsUiState) {
 internal fun AppsPanel(
     state: AppsUiState, displays: DisplayUiState, onOpen: (app: AppInfo, display: String?, start: Boolean) -> Unit,
     onFavorites: () -> Unit, onRefresh: () -> Unit, windows: WindowListUiState = WindowListUiState(), onWindows: (AppInfo) -> Unit = {},
+    /** The destination display, which outlives a look at the windows. */
+    chosen: String? = null, onChosen: (String?) -> Unit = {},
 ) {
     var askedFor by rememberSaveable { mutableStateOf<String?>(null) }
-    var chosen by rememberSaveable { mutableStateOf<String?>(null) }
     AppOutcome(state)
     if (state.allowed != true) {
         Hint("The PC doesn’t allow opening apps yet. In the PcRemote window on the PC, turn on Require PIN, then open Approved apps.",
@@ -59,7 +60,7 @@ internal fun AppsPanel(
     val places = displays.displays.takeIf { windows.canAct == true && it.size > 1 }.orEmpty()
     val target = places.find { it.id == chosen }
     if (places.isNotEmpty()) SelectField("Destination display", target, listOf(null) + places,
-        { displays.numbered(it?.id) ?: "Default position" }, "apps_display", none = "Default position") { chosen = it?.id }
+        { displays.numbered(it?.id) ?: "Default position" }, "apps_display", none = "Default position") { onChosen(it?.id) }
     OnThisPhone {
         Entry("Favorites", "${state.pinned} of $MAX_FAVORITES pinned", Glyphs.Star, "apps_favorites", click = onFavorites)
     }
@@ -78,11 +79,13 @@ internal fun AppsPanel(
             running -> listOfNotNull("Running", displays.displays.find { it.id == app.displayId }?.label).joinToString(" · ")
             else -> "Launch"
         }
-        // Bringing a window forward changes nothing on the PC; a start does. An older PC may start what was just closed.
+        // Bringing a window forward changes nothing on the PC; a start does. An older PC, a project and Sound settings know
+        // only one way to open.
         val open = {
             if (!state.canOpen) Unit
             else if (listed && count != null && count > 1) onWindows(app)
             else if (app.canSwitch && (running || unsure)) onOpen(app, target?.id, false)
+            else if (running) onOpen(app, null, true)
             else askedFor = app.id
         }
         if (listed && (running || unsure)) Paired(

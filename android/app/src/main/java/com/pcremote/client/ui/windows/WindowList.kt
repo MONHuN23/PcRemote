@@ -212,9 +212,8 @@ internal class WindowListLink(
         wait?.cancel()
         skipChoice = false
         pick.clear()
-        val inside = view == WindowView.APP || view == WindowView.ONE || state().app != null
         update(WindowListUiState(allowed, state().byDisplay, canAct = canAct))
-        if (inside) leave()
+        leave()
     }
 
     private fun later(ms: Long, then: () -> Unit) {

@@ -184,21 +184,16 @@ class MockupMatchTest {
         assertTrue(model.uiState.value.saved.isEmpty())
     }
 
+    /** Only a PC that knows which window it is can place one. Then the phone never moves what is in front instead. */
     @Test
-    fun anAppGoesToTheChosenDisplayOnlyWhenItIsInFront() {
+    fun aPcWithoutWindowActionsOffersNoDestination() {
         press("btn_controls")
         tap("controls_apps")
-        tap("apps_display")
-        rule.onNodeWithText("TCL TV").performClick()
+        rule.onNodeWithTag("apps_display").assertDoesNotExist()
         tap("app_brave")
+        assertEquals(AppLaunchMessage(sent<AppLaunchMessage>().last().requestId, "brave"), sent<AppLaunchMessage>().single())
         receive(AppResultMessage(sent<AppLaunchMessage>().last().requestId, "brave", "focused"))
-        answerWindow(DeskWindow("Notepad", "main", "zz"))
         assertTrue(sent<WindowMoveMessage>().isEmpty())
-        receive(AppsStateMessage(true, apps))
-        tap("app_brave")
-        receive(AppResultMessage(sent<AppLaunchMessage>().last().requestId, "brave", "focused"))
-        answerWindow()
-        assertEquals(listOf("tv" to null), sent<WindowMoveMessage>().map { it.displayId to it.fromDisplayId })
     }
 
     @Test

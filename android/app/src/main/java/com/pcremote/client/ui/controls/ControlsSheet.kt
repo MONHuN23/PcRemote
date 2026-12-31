@@ -98,6 +98,7 @@ internal fun ControlsSheet(
     // Ends with the timer it belongs to: a new revision shows the new countdown.
     var editTimer by rememberSaveable(timer.running?.id, timer.running?.revision) { mutableStateOf(false) }
     var goodNight by rememberSaveable { mutableStateOf(false) }
+    var destination by rememberSaveable { mutableStateOf<String?>(null) }
     fun openTimer(edit: Boolean, night: Boolean = false) {
         editTimer = edit
         goodNight = night
@@ -127,7 +128,8 @@ internal fun ControlsSheet(
                 Home(connected, status, displays, power, timer, apps, { onOpenApp(it, null, true) }, onPage, onOpenDisplays, onDesktop, onCinema,
                     night, onOpenSettings, onConnect)
             }
-            ControlsPage.APPS -> AppsPanel(apps, displays, onOpenApp, { onPage(ControlsPage.FAVORITES) }, onRefreshApps, windows, onAppWindows)
+            ControlsPage.APPS -> AppsPanel(apps, displays, onOpenApp, { onPage(ControlsPage.FAVORITES) }, onRefreshApps, windows, onAppWindows,
+                destination) { destination = it }
             ControlsPage.FAVORITES -> OnThisPhone { FavoritesPanel(apps, onFavorites) }
             ControlsPage.POWER -> {
                 if (timer.actions != null) CategoryLabel("Now")

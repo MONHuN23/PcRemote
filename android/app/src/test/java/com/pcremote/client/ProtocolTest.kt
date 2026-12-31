@@ -426,6 +426,31 @@ class ProtocolTest {
             (read("""{"type":"windows_state","request_id":"w","window":{"name":"Brave","number":2}}""") as WindowsStateMessage).window)
     }
 
+    /** The same lines as in backend/tests/test_window_actions.py. */
+    @Test
+    fun windowActions_matchWire() {
+        fun json(message: ClientMessage) = ProtocolJson.encodeToString(ClientMessage.serializer(), message)
+        fun read(json: String) = ProtocolJson.decodeFromString(ServerMessage.serializer(), json)
+        assertJsonEquals("""{"type":"window_list_get","request_id":"l4","ref":"q7Zr0c9KpXw2"}""", json(WindowListGetMessage("l4", ref = "q7Zr0c9KpXw2")))
+        assertJsonEquals("""{"type":"window_action","request_id":"a1","ref":"q7Zr0c9KpXw2","action":"focus"}""", json(WindowActionMessage("a1", "q7Zr0c9KpXw2", "focus")))
+        assertJsonEquals("""{"type":"window_action","request_id":"a2","ref":"q7Zr0c9KpXw2","action":"move","display_id":"1a2b3-1102"}""",
+            json(WindowActionMessage("a2", "q7Zr0c9KpXw2", "move", "1a2b3-1102")))
+        assertJsonEquals("""{"type":"app_launch","request_id":"r1","id":"k3f9a1"}""", json(AppLaunchMessage("r1", "k3f9a1")))
+        assertJsonEquals("""{"type":"app_launch","request_id":"r1","id":"k3f9a1","start":false,"display_id":"1a2b3-1102"}""",
+            json(AppLaunchMessage("r1", "k3f9a1", false, "1a2b3-1102")))
+        assertEquals(listOf(null, false, true), listOf("", ""","window_actions":false""", ""","window_actions":true""").map {
+            (read("""{"type":"auth_ok","session_id":"s"$it}""") as AuthOkMessage).windowActions
+        })
+        assertEquals(WindowResultMessage("a2", "ok", ListedWindow("nEw0ref4Bcde", "Brave", number = 2, displayId = "1a2b3-1102", actions = listOf("focus", "move"))),
+            read("""{"type":"window_result","request_id":"a2","result":"ok","window":{"ref":"nEw0ref4Bcde","name":"Brave","state":"normal",
+                "number":2,"display_id":"1a2b3-1102","actions":["focus","move"]}}"""))
+        assertEquals(WindowResultMessage("a1", "expired"), read("""{"type":"window_result","request_id":"a1","result":"expired"}"""))
+        assertTrue((read("""{"type":"window_list","request_id":"l","allowed":true,"result":"ok","partial":false,"windows":[],"can_act":true}""") as WindowListMessage).canAct)
+        assertEquals("ok", (read("""{"type":"app_result","request_id":"r1","id":"k3f9a1","result":"focused","placed":"ok"}""") as AppResultMessage).placed)
+        val large = WindowResultMessage("a", "ok", ListedWindow("r", "N".repeat(300), title = "T".repeat(300), actions = List(80) { "focus" })).bounded()
+        assertTrue((large as WindowResultMessage).window!!.let { it.name.length == 256 && it.title!!.length == 256 && it.actions.size == 8 })
+    }
+
     @Test
     fun windowList_isBounded() {
         val many = List(70) { ListedWindow("r$it", "N".repeat(300), title = "T".repeat(300), appIds = List(80) { "a" }) }
@@ -441,7 +466,7 @@ class ProtocolTest {
     fun turns_onlyWhatTouchesThePcIsAnAction() {
         for (passive in listOf(AuthMessage("1"), TurnAckMessage(1), PingMessage(1), ConfigMessage(1f), CursorWatchMessage(true),
             GetDisplaysMessage, DisplaySetupGetMessage("r"), TimerGetMessage("r"), AppsGetMessage("r"), WindowsGetMessage("r"),
-            WindowListGetMessage("r"), IconGetMessage("r", "k"), ConfirmDisplayChangeMessage(true), MouseButtonMessage(MouseButton.LEFT, MouseAction.UP),
+            WindowListGetMessage("r"), WindowListGetMessage("r", ref = "w"), IconGetMessage("r", "k"), ConfirmDisplayChangeMessage(true), MouseButtonMessage(MouseButton.LEFT, MouseAction.UP),
             MediaSessionMessage(MediaSessionAction.QUERY), MediaSessionMessage(MediaSessionAction.LIST_TABS))) {
             assertFalse("$passive", passive.isAction)
         }
@@ -450,7 +475,7 @@ class ProtocolTest {
             MediaSessionMessage(MediaSessionAction.PLAY_PAUSE), FocusDisplayMessage("d"), SetDisplayConfigMessage("extend_all"),
             DisplayProfileSaveMessage("r", "v", "Desk"), DisplayProfileDeleteMessage("r", "desk"), RenameDisplayMessage("d", "TV"),
             SetBrightnessMessage("d", 50), SetAppVolumeMessage("d", 50), PowerMessage(PowerAction.LOCK), TimerSetMessage("r", TimerAction.SLEEP, 1800),
-            TimerCancelMessage("r", "t", 1), AppLaunchMessage("r", "a"), WindowMoveMessage("r", "d"), ClipboardSetMessage("r", "a"),
+            TimerCancelMessage("r", "t", 1), AppLaunchMessage("r", "a"), WindowMoveMessage("r", "d"), WindowActionMessage("r", "w", "focus"), ClipboardSetMessage("r", "a"),
             ClipboardGetMessage("r"))) {
             assertTrue("$action", action.isAction)
         }
