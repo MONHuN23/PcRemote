@@ -157,6 +157,8 @@ Az elfelejtett gép újra megjelenhet a felderítésben. Újbóli kiválasztásk
 
 ### Mi számít próbálkozásnak?
 
+**Elkészült az M9.7-ben** (2026. december 31.), a leírás a [networking.md](../docs/frontend/networking.md#three-attempts-m97) fájlban van. Az alábbi szöveg a tervezéskori állapot.
+
 - Mentett PC automatikus megnyitásakor az első kapcsolat már **1/3**. Egy sikeresen csatlakozott PC elvesztésekor az első újrahívás **1/3**. Azonos kísérlethez tartozó több hibajelzés egyszer számít. A sikertelen próba után maradjon rövid, növekvő várakozás. A kapcsolatfelépítés során az elmaradó szerverválasz is kapjon határidőt. A felhasználó PIN-bevitelére várás külön állapot.
 - A [kapcsolatkezelő](../android/app/src/main/java/com/pcremote/client/data/transport/OkHttpWebSocketTransport.kt) ugyanazt a keretet használja az időzített és a hálózat visszatérésekor előrehozott kísérletekhez. A forgatás, Wi-Fi-értesítés, VPN-változás vagy háttérből visszatérés ne nullázza a számlálót. A leállított sorozat csak kézi kérésre vagy az alkalmazás teljesen új indításakor indul újra. Egy sikeres belépés lezárja a sorozatot. A hibás PIN, a másik telefon miatti leváltás és a tiltott távoli útvonal megtartja a saját megállási szabályát.
 - Ha egy mentett helyi PC háromszor nem elérhető, a negyedik próbálkozáshoz kötött mai címkeresés fusson le egyszer, új kapcsolat nélkül. Egyetlen azonos nevű gépnél felajánlható az új cím. A választás kézi, a régi PIN nem mehet át. A **Mégse** a folyamatban lévő keresést is állítsa le. A PC tervezett alvása vagy leállítása után maradjon meg a megfelelő állapotjelzés és a kézi újracsatlakozás.

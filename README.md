@@ -93,7 +93,7 @@ The tab list works with Chromium browsers such as Brave, Chrome and Edge.
 * **Lock, sleep, restart or shut down.** The Power button is in the top corner. Restart and shut down ask first.
 * **Unsaved work is safer.** PcRemote never forces apps to close. If one still wants to save something, the PC stays on and the phone tells you.
 * **Sleep timer.** Turn on **Sleep timer** in the PcRemote window (it needs the PIN). Then open Controls → Power & timer on the phone and choose sleep, shut down or hibernate in 1 second to 24 hours. The timer runs on the PC, so you can close the app. PcRemote has to keep running there. You can cancel it on the phone or at the PC. A TV's own sleep timer is separate.
-* **Turning it back on happens at the PC.** The phone cannot unlock, wake or start it. After a restart, sign in to Windows and the phone connects again if PcRemote starts with Windows.
+* **Turning it back on happens at the PC.** The phone cannot unlock, wake or start it. After a restart, sign in to Windows (PcRemote has to start with Windows), then tap **Reconnect** on the phone. It tries three times by itself and then stops.
 
 ### Favorite apps
 

@@ -5,7 +5,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -15,13 +14,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.LineBreak
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.pcremote.client.protocol.PowerAction
 import com.pcremote.client.ui.*
+import com.pcremote.client.ui.connection.NoticeButton
+import com.pcremote.client.ui.connection.PadNotice
 import com.pcremote.client.ui.theme.*
 
 private const val WAKE = "Wake it with its keyboard, mouse or power button."
@@ -32,9 +30,9 @@ enum class PowerStage(internal val status: String, internal val title: String, i
     GOING_TO_SLEEP("Going to sleep", "The PC is going to sleep", WAKE),
     ASLEEP("Asleep", "The PC is asleep", WAKE),
     HIBERNATING("Hibernating", "The PC is hibernating", "Turn it on with its power button."),
-    RESTARTING("Restarting", "The PC is restarting", "PcRemote connects again after you sign in to Windows."),
+    RESTARTING("Restarting", "The PC is restarting", "Sign in to Windows, then reconnect."),
     SHUTTING_DOWN("Shutting down", "The PC is shutting down", "If it doesn’t turn off, an app may be waiting for you at the PC."),
-    OFF("Off", "The PC is off", "Turn it on with its own power button. PcRemote connects again after you sign in."),
+    OFF("Off", "The PC is off", "Turn it on with its own power button and sign in, then reconnect."),
     ;
 
     /** The connection ended: the PC did what it was asked to. A locked PC only lost the network. */
@@ -111,24 +109,9 @@ internal fun PowerDialog(action: PowerAction, onCancel: () -> Unit, onConfirm: (
         onCancel = onCancel, onConfirm = onConfirm)
 }
 
-/** Covers the pad, so touches don't reach a PC that can't use them. */
+/** [attempts] takes the button's place while the phone tries to get back by itself. */
 @Composable
-internal fun PowerNotice(stage: PowerStage, onReconnect: () -> Unit) {
-    Box(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
-        .testTag("power_notice"), Alignment.Center) {
-        Column(
-            Modifier.widthIn(max = 322.dp).verticalScroll(rememberScrollState()).padding(16.dp),
-            Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally,
-        ) {
-            Column(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
-                Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
-                Text(stage.title, style = Headline, textAlign = TextAlign.Center)
-                Text(stage.text, color = TextSecondary, textAlign = TextAlign.Center,
-                    style = Body.copy(lineBreak = LineBreak.Heading))
-            }
-            ActionTile("Reconnect", Modifier.padding(top = 12.dp).testTag("power_reconnect"), fill = ControlSurface,
-                shape = RoundedCornerShape(24.dp), padding = 22.dp,
-                style = Action.copy(fontWeight = FontWeight.Medium), click = onReconnect)
-        }
+internal fun PowerNotice(stage: PowerStage, attempts: (@Composable () -> Unit)?, onReconnect: () -> Unit) =
+    PadNotice(stage.title, stage.text, "power_notice") {
+        if (attempts != null) attempts() else NoticeButton("Reconnect", "power_reconnect", onReconnect)
     }
-}

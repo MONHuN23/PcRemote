@@ -187,7 +187,7 @@ These steps really put the PC to sleep or shut it down. Close everything first a
 
 **The end of the time**
 
-7. **Sleep** in 2 minutes. In the last minute the phone and the PC warn. Then the PC sleeps. Wake it: the phone connects again, and the window says that the PC went to sleep.
+7. **Sleep** in 2 minutes. In the last minute the phone and the PC warn. Then the PC sleeps. Wake it and tap **Reconnect** on the phone (since M9.7 it stops after three attempts): the window says that the PC went to sleep.
 8. The same with a video in fullscreen. Did you see the PC's notification? Windows may hide it.
 9. **Shut down** in 1 minute with nothing open. The PC turns off and the phone says "Off".
 10. **Shut down** in 1 minute with unsaved text in Notepad. Windows waits. About a minute later the phone gives the remote back and says that an app may be waiting. Nothing is lost.
@@ -318,7 +318,7 @@ Nothing here was tried on a real tailnet. Needs the official Tailscale app on th
 8. Phone on mobile data, Wi-Fi off: connect. Move the cursor, type, play and pause. Note how long connecting takes and how the touchpad feels. The Tailscale app shows whether the connection is direct or relayed.
 9. Turn Tailscale off on the phone while connected. Within a few seconds the phone says **Tailscale is off**. No mouse button may stay pressed on the PC. Turn it on and go back to PcRemote: it connects by itself.
 10. Name does not work: turn off **Use Tailscale DNS** on the phone and connect by name. Expected: **PC name not found**. The `100.x.y.z` address still works.
-11. Wrong port, for example 9999: the phone keeps saying Reconnecting and never uses the home address by itself. Go back to the right port.
+11. Wrong port, for example 9999: the phone stops after three attempts (since M9.7) and never uses the home address by itself. Go back to the right port.
 12. A second device of yours that is not allowed (another phone, or a laptop opening `http://100.x.y.z:9876/health`) gets no answer or `403`.
 
 **Limits and going back**
@@ -394,7 +394,7 @@ For every trial record date, build, controller, starting state, requested action
 | Finding | Current evidence | Regression or device check |
 |---|---|---|
 | **N2 · Missing local Forget PC** · fixed in M9.6, [device check](#r9-c-g) open | Before M9.6: [SettingsStore](../android/app/src/main/java/com/pcremote/client/data/SettingsStore.kt) stores one local endpoint and one remote endpoint. Only the latter has a forget operation. Legacy Drag Lock defaults depend on the presence of the saved host. [RemoteViewModel](../android/app/src/main/java/com/pcremote/client/ui/RemoteViewModel.kt) saves endpoint details asynchronously on login. | G. Forget while offline, dialing and connected. Race a pending save against deletion. Restart with one or both routes, including identical hostnames. Check no forgotten PIN or target is restored, no fallback dial, no changed gestures and no deletion of unrelated favorites. |
-| **N3 · Retry delay is capped, attempts are not** | [OkHttpWebSocketTransport](../android/app/src/main/java/com/pcremote/client/data/transport/OkHttpWebSocketTransport.kt) keeps scheduling after reaching 5 s waits. Network callbacks can reset the counter. [ConnectionSheet](../android/app/src/main/java/com/pcremote/client/ui/connection/ConnectionSheet.kt) shows Disconnect only when connected. The no-PIN Cancel is specific to that prompt. Moved-PC lookup currently starts on retry 4. | H. Count actual connection attempts to an offline test target. Confirm three, then zero more across at least 30 s, Wi-Fi callbacks and resume. Cancel during each attempt and wait. Verify one optional LAN scan, no automatic address change, no stale result and immediate manual retry. Check sleep and shutdown notices too. |
+| **N3 · Retry delay is capped, attempts are not** · fixed in M9.7, [device check](#r9-c-h) open | Before M9.7: [OkHttpWebSocketTransport](../android/app/src/main/java/com/pcremote/client/data/transport/OkHttpWebSocketTransport.kt) keeps scheduling after reaching 5 s waits. Network callbacks can reset the counter. [ConnectionSheet](../android/app/src/main/java/com/pcremote/client/ui/connection/ConnectionSheet.kt) shows Disconnect only when connected. The no-PIN Cancel is specific to that prompt. Moved-PC lookup currently starts on retry 4. | H. Count actual connection attempts to an offline test target. Confirm three, then zero more across at least 30 s, Wi-Fi callbacks and resume. Cancel during each attempt and wait. Verify one optional LAN scan, no automatic address change, no stale result and immediate manual retry. Check sleep and shutdown notices too. |
 | **N4 · Connecting can interrupt another person's drag** | [Server promotion and cleanup](../backend/src/pcremote/server.py) replace the active connection even if it is dragging. [test_clean_session_takeover](../backend/tests/test_server.py) checks exactly this. Android stops on `4002`. This is intended in the current single-session contract. | I. Keep that test for single mode. Add a separate two-client suite for shared mode. Check that the second login and an observer's disconnect cannot end the owner's drag or trigger cleanup of the wrong connection. |
 
 <a id="r9-c-g"></a>
@@ -408,6 +408,19 @@ For every trial record date, build, controller, starting state, requested action
 5. With Tailscale also saved: forget only **Local**. The Tailscale address and PIN stay, nothing connects by itself, **Reconnect** works over Tailscale. Then the other way around.
 6. With Tailscale in use, open **Remote access > Forget remote address**. The same question comes up. The home address connects as before, without asking for the PIN.
 7. Before and after: Drag Lock, the gestures and the pinned keys are the same. Favorite apps stay while one address of that PC is saved. When the question says that they go, they are gone.
+
+<a id="r9-c-h"></a>
+
+**Three attempts and Cancel (M9.7), hands-on, open.** Needs the new APK. The PC program does not change.
+
+1. Turn the PC off and open the phone app. The pad counts **Attempt 1, 2, 3 of 3** with **Cancel**, then says **PC unavailable**. Note how long that took. Wait 30 seconds, turn Wi-Fi off and on, lock and unlock the phone: it stays so and dials nothing.
+2. **Retry**, then **Cancel** during an attempt and, in a second try, during a wait. It stops at once. **Reconnect** works later without the PIN.
+3. Open **Connect to PC** while it tries and close it with X: the attempts go on.
+4. Turn the PC on, sign in, tap **Retry**: connected without the PIN. Quit PcRemote on the PC and start it again within a few seconds: the phone comes back by itself.
+5. Walk out of Wi-Fi range for a moment, or restart the router. Note whether three attempts are enough. If not, note how long the gap was.
+6. **Power > Sleep** and **Shut down** from the phone: **The PC is asleep** / **off** stays after the attempts and after Cancel. **Restart**: sign in to Windows, then **Reconnect**.
+7. Give the PC another address in the router, or change its port. After three attempts the pad offers **Connect to new address**. It asks for the PIN. The old address is still saved.
+8. The same over Tailscale: with the PC off three attempts, with Tailscale off its own message. Turning Tailscale on goes on by itself.
 
 **Existing baseline only.** Five selected `test_server.py` cases passed with mock input and loopback sockets. They cover clean takeover, abrupt loss mid-drag, an unauthenticated second connection, server stop and a silent phone holding a button. No new behavior or physical handoff was tested.
 

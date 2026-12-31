@@ -20,6 +20,7 @@ import com.pcremote.client.data.RemoteEndpoint
 import com.pcremote.client.data.SavedPc
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.RouteProblem
+import com.pcremote.client.ui.RemoteViewModel
 import com.pcremote.client.ui.UiState
 import com.pcremote.client.ui.connection.ConnectionSheetContent
 import com.pcremote.client.ui.theme.PcRemoteTheme
@@ -74,6 +75,9 @@ class RemoteAccessScreenshotTest {
             for ((name, shown) in listOf("connect-connected" to home, "connect-offline" to home.copy(
                 connectionState = ConnectionState.Disconnected), "connect-both" to both, "connect-forget" to both,
                 "connect-pin" to home.copy(connectionState = ConnectionState.PinRequired("LIVING-ROOM-PC", "Wrong PIN")),
+                "connect-trying" to home.copy(connectionState = ConnectionState.Connecting(2)),
+                "connect-lost" to home.copy(connectionState = ConnectionState.Unreachable, errorMessage = RemoteViewModel.UNREACHABLE,
+                    movedHost = DiscoveredHost("192.0.2.57", 9876, "LIVING-ROOM-PC", true)),
                 "connect-elsewhere" to home.copy(connectionState = ConnectionState.ReplacedElsewhere),
                 "connect-nothing" to UiState(), "connect-open" to home,
                 "remote-page" to both, "remote-setup" to home, "remote-connected" to remote,

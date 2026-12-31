@@ -62,6 +62,11 @@ class LoopbackMockTransport(
     var mockRemoteIp: String = "100.101.102.103"
     /** Makes the next remote attempts end here. */
     var mockRouteProblem: RouteProblem? = null
+    /** The PC is off: attempts stay open until [simulateState] says how they go on. */
+    var mockSilent: Boolean = false
+    var connectCount: Int = 0
+        private set
+    private var paused = false
 
     private val remoteIp: String? get() = lastRemote?.let { mockRemoteIp }
 
@@ -70,6 +75,12 @@ class LoopbackMockTransport(
         lastConnectedPort = port
         lastConnectedPin = pin
         lastRemote = remote
+        connectCount++
+        paused = false
+        if (mockSilent) {
+            _connectionState.value = ConnectionState.Connecting()
+            return
+        }
         val problem = mockRouteProblem
         if (remote != null && problem != null) {
             _connectionState.value = ConnectionState.RouteFailed(problem)
@@ -129,7 +140,21 @@ class LoopbackMockTransport(
         if (expectedSession != null &&
             (_connectionState.value as? ConnectionState.Connected)?.sessionId != expectedSession
         ) return
+        paused = false
         _connectionState.value = ConnectionState.Disconnected
+    }
+
+    override fun pause() {
+        val state = _connectionState.value
+        if (state !is ConnectionState.Connected && state.attempt == null &&
+            (state as? ConnectionState.RouteFailed)?.problem?.retryable != true
+        ) return
+        disconnect()
+        paused = true
+    }
+
+    override fun resume() {
+        if (paused) connect(lastConnectedHost ?: return, lastConnectedPort ?: return, lastConnectedPin, lastRemote)
     }
 
     override fun forget() {
@@ -167,6 +192,10 @@ class LoopbackMockTransport(
 
     fun simulateRouteProblem(problem: RouteProblem) {
         _connectionState.value = ConnectionState.RouteFailed(problem)
+    }
+
+    fun simulateState(state: ConnectionState) {
+        _connectionState.value = state
     }
 
     fun simulateNetworkDrop(attempt: Int = 1) {

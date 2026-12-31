@@ -100,7 +100,7 @@ private fun PcStatus(
             is ConnectionState.PinRequired -> Icons.Default.Lock
             is ConnectionState.NoPinConfirmation -> Icons.Default.LockOpen
             ConnectionState.ReplacedElsewhere -> Icons.Default.DevicesOther
-            ConnectionState.Disconnected, is ConnectionState.RouteFailed -> Icons.Default.LinkOff
+            ConnectionState.Disconnected, ConnectionState.Unreachable, is ConnectionState.RouteFailed -> Icons.Default.LinkOff
             else -> Icons.Default.Sync
         }, null, Modifier.size(20.dp), tint = TextPrimary)
     }

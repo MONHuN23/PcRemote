@@ -198,6 +198,8 @@ class PowerMenuTest {
         for (leave in listOf({ vm.reconnect() }, { vm.disconnect() }, { vm.connectToHost("192.0.2.9") })) {
             shutDown()
             lose()
+            link.simulateState(ConnectionState.Unreachable)
+            scheduler.runCurrent()
             assertEquals(PowerStage.OFF, state.power.stage)
             leave()
             scheduler.runCurrent()

@@ -172,14 +172,19 @@ class FrontendAuditTest {
             val vm = RemoteViewModel(link, store) { searches++; found }
             run()
             assertEquals("TV-PC", store.current.lastHostname)
-            for (attempt in 1..6) {
+            for (attempt in 1..3) {
                 link.simulateNetworkDrop(attempt)
                 run()
+                link.simulateState(ConnectionState.Connecting(attempt))
+                run()
             }
+            assertEquals("not before all attempts failed", 0, searches)
+            link.simulateState(ConnectionState.Unreachable)
+            run()
             assertEquals("once per outage", 1, searches)
             assertEquals(offer, vm.uiState.value.movedHost)
             assertEquals("never by itself", "10.0.0.2", link.lastConnectedHost)
-            assertEquals(offer != null, vm.uiState.value.isConnectionSheetOpen)
+            assertFalse("no sheet jumps up", vm.uiState.value.isConnectionSheetOpen)
             if (offer == null) continue
 
             vm.connectToHost(offer.host, offer.port)

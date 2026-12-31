@@ -859,7 +859,7 @@ class RemoteViewModelTest {
             listOf(DiscoveredHost("192.168.1.9", 9876, "TV-PC", true), DiscoveredHost("100.64.0.1", 9876, "TV-PC", true))
         }
         runPending()
-        link.simulateNetworkDrop(RemoteViewModel.FIND_MOVED_PC_ATTEMPT)
+        link.simulateState(ConnectionState.Unreachable)
         runPending()
         assertEquals(0, scans)
         assertNull(vm.uiState.value.movedHost)

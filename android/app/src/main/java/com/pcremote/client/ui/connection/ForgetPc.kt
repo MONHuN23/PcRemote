@@ -36,7 +36,7 @@ internal fun ForgetButton(pc: SavedPc, modifier: Modifier, outlined: Boolean = t
 @Composable
 internal fun ForgetDialog(pc: SavedPc, uiState: UiState, onCancel: () -> Unit, onConfirm: () -> Unit) {
     val inUse = pc.isAt(uiState.currentHost, uiState.currentPort) &&
-        uiState.connectionState != ConnectionState.Disconnected
+        uiState.connectionState !in listOf(ConnectionState.Disconnected, ConnectionState.Unreachable)
     val text = listOfNotNull(
         "This phone removes the address and its PIN." + if (inUse) " The connection ends." else "",
         (uiState.saved - pc).firstOrNull()?.let { "${it.route} · ${it.address} stays saved." },

@@ -155,7 +155,7 @@ class TransportTest {
         val transport = createTransport(connector)
 
         transport.connect("192.168.1.50", 9876, null)
-        assertEquals(ConnectionState.Connecting, transport.connectionState.value)
+        assertEquals(ConnectionState.Connecting(), transport.connectionState.value)
 
         val ws = connector.latest
         assertEquals("http://192.168.1.50:9876/ws", ws.request.url.toString())
@@ -217,7 +217,7 @@ class TransportTest {
         // Submitting PIN re-opens a fresh connection since pre-close closed the socket
         transport.submitPin("4829")
         assertEquals(2, connector.connections.size)
-        assertEquals(ConnectionState.Connecting, transport.connectionState.value)
+        assertEquals(ConnectionState.Connecting(), transport.connectionState.value)
         val ws2 = connector.latest
         ws2.receiveServer(HelloMessage(version = 1, hostname = "TV-PC", authRequired = true))
         val sentAuth = ProtocolJson.decodeFromString(ClientMessage.serializer(), ws2.sentTexts.single())
@@ -290,79 +290,242 @@ class TransportTest {
         assertEquals(1, connector.connections.size)
     }
 
+    /** Fails every attempt until the transport gives up. */
+    private fun TestScope.giveUp(transport: OkHttpWebSocketTransport, connector: RecordingConnector) {
+        while (transport.connectionState.value != ConnectionState.Unreachable) {
+            if (transport.connectionState.value is ConnectionState.Reconnecting) advance(5000)
+            else connector.latest.simulateFailure()
+        }
+    }
+
     @Test
-    fun unexpectedFailure_usesCappedExponentialBackoffAndResetsOnAuthOk() = runTest {
+    fun threeAttemptsThenNothingMore() = runTest {
         val connector = RecordingConnector()
         val transport = createTransport(connector)
 
         transport.connect("192.168.1.50", 9876, null)
-        assertEquals(1, connector.connections.size)
-
-        // Attempt 1: 500ms
-        connector.latest.simulateFailure()
-        assertEquals(ConnectionState.Reconnecting(1), transport.connectionState.value)
-        testScheduler.advanceTimeBy(499L)
-        testScheduler.runCurrent()
-        assertEquals(1, connector.connections.size)
-        testScheduler.advanceTimeBy(1L)
-        testScheduler.runCurrent()
-        assertEquals(2, connector.connections.size)
-        assertEquals(ConnectionState.Connecting, transport.connectionState.value)
-
-        // Attempt 2: 1000ms
+        assertEquals(ConnectionState.Connecting(1), transport.connectionState.value)
         connector.latest.simulateFailure()
         assertEquals(ConnectionState.Reconnecting(2), transport.connectionState.value)
-        testScheduler.advanceTimeBy(999L)
-        testScheduler.runCurrent()
+        advance(1999)
+        assertEquals(1, connector.connections.size)
+        advance(1)
         assertEquals(2, connector.connections.size)
-        testScheduler.advanceTimeBy(1L)
-        testScheduler.runCurrent()
-        assertEquals(3, connector.connections.size)
-
-        // Attempt 3: 2000ms
+        assertEquals(ConnectionState.Connecting(2), transport.connectionState.value)
         connector.latest.simulateFailure()
         assertEquals(ConnectionState.Reconnecting(3), transport.connectionState.value)
-        testScheduler.advanceTimeBy(1999L)
-        testScheduler.runCurrent()
+        advance(4999)
+        assertEquals(2, connector.connections.size)
+        advance(1)
+        assertEquals(ConnectionState.Connecting(3), transport.connectionState.value)
+        connector.latest.simulateFailure()
+        assertEquals(ConnectionState.Unreachable, transport.connectionState.value)
+
+        // Neither time, nor the network, nor coming back to the app opens a fourth socket.
+        repeat(5) {
+            advance(60_000)
+            transport.retryNow()
+            transport.retryRemote()
+            transport.pause()
+            transport.resume()
+        }
+        assertEquals(ConnectionState.Unreachable, transport.connectionState.value)
         assertEquals(3, connector.connections.size)
-        testScheduler.advanceTimeBy(1L)
-        testScheduler.runCurrent()
-        assertEquals(4, connector.connections.size)
 
-        // Attempt 4: 5000ms
-        connector.latest.simulateFailure()
-        assertEquals(ConnectionState.Reconnecting(4), transport.connectionState.value)
-        testScheduler.advanceTimeBy(4999L)
-        testScheduler.runCurrent()
-        assertEquals(4, connector.connections.size)
-        testScheduler.advanceTimeBy(1L)
-        testScheduler.runCurrent()
-        assertEquals(5, connector.connections.size)
-
-        // Attempt 5: capped at 5000ms
-        connector.latest.simulateFailure()
-        assertEquals(ConnectionState.Reconnecting(5), transport.connectionState.value)
-        testScheduler.advanceTimeBy(4999L)
-        testScheduler.runCurrent()
-        assertEquals(5, connector.connections.size)
-        testScheduler.advanceTimeBy(1L)
-        testScheduler.runCurrent()
+        // The user starts again: three new ones.
+        transport.connect("192.168.1.50", 9876, null)
+        giveUp(transport, connector)
         assertEquals(6, connector.connections.size)
+    }
 
-        // AuthOk resets attempt counter back to 1 on next drop
-        connector.latest.receiveServer(HelloMessage(1, "TV-PC", false))
-        connector.latest.receiveServer(AuthOkMessage("sess-2"))
-        assertEquals(ConnectionState.Connected("TV-PC", "sess-2"), transport.connectionState.value)
+    @Test
+    fun realSocketsAreCountedTheSame() {
+        // OkHttp itself must not dial again behind our back.
+        java.net.ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
+            val dialed = java.util.concurrent.atomic.AtomicInteger()
+            Thread {
+                runCatching { while (true) { val socket = server.accept(); dialed.incrementAndGet(); socket.close() } }
+            }.apply { isDaemon = true }.start()
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+            val transport = OkHttpWebSocketTransport(scope, "TestPhone", backoffDelaysMs = listOf(20L))
+            transport.connect("127.0.0.1", server.localPort, null)
+            val end = System.nanoTime() + 10_000_000_000L
+            while (transport.connectionState.value != ConnectionState.Unreachable && System.nanoTime() < end) Thread.sleep(10)
+            transport.retryNow()
+            Thread.sleep(300)
+            assertEquals(ConnectionState.Unreachable, transport.connectionState.value)
+            assertEquals(3, dialed.get())
+            scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        }
+    }
 
+    @Test
+    fun aLostLinkGetsThreeNewAttemptsEachTime() = runTest {
+        val connector = RecordingConnector()
+        val transport = connected(connector)
+        repeat(2) { outage ->
+            val before = connector.connections.size
+            connector.latest.simulateFailure()
+            assertEquals(ConnectionState.Reconnecting(1), transport.connectionState.value)
+            advance(500)
+            connector.latest.simulateFailure()
+            advance(2000)
+            connector.latest.simulateFailure()
+            advance(5000)
+            assertEquals(ConnectionState.Connecting(3), transport.connectionState.value)
+            assertEquals(before + 3, connector.connections.size)
+            connector.latest.receiveServer(HelloMessage(1, "TV-PC", false))
+            assertEquals(ConnectionState.Authenticating("TV-PC", 3), transport.connectionState.value)
+            connector.latest.receiveServer(AuthOkMessage("again-$outage"))
+            assertTrue(transport.connectionState.value is ConnectionState.Connected)
+        }
         connector.latest.simulateFailure()
-        assertEquals(ConnectionState.Reconnecting(1), transport.connectionState.value)
+        giveUp(transport, connector)
+        assertEquals(1 + 3 + 3 + 3, connector.connections.size)
+    }
 
-        // Manual disconnect stops pending reconnect
-        transport.disconnect()
+    @Test
+    fun oneAttemptCountsOnceHoweverItEnds() = runTest {
+        val connector = RecordingConnector()
+        val transport = createTransport(connector)
+        transport.connect("192.168.1.50", 9876, null)
+        val first = connector.latest
+        first.simulateClosed(1006)
+        first.simulateFailure()
+        first.simulateFailure()
+        assertEquals(ConnectionState.Reconnecting(2), transport.connectionState.value)
+        advance(2000)
+        first.simulateFailure() // a late echo of the first
+        assertEquals(ConnectionState.Connecting(2), transport.connectionState.value)
+        connector.latest.simulateFailure()
+        connector.latest.simulateClosed(1006)
+        advance(5000)
+        val last = connector.latest
+        last.simulateFailure()
+        last.simulateClosed(1006)
+        last.receiveServer(HelloMessage(1, "TV-PC", false))
+        last.receiveServer(AuthOkMessage("too-late"))
+        advance(60_000)
+        assertEquals(ConnectionState.Unreachable, transport.connectionState.value)
+        assertEquals(3, connector.connections.size)
+    }
+
+    @Test
+    fun aSilentPcEndsEachAttempt() = runTest {
+        // Nothing at all, a hello without an auth_ok, and no answer to the PIN.
+        for ((pin, hello) in listOf(null to null, null to HelloMessage(1, "TV-PC", false), "4829" to HelloMessage(1, "TV-PC", true))) {
+            val connector = RecordingConnector()
+            val transport = createTransport(connector)
+            transport.connect("192.168.1.50", 9876, pin)
+            for (n in 1..3) {
+                assertEquals(n, connector.connections.size)
+                advance(3000)
+                hello?.let { connector.latest.receiveServer(it) }
+                assertEquals(n, transport.connectionState.value.attempt)
+                advance(4999)
+                assertEquals(n, transport.connectionState.value.attempt)
+                assertFalse(connector.latest.isClosed)
+                advance(1)
+                assertTrue("the socket is not left open", connector.latest.isClosed)
+                if (n < 3) {
+                    assertEquals(ConnectionState.Reconnecting(n + 1), transport.connectionState.value)
+                    advance(if (n == 1) 2000 else 5000)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun cancelStopsAtEveryStageForGood() = runTest {
+        val stages: List<Pair<String, (RecordingConnector) -> Unit>> = listOf(
+            "dialing" to { _ -> },
+            "login" to { c -> c.latest.receiveServer(HelloMessage(1, "TV-PC", true)) },
+            "first wait" to { c -> c.latest.simulateFailure() },
+            "second attempt" to { c -> c.latest.simulateFailure(); advance(2000) },
+            "last wait" to { c -> c.latest.simulateFailure(); advance(2000); c.latest.simulateFailure() },
+            "last attempt" to { c -> c.latest.simulateFailure(); advance(2000); c.latest.simulateFailure(); advance(5000) },
+        )
+        for ((name, reach) in stages) {
+            val connector = RecordingConnector()
+            val transport = createTransport(connector)
+            transport.connect("192.168.1.50", 9876, "4829")
+            reach(connector)
+            assertTrue(name, transport.connectionState.value.attempt != null)
+            val dialed = connector.connections.size
+            transport.disconnect()
+            assertEquals(name, ConnectionState.Disconnected, transport.connectionState.value)
+            assertTrue(name, connector.latest.isClosed)
+
+            // The PC answers a moment too late, then everything that could start again happens.
+            connector.latest.receiveServer(HelloMessage(1, "TV-PC", true))
+            connector.latest.receiveServer(AuthOkMessage("late"))
+            connector.latest.simulateFailure()
+            transport.retryNow()
+            transport.retryRemote()
+            transport.pause()
+            transport.resume()
+            advance(60_000)
+            assertEquals(name, ConnectionState.Disconnected, transport.connectionState.value)
+            assertEquals(name, dialed, connector.connections.size)
+        }
+    }
+
+    @Test
+    fun leavingTheAppGivesNoNewAttempts() = runTest {
+        val connector = RecordingConnector()
+        val transport = createTransport(connector)
+        transport.connect("192.168.1.50", 9876, "4829")
+        transport.pause() // during attempt 1: it was dialed, so it counts
         assertEquals(ConnectionState.Disconnected, transport.connectionState.value)
-        testScheduler.advanceTimeBy(10_000L)
-        testScheduler.runCurrent()
-        assertEquals(6, connector.connections.size)
+        assertTrue(connector.latest.isClosed)
+        advance(60_000)
+        assertEquals(1, connector.connections.size)
+        transport.resume()
+        assertEquals(ConnectionState.Connecting(2), transport.connectionState.value)
+        connector.latest.simulateFailure()
+        transport.pause() // during the wait: attempt 3 is still to come
+        transport.resume()
+        assertEquals(ConnectionState.Connecting(3), transport.connectionState.value)
+        transport.resume() // only once per pause
+        assertEquals(3, connector.connections.size)
+        transport.pause()
+        transport.resume()
+        assertEquals(ConnectionState.Unreachable, transport.connectionState.value)
+        assertEquals(3, connector.connections.size)
+
+        // A session that worked starts over, with the same PIN.
+        transport.connect("192.168.1.50", 9876, "4829")
+        connector.latest.receiveServer(HelloMessage(1, "TV-PC", true))
+        connector.latest.receiveServer(AuthOkMessage("s1"))
+        transport.pause()
+        transport.resume()
+        assertEquals(ConnectionState.Connecting(1), transport.connectionState.value)
+        connector.latest.receiveServer(HelloMessage(1, "TV-PC", true))
+        assertEquals(AuthMessage("4829", "TestPhone"), connector.latest.sent().single())
+        connector.latest.receiveServer(AuthOkMessage("s2"))
+
+        // What the user did in between wins.
+        transport.pause()
+        transport.forget()
+        transport.resume()
+        assertEquals(ConnectionState.Disconnected, transport.connectionState.value)
+    }
+
+    @Test
+    fun theUsersOwnPinStartsOverAndIsBoundedToo() = runTest {
+        val connector = RecordingConnector()
+        val transport = createTransport(connector)
+        transport.connect("192.168.1.50", 9876, "0000")
+        connector.latest.simulateFailure()
+        advance(2000)
+        connector.latest.receiveServer(HelloMessage(1, "TV-PC", true))
+        connector.latest.receiveServer(ErrorMessage("AUTH_FAILED", "Bad PIN"))
+        advance(120_000) // typing takes as long as it takes
+        assertTrue(transport.connectionState.value is ConnectionState.PinRequired)
+        transport.submitPin("4829")
+        assertEquals(ConnectionState.Authenticating("TV-PC", 1), transport.connectionState.value)
+        advance(OkHttpWebSocketTransport.ATTEMPT_TIMEOUT_MS)
+        assertEquals(ConnectionState.Reconnecting(2), transport.connectionState.value)
     }
 
     @Test
@@ -475,23 +638,20 @@ class TransportTest {
         assertEquals(0, connector.connections.size)
 
         transport.connect("192.168.1.50", 9876, null)
-        repeat(3) {
-            connector.latest.simulateFailure()
-            advance(5000)
-        }
         connector.latest.simulateFailure()
-        assertEquals(ConnectionState.Reconnecting(4), transport.connectionState.value)
+        assertEquals(ConnectionState.Reconnecting(2), transport.connectionState.value)
         transport.retryNow()
-        assertEquals(ConnectionState.Connecting, transport.connectionState.value)
-        assertEquals(5, connector.connections.size)
-        advance(10_000) // the cancelled wait must not open a second socket
-        assertEquals(5, connector.connections.size)
+        transport.retryNow() // the attempt under way is left alone
+        assertEquals("sooner, but not one more", ConnectionState.Connecting(2), transport.connectionState.value)
+        assertEquals(2, connector.connections.size)
+        advance(5_000) // the cancelled wait must not open another socket
+        assertEquals(2, connector.connections.size)
 
         connector.latest.receiveServer(HelloMessage(1, "TV-PC", false))
         connector.latest.receiveServer(AuthOkMessage("s1"))
         transport.retryNow()
         assertEquals(ConnectionState.Connected("TV-PC", "s1"), transport.connectionState.value)
-        assertEquals(5, connector.connections.size)
+        assertEquals(2, connector.connections.size)
         connector.latest.simulateFailure()
         assertEquals("attempts start over", ConnectionState.Reconnecting(1), transport.connectionState.value)
 
@@ -534,7 +694,7 @@ class TransportTest {
         val transport = createTransport(connector)
         transport.connect("192.168.1.50", 9876, null)
         connector.latest.receiveServer(HelloMessage(1, "x".repeat(300_000), false))
-        assertEquals(ConnectionState.Connecting, transport.connectionState.value)
+        assertEquals(ConnectionState.Connecting(), transport.connectionState.value)
         connector.latest.receiveServer(HelloMessage(1, "x".repeat(1000), false))
         assertEquals(ConnectionState.Authenticating("x".repeat(64)), transport.connectionState.value)
     }
@@ -586,7 +746,7 @@ class TransportTest {
         val vpn = FakeVpn(dns = mapOf(name to listOf("100.101.102.103", "fd7a:115c:a1e0::5")))
         val transport = remoteTransport(home, tail, vpn)
         transport.connect(name, 9876, null, RemoteTarget())
-        assertEquals(ConnectionState.Connecting, transport.connectionState.value)
+        assertEquals(ConnectionState.Connecting(), transport.connectionState.value)
         testScheduler.runCurrent()
         assertEquals("http://100.101.102.103:9876/ws", tail.latest.request.url.toString())
         tail.latest.receiveServer(HelloMessage(1, "TV-PC", true))
@@ -650,6 +810,42 @@ class TransportTest {
     }
 
     @Test
+    fun remote_vpnThatComesAndGoesGivesNoNewAttempts() = runTest {
+        val tail = RecordingConnector()
+        val vpn = FakeVpn()
+        val transport = remoteTransport(RecordingConnector(), tail, vpn)
+        transport.connect("100.64.0.1", 9876, "1234", RemoteTarget())
+        for (n in 1..3) {
+            testScheduler.runCurrent()
+            assertEquals(ConnectionState.Connecting(n), transport.connectionState.value)
+            assertEquals(n, tail.connections.size)
+            tail.latest.simulateFailure()
+            if (n == 3) break
+            // Off during the wait, and back several times: nothing was dialed meanwhile, so nothing is lost either.
+            vpn.on = false
+            transport.retryRemote()
+            testScheduler.runCurrent()
+            assertEquals(RouteProblem.VPN_OFF, transport.problem())
+            repeat(3) {
+                transport.retryRemote()
+                testScheduler.runCurrent()
+            }
+            transport.pause()
+            transport.resume()
+            testScheduler.runCurrent()
+            assertEquals(RouteProblem.VPN_OFF, transport.problem())
+            vpn.on = true
+            transport.retryRemote()
+        }
+        assertEquals(ConnectionState.Unreachable, transport.connectionState.value)
+        repeat(5) {
+            transport.retryRemote()
+            advance(60_000)
+        }
+        assertEquals(3, tail.connections.size)
+    }
+
+    @Test
     fun remote_rejectsUnclearNames() = runTest {
         val tail = RecordingConnector()
         val vpn = FakeVpn()
@@ -688,7 +884,7 @@ class TransportTest {
     }
 
     @Test
-    fun remote_refusalStopsButHomeKeepsTrying() = runTest {
+    fun remote_refusalStopsButHomeUsesItsAttempts() = runTest {
         val home = RecordingConnector()
         val tail = RecordingConnector()
         val transport = remoteTransport(home, tail, FakeVpn())
@@ -703,7 +899,7 @@ class TransportTest {
 
         transport.connect("192.168.1.5", 9876, null)
         home.latest.simulateFailure(httpCode = 403)
-        advance(600)
+        advance(2000)
         assertEquals(2, home.connections.size)
         transport.disconnect()
     }

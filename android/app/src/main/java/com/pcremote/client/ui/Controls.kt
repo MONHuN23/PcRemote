@@ -23,6 +23,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.pcremote.client.data.transport.ConnectionState
+import com.pcremote.client.data.transport.MAX_ATTEMPTS
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.theme.*
 
@@ -100,9 +101,10 @@ internal fun ChoiceRow(name: String, checked: Boolean, modifier: Modifier = Modi
 
 internal val ConnectionState.status get() = when (this) {
     is ConnectionState.Connected -> "Connected"
-    ConnectionState.Connecting -> "Connecting"
-    is ConnectionState.Authenticating -> "Authenticating"
-    is ConnectionState.Reconnecting -> "Reconnecting"
+    is ConnectionState.Connecting -> "Connecting · $attempt/$MAX_ATTEMPTS"
+    is ConnectionState.Authenticating -> "Authenticating · $attempt/$MAX_ATTEMPTS"
+    is ConnectionState.Reconnecting -> "Reconnecting · $attempt/$MAX_ATTEMPTS"
+    ConnectionState.Unreachable -> "PC unavailable"
     is ConnectionState.PinRequired -> "PIN required"
     is ConnectionState.NoPinConfirmation -> "PIN is off"
     ConnectionState.ReplacedElsewhere -> "Connected elsewhere"
@@ -113,7 +115,7 @@ internal val ConnectionState.status get() = when (this) {
 /** With the route, unless it is the home network. */
 internal val UiState.status get() = when (connectionState) {
     is ConnectionState.Connected, is ConnectionState.Authenticating, is ConnectionState.Reconnecting,
-    ConnectionState.Connecting -> connectionState.status + if (onRemote) " · Tailscale" else ""
+    is ConnectionState.Connecting -> connectionState.status + if (onRemote) " · Tailscale" else ""
     else -> connectionState.status
 }
 
@@ -131,7 +133,7 @@ internal fun ConnectionStatus(state: ConnectionState, label: String = state.stat
     val ink = color ?: when (state) {
         is ConnectionState.Connected -> StatusConnectedColor
         ConnectionState.ReplacedElsewhere, is ConnectionState.RouteFailed -> StatusErrorColor
-        ConnectionState.Disconnected -> TextSecondary
+        ConnectionState.Disconnected, ConnectionState.Unreachable -> TextSecondary
         else -> StatusConnectingColor
     }
     Row(verticalAlignment = Alignment.CenterVertically) {

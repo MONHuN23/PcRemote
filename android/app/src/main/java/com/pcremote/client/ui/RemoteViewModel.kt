@@ -381,7 +381,6 @@ class RemoteViewModel(
     }
 
     private var initialSettingsHandled = false
-    private var wasPausedByLifecycle = false
     private var previousConnectionState: ConnectionState = ConnectionState.Disconnected
     private var discoverJob: Job? = null
     private var findMovedJob: Job? = null
@@ -626,6 +625,14 @@ class RemoteViewModel(
                             remoteIp = newState.remoteIp,
                         )
 
+                        // Stays where the user is: the pad and the sheet both offer the way on.
+                        is ConnectionState.Unreachable -> state.copy(
+                            connectionState = newState,
+                            errorMessage = UNREACHABLE,
+                            pcTextFieldFocused = false,
+                            displays = state.displays.copy(locked = null, displays = reportedDisplays),
+                        )
+
                         is ConnectionState.ReplacedElsewhere -> state.copy(
                             connectionState = newState,
                             errorMessage = "Session replaced by another device",
@@ -679,13 +686,13 @@ class RemoteViewModel(
                     showPins()
                 }
                 updateMediaPolling()
-                if (newState == ConnectionState.Reconnecting(FIND_MOVED_PC_ATTEMPT)) findMovedPc()
+                if (newState == ConnectionState.Unreachable) findMovedPc()
             }
         }
     }
 
     /**
-     * The router may have given the PC a new address: look for its name once per outage.
+     * The router may have given the PC a new address: look for its name once, when all attempts have failed.
      * A name is easy to fake, so the user decides, and the saved PIN never goes to the new address.
      */
     private fun findMovedPc() {
@@ -706,10 +713,8 @@ class RemoteViewModel(
             val found = hosts.filter { it.hostname == name }.distinctBy { it.host to it.port }.singleOrNull() ?: return@launch
             if (found.host == host && found.port == port) return@launch
             _uiState.update {
-                val stillLost = it.connectionState is ConnectionState.Reconnecting ||
-                    it.connectionState == ConnectionState.Connecting
-                if (!stillLost || it.currentHost != host || it.currentPort != port) return@update it
-                it.copy(movedHost = found, discoveredHosts = hosts, isConnectionSheetOpen = true, isSettingsSheetOpen = false)
+                if (it.connectionState != ConnectionState.Unreachable || it.currentHost != host || it.currentPort != port) return@update it
+                it.copy(movedHost = found, discoveredHosts = hosts)
             }
         }
     }
@@ -862,27 +867,11 @@ class RemoteViewModel(
 
     fun onAppBackground() {
         leaveContext()
-        val current = transport.connectionState.value
-        val activeOrRetrying = current is ConnectionState.Connected ||
-            current is ConnectionState.Connecting ||
-            current is ConnectionState.Authenticating ||
-            current is ConnectionState.Reconnecting ||
-            // The user may be on the way to the Tailscale app: try again when they come back.
-            (current is ConnectionState.RouteFailed && current.problem.retryable)
-        if (activeOrRetrying) {
-            wasPausedByLifecycle = true
-            transport.disconnect()
-        } else {
-            wasPausedByLifecycle = false
-        }
+        transport.pause()
     }
 
-    fun onAppForeground() {
-        if (!wasPausedByLifecycle) return
-        wasPausedByLifecycle = false
-
-        connectAgain()
-    }
+    /** Goes on with the attempts that were left. A PC that was given up stays so. */
+    fun onAppForeground() = transport.resume()
 
     /** Wi-Fi is back: don't sit out the rest of the reconnect wait. */
     fun onNetworkAvailable() = transport.retryNow()
@@ -941,7 +930,7 @@ class RemoteViewModel(
             reportedDisplays = emptyList()
             _uiState.update { it.withoutPc() }
         }
-        wasPausedByLifecycle = false
+        findMovedJob?.cancel()
 
         _uiState.update {
             it.copy(
@@ -1001,7 +990,6 @@ class RemoteViewModel(
     private fun leavePc() {
         findMovedJob?.cancel()
         leaveContext()
-        wasPausedByLifecycle = false
         transport.forget()
         candidatePin = null
         remoteTarget = null
@@ -1047,21 +1035,22 @@ class RemoteViewModel(
         if (session != null) transport.disconnect(session)
     }
 
+    /** Disconnect, and Cancel on the way to a PC. The pairing stays. */
     fun disconnect() {
         leaveContext()
-        wasPausedByLifecycle = false
-        _uiState.update { it.copy(movedHost = null, power = PowerUiState()) }
+        findMovedJob?.cancel()
+        _uiState.update {
+            // Cancelled: the PC is still asleep or off.
+            it.copy(movedHost = null, power = if (it.connectionState.attempt != null) it.power else PowerUiState())
+        }
         transport.disconnect()
     }
 
-    /** The user's own wish: from here on the usual connection status counts again. */
+    /** The user's own wish: a new cycle, and the usual connection status counts again. */
     fun reconnect() {
-        _uiState.update { it.copy(power = PowerUiState()) }
-        connectAgain()
-    }
-
-    private fun connectAgain() {
-        wasPausedByLifecycle = false
+        if (transport.connectionState.value.attempt != null) return // a second tap: it is on its way
+        findMovedJob?.cancel()
+        _uiState.update { it.copy(movedHost = null, power = PowerUiState()) }
         leaveContext()
         val host = _uiState.value.currentHost
         val port = _uiState.value.currentPort
@@ -2152,8 +2141,7 @@ class RemoteViewModel(
         const val MEDIA_POLL_INTERVAL_MS = 1500L
         const val MEDIA_IDLE_POLL_INTERVAL_MS = 5000L
 
-        /** Reconnect attempt that also looks for the PC at a new address. */
-        const val FIND_MOVED_PC_ATTEMPT = 4
+        const val UNREACHABLE = "No answer after 3 attempts. Check that the PC is on and PcRemote is running."
         const val MEDIA_RESULT_SHOWN_MS = 4000L
 
         /** The PC needs at most about 2 s to list its tabs. */

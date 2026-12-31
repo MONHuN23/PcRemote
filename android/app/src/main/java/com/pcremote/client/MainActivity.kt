@@ -184,6 +184,8 @@ class MainActivity : ComponentActivity() {
                                 cursor = { cursor.value },
                                 onTouching = viewModel::padTouched,
                                 onReconnect = viewModel::reconnect,
+                                onDisconnect = viewModel::disconnect,
+                                onConnectToHost = { host, port -> viewModel.connectToHost(host, port) },
                                 covered = { covered.intValue },
                                 mediaPanel = { cards, place ->
                                     MediaSheet(
