@@ -190,7 +190,7 @@ While connected in the foreground, the app polls the PC for media state: every 1
 ![Prototype and app: Apps, details and picker](img/window-actions-1.png)
 ![Prototype and app: minimized; app: fullscreen, unknown display, moved](img/window-actions-2.png)
 
-* The details show the window, its display and state, **Bring to front** and the other displays. Only what the PC offers for this window is there. With one display there is no move. A minimized window says “Bring it to front to move it.”, a fullscreen one “Exit fullscreen on the PC to move or resize this window.”
+* The details show the window, its display and state, **Bring to front** and the other displays. Only what the PC offers for this window is there. With one display there is no move. A minimized window offers **Restore and move to**. **Window size** holds Minimize, Maximize and Restore as offered, and **Close window** asks first (M9.3). A fullscreen window says “Exit fullscreen on the PC to move or resize this window.”
 * **Both panels, one selection.** From Windows and from Apps it is the same page. Back leads to where the user came from, at the same place in the list.
 * **Never another window.** The choice ends after 30 s, when the window is gone, the PC is locked, the app leaves the screen, the session ends or the owner turns the switch off. Then it says so and offers to choose again.
 * While one command runs, no other can be tapped. A lost answer is never sent again: the phone asks for this window once more and says that it can't tell.

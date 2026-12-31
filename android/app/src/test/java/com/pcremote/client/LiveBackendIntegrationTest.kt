@@ -531,6 +531,28 @@ class LiveBackendIntegrationTest {
             assertEquals(shown, askFor(WindowResultMessage::class, WindowActionMessage("b5", moved.window!!.ref, "focus")))
             val back = askFor(WindowResultMessage::class, WindowActionMessage("b6", shown.window!!.ref, "move", second.displayId))
             assertEquals("ok" to second.displayId, back.result to back.window!!.displayId)
+            // Only the isolated --dry-run fixture. Never close a real program during a test.
+            if (System.getProperty("pcremote.liveWindowManagement") == "true") {
+                assertEquals("mock-tv", tv)
+                assertEquals("mock-main", second.displayId)
+                var row = back.window!!
+                suspend fun change(id: String, action: String, expected: String, destination: String? = null) {
+                    assertTrue(action in row.actions)
+                    val reply = askFor(WindowResultMessage::class, WindowActionMessage(id, row.ref, action, destination))
+                    assertEquals("ok", reply.result)
+                    row = reply.window!!
+                    assertEquals(second.number, row.number)
+                    assertEquals(expected, row.state)
+                }
+                change("c1", "maximize", "maximized")
+                change("c2", "minimize", "minimized")
+                change("c3", "restore_move", "maximized", tv)
+                assertEquals(tv, row.displayId)
+                change("c4", "restore", "normal")
+                assertTrue("close" in row.actions)
+                assertEquals("gone", askFor(WindowResultMessage::class, WindowActionMessage("c5", row.ref, "close")).result)
+                assertTrue(askFor(WindowListMessage::class, WindowListGetMessage("c6", ref = row.ref)).windows.isEmpty())
+            }
         } else {
             assertEquals("disabled", askFor(WindowResultMessage::class, WindowActionMessage("b3", "anything", "focus")).result)
         }

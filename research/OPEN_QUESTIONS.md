@@ -402,6 +402,15 @@ Five in-memory probes used the repository's existing mocks and synthetic data. T
 10. Move a window while a display change waits for **Keep**, and while a video becomes fullscreen: “busy”, and nothing moves.
 11. With **Two phones** on, only the phone in control can do it. Over Tailscale and with an old APK or exe on one side everything is as before.
 
+<a id="r9-w-c"></a>
+
+**Size and close (M9.3, C4), hands-on, open.** Same setup as above, new exe and APK.
+
+1. Minimize, maximize and restore a window from its details. The phone's state must match the PC.
+2. Minimize a window, then **Restore and move to** the other display.
+3. **Close window** asks first. With unsaved text the save prompt stays on the PC and nothing is lost.
+4. A program that hides to the tray, one that runs as administrator and a fullscreen video: note what the phone says.
+
 <a id="r9-t"></a>
 
 ### R9-T · TCL 55C6K, pending

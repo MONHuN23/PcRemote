@@ -1314,6 +1314,11 @@ class RemoteViewModel(
         windowListLink.pick.move(to.id, to.label)
     }
 
+    fun manageWindow(ref: String, action: String) {
+        resetPad?.invoke(false)
+        windowListLink.pick.manage(ref, action)
+    }
+
     /** A finger is on the touchpad, or the last one has just left it. */
     fun padTouched(active: Boolean) = deskLink.touching(active)
 

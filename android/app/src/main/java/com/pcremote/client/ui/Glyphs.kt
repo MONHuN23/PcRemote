@@ -49,6 +49,9 @@ internal object Glyphs {
 
     val Controls = glyph("Controls", "M21 5h-7M10 5H3M21 12h-9M8 12H3M21 19h-5M12 19H3M14 3v4M8 10v4M16 17v4")
     val Windows = glyph("Windows", box(2f, 4f, 20f, 16f, 2f) + "M10 4v4M2 8h20M6 4v4")
+    val Minimize = glyph("Minimize", "M4 18h16")
+    val Restore = glyph("Restore", box(13f, 13f, 9f, 9f, 2f) +
+        "M9 16a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h5a2 2 0 0 1 2 2M4 11a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h5a2 2 0 0 1 2 2")
     val Power = glyph("Power", "M12 3v8.5M7 6.3a8 8 0 1 0 10 0")
     val Lock = glyph("Lock", box(3f, 11f, 18f, 11f, 2f) + "M7 11V7a5 5 0 0 1 10 0v4")
     val LockOpen = glyph("Lock open", box(3f, 11f, 18f, 11f, 2f) + "M7 11V7a5 5 0 0 1 9.9-1")

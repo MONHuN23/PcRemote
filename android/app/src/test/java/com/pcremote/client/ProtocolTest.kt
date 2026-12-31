@@ -426,6 +426,23 @@ class ProtocolTest {
             (read("""{"type":"windows_state","request_id":"w","window":{"name":"Brave","number":2}}""") as WindowsStateMessage).window)
     }
 
+    @Test
+    fun windowManagementIsAdditiveOnV1() {
+        fun json(message: ClientMessage) = ProtocolJson.encodeToString(ClientMessage.serializer(), message)
+        fun read(json: String) = ProtocolJson.decodeFromString(ServerMessage.serializer(), json)
+        for (action in listOf("minimize", "maximize", "restore", "close")) {
+            assertJsonEquals("""{"type":"window_action","request_id":"x","ref":"r","action":"$action"}""",
+                json(WindowActionMessage("x", "r", action)))
+        }
+        assertJsonEquals("""{"type":"window_action","request_id":"x4","ref":"r4","action":"restore_move","display_id":"1a2b3-1102"}""",
+            json(WindowActionMessage("x4", "r4", "restore_move", "1a2b3-1102")))
+        assertEquals(WindowResultMessage("x5", "requested"), read("""{"type":"window_result","request_id":"x5","result":"requested"}"""))
+        // M9.2 treats the action names as strings. Unknown names do not affect its two controls.
+        val extended = read("""{"type":"window_list","allowed":true,"can_act":true,"windows":[
+            {"ref":"r","name":"Brave","actions":["focus","move","minimize","maximize","close","future"]}]}""") as WindowListMessage
+        assertEquals(listOf("focus", "move"), extended.windows.single().actions.filter { it in setOf("focus", "move") })
+    }
+
     /** The same lines as in backend/tests/test_window_actions.py. */
     @Test
     fun windowActions_matchWire() {

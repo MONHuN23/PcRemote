@@ -28,6 +28,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 
 /** Window details, an app's windows and the Apps page of docs/mockups/pcremote-m9-interactive.html, with its windows. */
 @RunWith(RobolectricTestRunner::class)
@@ -43,8 +44,10 @@ class WindowActionScreenTest {
     private val main = DisplayInfo("main", "Philips 27E1N1800A", 0, 0, 3840, 2160, 1.75, 60.0, true, true, "Main", true, 100)
     private val side = DisplayInfo("side", "Samsung S24F350", 3840, 0, 1920, 1080, 1.0, 60.0, nickname = "Bal", canRename = true)
     private val tv = DisplayInfo("tv", "TCL 55C6K Google TV", 5760, 0, 3840, 2160, 3.0, 30.0, nickname = "TCL TV", canRename = true)
-    private val both = listOf("focus", "move")
-    private val w1 = ListedWindow("w1", "Brave", "maximized", 1, "main", true, "a2", "Intervallumbecslések · YouTube", listOf("brave"), both)
+    private val both = listOf("focus", "move", "minimize", "maximize", "close")
+    private val large = listOf("focus", "move", "minimize", "restore", "close")
+    private val small = listOf("focus", "restore_move", "restore", "close")
+    private val w1 = ListedWindow("w1", "Brave", "maximized", 1, "main", true, "a2", "Intervallumbecslések · YouTube", listOf("brave"), large)
     private val w2 = ListedWindow("w2", "Brave", "normal", 2, "main", false, "a2", "Harbour timelapse at dusk", listOf("brave"), both)
     private val w3 = ListedWindow("w3", "File Explorer", "normal", null, "main", false, "a6", "Downloads", emptyList(), both)
     private val w4 = ListedWindow("w4", "Spotify", "minimized", null, "side", false, "a4", "Late Lights", listOf("spotify"), listOf("focus"))
@@ -166,6 +169,18 @@ class WindowActionScreenTest {
         target("window_to_tv")
         rule.onNodeWithTag("window_details").performScrollTo()
         shoot("details$size")
+        target("window_minimize")
+        target("window_maximize")
+        target("window_close")
+        shoot("actions$size")
+        press("window_close")
+        target("window_close_cancel")
+        target("window_close_confirm")
+        rule.runOnIdle { saveScreenshot(ShadowDialog.getLatestDialog().window!!.decorView, "window-question$size") }
+        rule.onNodeWithText("Close Brave · Window 2?").assertExists()
+        rule.onNodeWithText("The app may ask you to save changes on the PC.", substring = true).assertExists()
+        press("window_close_cancel")
+        assertTrue(sent<WindowActionMessage>().isEmpty())
     }
 
     @Test fun usual() = walkThrough("")
@@ -178,6 +193,62 @@ class WindowActionScreenTest {
 
     @Test @Config(qualifiers = "w412dp-h838dp-xhdpi", fontScale = 2f)
     fun doubleText() = walkThrough("-font2")
+
+    @Test
+    fun resizeThenMoveAndConfirmOnlyTheCurrentWindow() {
+        byDisplay()
+        details(w2)
+        rule.onNodeWithTag("window_restore").assertDoesNotExist()
+        tap("window_maximize")
+        rule.onNodeWithTag("window_close").assertIsNotEnabled()
+        result("ok", w2.copy(ref = "large", state = "maximized", actions = large))
+        rule.onNodeWithTag("window_maximize").assertDoesNotExist()
+        target("window_restore")
+        shoot("large")
+        tap("window_minimize")
+        result("ok", w2.copy(ref = "mini", state = "minimized", actions = small))
+        rule.onNodeWithTag("window_minimize").assertDoesNotExist()
+        rule.onNodeWithTag("window_maximize").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Restore and move to").assertExists()
+        target("window_restore")
+        shoot("mini")
+        tap("window_to_tv")
+        result("ok", w2.copy(ref = "there", displayId = "tv", state = "maximized", actions = large))
+        tap("window_restore")
+        result("ok", w2.copy(ref = "normal", displayId = "tv"))
+        tap("window_close")
+        rule.onNodeWithText("Close Brave · Window 2?").assertIsDisplayed()
+        rule.onNodeWithText("3 · TCL TV · Normal\n\nThe app may ask you to save changes on the PC.").assertIsDisplayed()
+        press("window_close_confirm")
+        rule.onNodeWithTag("window_close_dialog").assertDoesNotExist()
+        result("requested")
+        rule.onNodeWithTag("window_details").assertDoesNotExist()
+        rule.onNodeWithText("Close requested", substring = true).assertExists()
+        assertEquals(listOf("w2" to "maximize", "large" to "minimize", "mini" to "restore_move", "there" to "restore", "normal" to "close"),
+            sent<WindowActionMessage>().map { it.ref to it.action })
+    }
+
+    @Test
+    fun takeoverDismissesTheQuestionAndAnOldPcOffersNoSizeOrClose() {
+        byDisplay()
+        details(w2)
+        tap("window_close")
+        link.simulateTurn(true)
+        rule.waitForIdle()
+        rule.onNodeWithTag("window_close_dialog").assertDoesNotExist()
+        rule.onNodeWithTag("window_close").assertIsNotEnabled()
+        link.simulateTurn(false)
+        rule.waitForIdle()
+        rule.onNodeWithTag("window_close_dialog").assertDoesNotExist()
+        press("controls_back")
+        val old = w2.copy(actions = listOf("focus", "move"))
+        list(listOf(old))
+        details(old)
+        target("window_to_tv")
+        rule.onNodeWithTag("window_minimize").assertDoesNotExist()
+        rule.onNodeWithTag("window_close").assertDoesNotExist()
+        assertTrue(sent<WindowActionMessage>().isEmpty())
+    }
 
     @Test
     fun aWindowIsMovedAndBroughtForwardFromItsPage() {
@@ -250,6 +321,8 @@ class WindowActionScreenTest {
         details(w2)
         rule.onNodeWithTag("window_focus").assertIsEnabled()
         rule.onNodeWithTag("window_to_main").assertDoesNotExist()
+        target("window_maximize")
+        target("window_close")
         shoot("one-display")
         assertTrue(sent<WindowActionMessage>().isEmpty())
     }

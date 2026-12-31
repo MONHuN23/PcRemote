@@ -2,7 +2,7 @@
 
 **Single roadmap · v0.2.0 baseline.** Read [AGENTS.md](AGENTS.md) for engineering constraints and [CONTEXT.md](CONTEXT.md) §6 for the v1 protocol. Update this plan and §10 after each milestone. Earlier plans and audit details remain in Git at `423727b`.
 
-**Next work** — Physical phone, PC and TV acceptance, now including [M7.10](#m710--fullscreen-in-any-web-player), fullscreen in any web player, [M7.11](#m711--media-controls-v2), the new media controls, [M7.12](#m712--power-button), the Power button, [M9.6](#m96), Forget PC, [M9.7](#m97), three attempts and Cancel, [M9.8](#m98), two phones taking turns, [M9.1](#m91), the read-only window list, and [M9.2](#m92), switching to and moving one window. The connection work is complete in code. Of the window work C (M9.3) is next.
+**Next work** — Physical phone, PC and TV acceptance, now including [M7.10](#m710--fullscreen-in-any-web-player), fullscreen in any web player, [M7.11](#m711--media-controls-v2), the new media controls, [M7.12](#m712--power-button), the Power button, [M9.6](#m96), Forget PC, [M9.7](#m97), three attempts and Cancel, [M9.8](#m98), two phones taking turns, [M9.1](#m91), the read-only window list, and [M9.2](#m92), switching to and moving one window, and [M9.3](#m93), minimize, maximize, restore and close. The connection and window work is complete in code.
 
 The [M8 work and remaining device checks](#m8) include the Controls, Apps and Windows panels. [M9](#m9) has the [window list](#m91), proposes individual window actions, a separate TCL input trial and [connection controls for one or two phones](#m96). Keep experiments separate from release checks.
 
@@ -455,16 +455,20 @@ The phone's **Active** and **By display** views were built here and not in B3, b
 
 **Automated gate, 31 December 2026.** Backend 1618 tests passed, 20 skipped, no expected failures left; 38 tests of the PC window. Android 540 tests, 0 failed, 5 opt-in live tests skipped. Lint without errors. `LiveBackendIntegrationTest` with and without a PIN and `LiveTwoPhonesTest` passed against `--dry-run`. Compared with the prototype at 412 and 320 dp, in landscape and with double text. Differences: **Window size** and **Close** are not shown before M9.3; minimized and fullscreen windows can't be moved yet and say so; the destination display in Apps appears only with the new switch on; notices stand where the app already shows them. Not verified: real Windows programs and a real phone.
 
+<a id="m93"></a>
+
 #### M9.3 — Manage the selected window
 
 **Bundle C · State and close.** Ship only the operations verified for that window. A failed operation must leave other windows alone.
 
 | Task and scope | Needs · size | Acceptance | Tests |
 |---|---|---|---|
-| [ ] C1 · Minimize, maximize and restore | B4 · M | Offer valid actions for the observed state. Read back the target and report denied or uncertain results. Explain possible activation. | Fake delayed and refused show events, foreground unchanged or changed, hung, elevated and non-resizable targets. |
-| [ ] C2 · Move special states | C1 · L | Verify maximized placement and later restore. Qualify minimized moves separately. If preservation fails, offer explicit restore then move or disable the action. Keep unsupported fullscreen cases out. | W4, negative coordinates, mixed DPI, taskbar offsets, unplug between steps, restore after move and [R9-W](research/OPEN_QUESTIONS.md#r9-w). |
-| [ ] C3 · Request close safely | B4, C1 · M | Confirm the named target separately, revalidate, post once. Distinguish requested, gone and unverified. Never dismiss a save prompt or terminate a process. | Changed selection during confirmation, duplicate titles, save, veto, hide to tray, timeout, lost reply, old clients and takeover. |
+| [x] C1 · Minimize, maximize and restore | B4 · M | Offer valid actions for the observed state. Read back the target and report denied or uncertain results. Explain possible activation. | Fake delayed and refused show events, foreground unchanged or changed, hung, elevated and non-resizable targets. |
+| [x] C2 · Move special states | C1 · L | Verify maximized placement and later restore. Qualify minimized moves separately. If preservation fails, offer explicit restore then move or disable the action. Keep unsupported fullscreen cases out. | W4, negative coordinates, mixed DPI, taskbar offsets, unplug between steps, restore after move and [R9-W](research/OPEN_QUESTIONS.md#r9-w). |
+| [x] C3 · Request close safely | B4, C1 · M | Confirm the named target separately, revalidate, post once. Distinguish requested, gone and unverified. Never dismiss a save prompt or terminate a process. | Changed selection during confirmation, duplicate titles, save, veto, hide to tray, timeout, lost reply, old clients and takeover. |
 | [ ] C4 · Verify the complete path | C1–3 · S | Record §E and R9-W with actual phone, PC and TV. Compare original shortcuts and both paths to the same window. Document unavailable cases. | Normal and large text, landscape, TalkBack, one thumb, physical display changes and reconnect with disposable windows. |
+
+**Automated gate, 31 December 2026.** C1–C3 done. Backend 1699 tests passed, 17 skipped; Android 546 tests, 0 failed, 5 opt-in live tests skipped; lint without errors (local Windows run). C4 and real windows, PC and phone are not verified.
 
 <a id="m94"></a>
 

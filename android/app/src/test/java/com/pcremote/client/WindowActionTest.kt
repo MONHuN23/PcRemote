@@ -94,14 +94,57 @@ class WindowActionTest {
         receive(WindowResultMessage(commands.last().requestId, result, window))
 
     /** On the page of the second Brave window, which the PC has looked at again. */
-    private fun pickTwo() {
+    private fun pickTwo(current: ListedWindow = two) {
         run(vm::openWindows)
         run { vm.showWindowsByDisplay(true) }
         answer()
         run { vm.openWindow(two) }
         assertEquals("r2", asked.last().ref)
-        answer(listOf(two.copy(ref = "n2")))
+        answer(listOf(current.copy(ref = "n2")))
         assertEquals("n2", picked!!.window.ref)
+    }
+
+    @Test
+    fun aLostCloseOnlyReadsTheSameWindowAndIgnoresALateReply() {
+        start()
+        val canClose = two.copy(actions = both + "close")
+        pickTwo(canClose)
+        run { vm.manageWindow("n2", "close") }
+        run { vm.manageWindow("n2", "close") }
+        pass(6_001)
+        assertEquals("n2", asked.last().ref)
+        result("gone")
+        answer(listOf(canClose.copy(ref = "next")))
+        assertTrue(picked!!.note!!.contains("unverified"))
+        run { vm.manageWindow("n2", "close") }
+        assertEquals(1, commands.size)
+        assertEquals("next", picked!!.window.ref)
+    }
+
+    @Test
+    fun oldOfferOrChangedSelectionNeverClosesAnotherWindow() {
+        start()
+        pickTwo()
+        run { vm.manageWindow("n2", "close") }
+        run { vm.manageWindow("n2", "maximize") }
+        run { vm.openWindow(one) }
+        answer(listOf(one.copy(ref = "next", actions = both + "close")))
+        run { vm.manageWindow("n2", "close") }
+        assertTrue(commands.isEmpty())
+    }
+
+    @Test
+    fun closeResultsNeverClaimAnAppExited() {
+        start()
+        for ((result, message) in listOf("requested" to "Close requested", "gone" to "Window no longer listed",
+            "unverified" to "Close unverified", "denied" to "Windows denied the close request")) {
+            pickTwo(two.copy(actions = both + "close"))
+            run { vm.manageWindow("n2", "close") }
+            result(result)
+            assertEquals(WINDOWS, page)
+            assertTrue(feedback.last().startsWith(message))
+            run(vm::closeControls)
+        }
     }
 
     @Test
