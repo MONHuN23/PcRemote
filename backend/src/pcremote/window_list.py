@@ -63,12 +63,36 @@ class Rights(NamedTuple):
     act: bool
 
 
-def actions_for(state: str, display_id: str | None) -> tuple[str, ...]:
-    """What can be done with a window that is like this. Nothing while its place isn't certain.
-    A minimized or fullscreen window isn't moved: its state couldn't be kept (M9.3)."""
-    if display_id is None:
+def actions_for(window: DeskWindow, display_id: str | None) -> tuple[str, ...]:
+    """Keep the M9.2 actions first. A minimized move explicitly permits activation."""
+    if display_id is None or not window.manageable:
         return ()
-    return ("focus", "move") if state in ("normal", "maximized") else ("focus",)
+    if window.state == "fullscreen":
+        return ("focus",)
+    if window.state == "minimized":
+        actions = ["focus", "restore_move", "restore"]
+    else:
+        actions = ["focus", "move"]
+        if window.can_minimize:
+            actions.append("minimize")
+        if window.state == "maximized":
+            actions.append("restore")
+        elif window.can_maximize:
+            actions.append("maximize")
+    if window.can_close:
+        actions.append("close")
+    return tuple(actions)
+
+
+class Offer(NamedTuple):
+    actions: tuple[str, ...]
+    close_target: int
+    valid: Callable[[], bool]
+
+
+def close_target(window: DeskWindow) -> int:
+    """Local change detector only. A different document needs fresh confirmation."""
+    return hash((window.title, window.path, window.app_id, window.state, window.screen))
 
 
 class WindowRefs:
@@ -82,16 +106,30 @@ class WindowRefs:
         self._clock = clock
         self._windows: dict[str, tuple[WindowId, float]] = {}  # and until when it may be used
         self._before: dict[str, WindowId] = {}  # used, or of the list before
+        self._offers: dict[str, Offer] = {}
+        self._generation = 0
 
     def renew(self, windows: Iterable[WindowId]) -> list[str]:
         """Forget the ones before."""
         self._before = {ref: window for ref, (window, _) in self._windows.items()}
         self._windows = {}
+        self._offers.clear()
+        self._generation += 1
         return [self.add(window) for window in windows]
+
+    def offer(self, ref: str, window: DeskWindow, row: ListedWindow) -> ListedWindow:
+        generation, until = self._generation, self._windows[ref][1]
+        self._offers[ref] = Offer(row.actions, close_target(window),
+                                  lambda: self._generation == generation and self._clock() < until)
+        return replace(row, ref=ref)
+
+    def offered(self, ref: str) -> Offer | None:
+        return self._offers.get(ref)
 
     def add(self, window: WindowId, instead_of: str = "") -> str:
         if instead_of in self._windows:
             self._before[instead_of] = self._windows.pop(instead_of)[0]
+            self._offers.pop(instead_of, None)
         while len(self._before) > MAX_KNOWN:
             del self._before[next(iter(self._before))]
         ref = secrets.token_urlsafe(9)
@@ -108,6 +146,7 @@ class WindowRefs:
         window = self.find(ref)
         if window is not None:
             del self._windows[ref]
+            self._offers.pop(ref, None)
             self._before[ref] = window
         return window
 
@@ -117,6 +156,8 @@ class WindowRefs:
 
     def clear(self) -> None:
         self._windows, self._before = {}, {}
+        self._offers.clear()
+        self._generation += 1
 
 
 class Numbers:
@@ -267,7 +308,7 @@ class WindowList:
         row = self._row(window, front, displays, keys, rights)
         if row.icon_key is not None:
             phone.icon_keys.setdefault("list", set()).add(row.icon_key)
-        return replace(row, ref=phone.refs.add(window.id, instead_of=ref))
+        return phone.refs.offer(phone.refs.add(window.id, instead_of=ref), window, row)
 
     async def _places(self) -> Sequence[DisplayInfo]:
         try:
@@ -293,7 +334,7 @@ class WindowList:
             "-" * 12, w.name, w.state, self._numbers.number(w.id), display_id, w.handle == front, keys.get(w.path),
             (clean(w.title, MAX_WINDOW_TITLE_LEN) or None) if rights.titles else None,
             tuple(entry.id for entry in self._entries() if _of(entry, w)),
-            actions_for(w.state, display_id) if rights.act else ())
+            actions_for(w, display_id) if rights.act else ())
 
     async def _look(self, phone: Session, msg: WindowListGetMessage) -> WindowListMessage | str:
         displays = await self._places()
@@ -319,7 +360,7 @@ class WindowList:
         rights = self.rights(phone)  # the owner may have changed it meanwhile
         if not rights.see:
             return "disabled"
-        rows = [(w.id, self._row(w, found.front, displays, keys, rights)) for w in windows]
+        rows = [(w, self._row(w, found.front, displays, keys, rights)) for w in windows]
         room = MAX_WINDOW_LIST_BYTES - ENVELOPE_BYTES
         for n, (_, row) in enumerate(rows):
             room -= listed_window_bytes(row)
@@ -327,13 +368,13 @@ class WindowList:
                 del rows[n:]
                 partial = True
                 break
-        rows.sort(key=lambda row: places[row[0]])
-        refs = phone.refs.renew(window for window, _ in rows)
+        rows.sort(key=lambda row: places[row[0].id])
+        refs = phone.refs.renew(window.id for window, _ in rows)
         told = phone.icon_keys.get("list", set())
         phone.icon_keys["list"] = ({row.icon_key for _, row in rows if row.icon_key is not None}
                                    | (told if len(told) < MAX_KNOWN else set()))
         phone.list_rights = rights
-        return WindowListMessage(True, tuple(replace(row, ref=ref) for (_, row), ref in zip(rows, refs, strict=True)),
+        return WindowListMessage(True, tuple(phone.refs.offer(ref, w, row) for (w, row), ref in zip(rows, refs, strict=True)),
                                  msg.request_id, "ok", partial, rights.act)
 
     def _scan(self) -> Scan | str:

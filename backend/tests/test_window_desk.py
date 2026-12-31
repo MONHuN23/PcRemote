@@ -298,7 +298,8 @@ class FakeUser32:
         for name in ("GetForegroundWindow", "GetAncestor", "GetClassNameW", "SetWindowPos", "SetWindowPlacement",
                      "MonitorFromPoint", "MonitorFromWindow", "GetMonitorInfoW", "GetWindowRect",
                      "GetWindowPlacement", "GetWindow", "GetWindowLongW", "IsWindowVisible", "IsIconic",
-                     "IsHungAppWindow", "EnumWindows", "GetCursorPos", "IsZoomed"):
+                     "IsHungAppWindow", "EnumWindows", "GetCursorPos", "IsZoomed", "IsWindow",
+                     "PostMessageW", "ShowWindowAsync"):
             method = getattr(self, "_" + name)
             setattr(self, name, _Function(method))
 
@@ -320,6 +321,23 @@ class FakeUser32:
 
     def _IsWindowVisible(self, hwnd: int) -> bool:
         return hwnd in self.all and self.all[hwnd].get("visible", True)
+
+    def _IsWindow(self, hwnd: int) -> bool:
+        return hwnd in self.all
+
+    def _PostMessageW(self, hwnd: int, msg: int, wparam: int, lparam: int) -> bool:
+        assert (msg, wparam, lparam) == (0x10, 0, 0)
+        self.calls.append(f"close {hwnd}")
+        return not self.stuck
+
+    def _ShowWindowAsync(self, hwnd: int, cmd: int) -> bool:
+        self.calls.append(f"async {cmd}")
+        if not self.stuck:
+            window = self.all[hwnd]
+            if cmd == 6:
+                window["before"] = window.get("maximized", False)
+            window.update(minimized=cmd == 6, maximized=cmd == 3 or (cmd == 9 and window.pop("before", False)))
+        return not self.stuck
 
     def _IsIconic(self, hwnd: int) -> bool:
         return self.all[hwnd].get("minimized", False)
@@ -376,7 +394,7 @@ class FakeUser32:
         rect = (normal.left, normal.top, normal.right, normal.bottom)
         self.calls.append(f"show {place._obj.showCmd}")
         if not self.stuck:
-            self.all[hwnd].update(rect=rect, normal=rect)
+            self.all[hwnd].update(rect=rect, normal=rect, maximized=place._obj.showCmd == 3)
         return not self.stuck
 
 
@@ -486,7 +504,7 @@ def test_moving_keeps_what_the_window_is() -> None:
     assert desk.move(desk.foreground(), TV)  # type: ignore[arg-type]
     assert desk._api.user32.calls == ["show 1", "show 3"] and windows[2]["normal"][0] > 2560
     desk = win32(windows, 3)
-    assert desk.move(desk.foreground(), TV) and windows[3]["rect"] == TV  # type: ignore[arg-type]
+    assert not desk.move(desk.foreground(), TV) and windows[3]["rect"] == MAIN  # type: ignore[arg-type]
 
 
 def test_a_window_that_does_not_move_is_said() -> None:

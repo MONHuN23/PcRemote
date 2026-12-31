@@ -424,6 +424,7 @@ def activate_window(
     api: Any = None,
     *,
     alt_key_event: Callable[[bool], None] | None = None,
+    guard: Callable[[], bool] = lambda: True,
     timeout_s: float = 0.35,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
@@ -443,6 +444,8 @@ def activate_window(
         return False
 
     if user32.IsIconic(hwnd):
+        if not guard():
+            return False
         user32.ShowWindowAsync(hwnd, SW_RESTORE)  # doesn't wait for the other program
         restored_by = clock() + RESTORE_WAIT_S
         while user32.IsIconic(hwnd) and clock() < restored_by:
@@ -450,6 +453,8 @@ def activate_window(
     end = clock() + timeout_s
 
     # Step 1: Direct SetForegroundWindow.
+    if not guard():
+        return False
     try:
         user32.SetForegroundWindow(hwnd)
     except Exception:
@@ -465,8 +470,14 @@ def activate_window(
         if fg_tid and cur_tid and fg_tid != cur_tid:
             attached = False
             try:
+                if not guard():
+                    return False
                 attached = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+                if not guard():
+                    return False
                 user32.BringWindowToTop(hwnd)
+                if not guard():
+                    return False
                 user32.SetForegroundWindow(hwnd)
             except Exception:
                 pass
@@ -480,8 +491,12 @@ def activate_window(
     if alt_key_event is not None:
         pressed = False
         try:
+            if not guard():
+                return False
             alt_key_event(True)
             pressed = True
+            if not guard():
+                return False
             user32.SetForegroundWindow(hwnd)
         except Exception:
             pass

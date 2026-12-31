@@ -1,6 +1,6 @@
 """W1 to W6 from ``research/OPEN_QUESTIONS.md#r9-issues``, each as a small fixed scene (M9.1, A1).
 
-W3 and W5 are repaired by M9.1, the others by M9.2. W4 keeps parts for M9.3: minimized and
+W3 and W5 are repaired by M9.1, W1, W2 and W6 by M9.2. W4 also covers minimized and
 fullscreen windows, and the size.
 """
 from __future__ import annotations
@@ -49,11 +49,11 @@ async def test_w2_nothing_comes_forward_for_a_phone_that_is_gone() -> None:
     here, forward = [True], []
 
     class Desk(MockWindows):
-        def move(self, window: DeskWindow, screen: Any) -> bool:
+        def move(self, window: DeskWindow, screen: Any, **kwargs: Any) -> bool:
             here[0] = False  # the phone goes away while Windows works
             return super().move(window, screen)
 
-        def bring_forward(self, window: DeskWindow) -> bool:
+        def bring_forward(self, window: DeskWindow, **kwargs: Any) -> bool:
             forward.append(window.handle)
             return False
 

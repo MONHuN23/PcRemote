@@ -333,7 +333,8 @@ class PcRemoteServer:
         usable = None if launcher is None else launcher.desk.usable
         self.window_list = WindowList(windows, usable, config, self._list_displays, self.apps.entries, icons)
         self.window_actions = WindowActions(windows, usable, self.window_list, self._list_displays,
-                                            connected=lambda phone: self.connected(phone.conn),
+                                            connected=lambda phone: self.connected(phone.conn) and (
+                                                not phone.takes_turns or self.turns.owner is phone),
                                             in_the_way=self._in_the_way)
         self.icons = icons
         self._listing_tabs = asyncio.Lock()
