@@ -53,7 +53,7 @@ from .fullscreen_button import Rect, center
 from .fullscreen_flow import enter_fullscreen
 from .input_backend import InputBackend
 from .clipboard import Clipboard, ClipboardWorker
-from .launcher import AppLauncher
+from .launcher import WINDOW_CHANGES, AppLauncher
 from .media import MediaController, VideoWindow, fullscreen_reply
 from .net_policy import Route, client_route, is_shared_address
 from .power import PowerControl, PowerProvider
@@ -62,6 +62,7 @@ from .sleep_clock import Clock
 from .sleep_timer import SleepTimer
 from .turns import Turns, is_action
 from .window_desk import WindowDesk, WindowService, display_of
+from .window_actions import WindowActions
 from .window_list import WindowList
 from .protocol import (
     DISPLAY_SETUP_ACTIONS,
@@ -120,8 +121,10 @@ from .protocol import (
     TimerSetMessage,
     TimerStateMessage,
     TurnAckMessage,
+    WindowActionMessage,
     WindowListGetMessage,
     WindowMoveMessage,
+    WindowResultMessage,
     WindowsGetMessage,
     parse_client_message,
     serialize_server_message,
@@ -192,7 +195,8 @@ BACKGROUND_MESSAGES = (ClipboardGetMessage, ClipboardSetMessage, MediaSessionMes
                        DisplayProfileDeleteMessage, PowerMessage,
                        TimerGetMessage, TimerSetMessage, TimerCancelMessage,
                        AppsGetMessage, AppLaunchMessage,
-                       WindowsGetMessage, WindowMoveMessage, WindowListGetMessage, IconGetMessage)
+                       WindowsGetMessage, WindowMoveMessage, WindowListGetMessage, WindowActionMessage,
+                       IconGetMessage)
 
 
 # All that a phone on the remote route may send. Whatever is added to the protocol later is
@@ -319,15 +323,18 @@ class PcRemoteServer:
         self.apps = AppService(
             launcher, config,
             route=lambda: None if self._current is None else self._current.route,  # two: both "lan"
-            in_the_way=lambda: self.display_guard.pending or self._entering_fullscreen,
+            in_the_way=self._in_the_way,
             icons=icons, display_ids=self._display_ids)
         self.windows = WindowService(
             windows, icons, self._list_displays,
             names=lambda: program_names(self.apps.entries()),
-            in_the_way=lambda: self.display_guard.pending or self._entering_fullscreen)
+            in_the_way=self._in_the_way)
         # Without the launcher nobody can say whether this user is at an unlocked screen.
-        self.window_list = WindowList(windows, None if launcher is None else launcher.desk.usable, config,
-                                      self._list_displays, self.apps.entries, icons)
+        usable = None if launcher is None else launcher.desk.usable
+        self.window_list = WindowList(windows, usable, config, self._list_displays, self.apps.entries, icons)
+        self.window_actions = WindowActions(windows, usable, self.window_list, self._list_displays,
+                                            connected=lambda phone: self.connected(phone.conn),
+                                            in_the_way=self._in_the_way)
         self.icons = icons
         self._listing_tabs = asyncio.Lock()
         self._display_busy = asyncio.Lock()  # requests apply in arrival order (lock, unlock...)
@@ -355,6 +362,10 @@ class PcRemoteServer:
     def connected(self, conn: ServerConnection) -> bool:
         """Is this phone still logged in? What it started must end when it isn't."""
         return conn in self.sessions
+
+    def _in_the_way(self) -> bool:
+        """No window may be changed now (any thread)."""
+        return self.display_guard.pending or self._entering_fullscreen
 
     # Of the phone in control; there is usually only this one.
 
@@ -674,7 +685,7 @@ class PcRemoteServer:
                                              self.windows.desk is not None and not new.remote,
                                              self.displays is not None and not new.remote,
                                              self.turns.view(new) if new.takes_turns else None,
-                                             self.window_list.offered(new)))
+                                             *self.window_list.offered(new)))
         if not new.remote:
             self._spawn(self.power.watch(lambda: self.connected(conn), partial(self._lock_news, new)))
         return True
@@ -813,10 +824,10 @@ class PcRemoteServer:
             await self._send_quietly(conn, reply)
 
     async def _app_request(self, conn: ServerConnection, msg: AppLaunchMessage,
-                           call: asyncio.Task[str]) -> None:
+                           call: asyncio.Task[AppResultMessage]) -> None:
         result = await asyncio.shield(call)
         if self.connected(conn):
-            await self._send_quietly(conn, AppResultMessage(msg.request_id, msg.id, result))
+            await self._send_quietly(conn, result)
 
     # -- windows, icons ----------------------------------------------------------------
 
@@ -829,6 +840,9 @@ class PcRemoteServer:
 
     async def _window_list_request(self, phone: Session, msg: WindowListGetMessage) -> None:
         await self.window_list.answer(phone, msg, partial(self._send_if_here, phone.conn))
+
+    async def _window_action_request(self, phone: Session, call: asyncio.Task[WindowResultMessage]) -> None:
+        await self._send_if_here(phone.conn, await asyncio.shield(call))
 
     async def _icon_request(self, phone: Session, msg: IconGetMessage) -> None:
         """Only pictures that this phone was told of, and still is allowed to see."""
@@ -911,7 +925,8 @@ class PcRemoteServer:
                     continue
                 if isinstance(msg, AppLaunchMessage):
                     phone.apps_listens = True
-                    launch = self.apps.launch(msg, lambda: self.connected(conn), phone.key)
+                    launch = self.apps.launch(msg, lambda: self.connected(conn), phone.key,
+                                              partial(self.window_actions.placer, phone))
                     self._serve(phone, msg, self._app_request(conn, msg, launch))
                     continue
                 if isinstance(msg, (WindowsGetMessage, WindowMoveMessage)):
@@ -919,6 +934,9 @@ class PcRemoteServer:
                     continue
                 if isinstance(msg, WindowListGetMessage):
                     self._serve(phone, msg, self._window_list_request(phone, msg))
+                    continue
+                if isinstance(msg, WindowActionMessage):
+                    self._serve(phone, msg, self._window_action_request(phone, self.window_actions.run(phone, msg)))
                     continue
                 if isinstance(msg, IconGetMessage):
                     self._serve(phone, msg, self._icon_request(phone, msg))
@@ -1247,7 +1265,7 @@ class PcRemoteServer:
         """Make the window's video fullscreen; returns the ``fullscreen_*`` outcome."""
         if window.page is None:  # not a browser whose pages we can search
             return await self._send_fullscreen_key(conn, window, "f", check_text=check_text)
-        if self._entering_fullscreen:
+        if self._entering_fullscreen or WINDOW_CHANGES.locked():
             return "busy"
         if not self.connected(conn):
             return "failed"
@@ -1534,7 +1552,8 @@ class PcRemoteServer:
         listing = await self._display_listing(conn, "failed")
         if listing is None or not listing.available or not self.connected(conn):
             return listing
-        reason = "busy" if guard.pending else check_change(listing.displays, msg.action, msg.id)
+        reason = ("busy" if guard.pending or WINDOW_CHANGES.locked()
+                  else check_change(listing.displays, msg.action, msg.id))
         if reason is None:
             self._trying = None
             guard.start(msg.action, msg.id, conn)  # no await since the check: never refused
@@ -1543,14 +1562,14 @@ class PcRemoteServer:
 
     async def _try_setup(self, msg: SetDisplayConfigMessage, conn: ServerConnection | None) -> str | None:
         """Start ``enable`` or ``profile``. The result if nothing starts; None: news will follow."""
-        if self.display_guard.pending:
+        if self.display_guard.pending or WINDOW_CHANGES.locked():
             return "busy"
         change = await self.display_setup.plan(msg.action, msg.id or "", msg.revision, msg.primary)
         if isinstance(change, str):
             return change
         if conn is not None and not self.connected(conn):
             return "failed"  # nobody would see the question
-        if not self.display_guard.start(msg.action, msg.id, conn, change.arrangement):
+        if WINDOW_CHANGES.locked() or not self.display_guard.start(msg.action, msg.id, conn, change.arrangement):
             return "busy"
         self._trying = change
         return None
@@ -1579,7 +1598,9 @@ class PcRemoteServer:
         if reason is not None:
             return reason
         self._trying = None
-        return None if self.display_guard.start(msg.action, msg.id, None) else "busy"
+        if WINDOW_CHANGES.locked() or not self.display_guard.start(msg.action, msg.id, None):
+            return "busy"
+        return None
 
     async def _display_setup_request(self, conn: ServerConnection, msg: DisplaySetupRequest) -> None:
         if not isinstance(msg, DisplaySetupGetMessage):

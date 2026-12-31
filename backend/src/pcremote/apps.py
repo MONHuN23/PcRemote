@@ -82,6 +82,12 @@ class AppEntry:
         return self.target != SOUND_SETTINGS
 
     @property
+    def can_switch(self) -> bool:
+        """It has windows of its own that can be brought forward without starting it. Settings and an
+        editor with a project keep to one copy of themselves and are always asked."""
+        return self.is_program and not self.project
+
+    @property
     def program(self) -> str:
         return ntpath.basename(self.target).casefold()
 

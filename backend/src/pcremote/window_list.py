@@ -1,8 +1,9 @@
 """The list of open windows for the phone (M9.1): who may see it, and what it says.
 
-It is only for looking. One pass over the PC's windows makes one answer, for every view of the
-phone. What a phone may see is asked for each answer, and again after Windows was asked. Names,
-titles and paths are never logged. The wire format is CONTEXT.md §6.4 item 23 and §6.5 item 14.
+It is only for looking; acting on a window is ``window_actions.py``. One pass over the PC's
+windows makes one answer, for every view of the phone. What a phone may see is asked for each
+answer, and again after Windows was asked. Names, titles and paths are never logged. The wire
+format is CONTEXT.md §6.4 item 23 and §6.5 item 14.
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from .app_icons import IconStore
 from .app_match import belongs, is_frame, program_names
@@ -54,26 +55,68 @@ def clean(text: str, limit: int) -> str:
     return " ".join("".join(kept).split())[:limit].rstrip()
 
 
+class Rights(NamedTuple):
+    """What one phone may do with the PC's windows. The last two only together with the first."""
+
+    see: bool
+    titles: bool
+    act: bool
+
+
+def actions_for(state: str, display_id: str | None) -> tuple[str, ...]:
+    """What can be done with a window that is like this. Nothing while its place isn't certain.
+    A minimized or fullscreen window isn't moved: its state couldn't be kept (M9.3)."""
+    if display_id is None:
+        return ()
+    return ("focus", "move") if state in ("normal", "maximized") else ("focus",)
+
+
 class WindowRefs:
-    """The windows that one phone was shown last, under random names that only it was told."""
+    """The windows that one phone was shown last, under random names that only it was told.
+
+    A name is good for one action and for 30 s. After that, and for one more list, it only serves
+    to look at the same window again, which gives it a new name. So a phone that missed the answer
+    to an action can still see what became of the window."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
-        self._windows: dict[str, WindowId] = {}
-        self._until = 0.0
+        self._windows: dict[str, tuple[WindowId, float]] = {}  # and until when it may be used
+        self._before: dict[str, WindowId] = {}  # used, or of the list before
 
     def renew(self, windows: Iterable[WindowId]) -> list[str]:
         """Forget the ones before."""
-        self._windows = {secrets.token_urlsafe(9): window for window in windows}
-        self._until = self._clock() + REF_LIFETIME_S
-        return list(self._windows)
+        self._before = {ref: window for ref, (window, _) in self._windows.items()}
+        self._windows = {}
+        return [self.add(window) for window in windows]
+
+    def add(self, window: WindowId, instead_of: str = "") -> str:
+        if instead_of in self._windows:
+            self._before[instead_of] = self._windows.pop(instead_of)[0]
+        while len(self._before) > MAX_KNOWN:
+            del self._before[next(iter(self._before))]
+        ref = secrets.token_urlsafe(9)
+        self._windows[ref] = window, self._clock() + REF_LIFETIME_S
+        return ref
 
     def find(self, ref: str) -> WindowId | None:
-        """None: never told, replaced or too old. There is no second best."""
-        return self._windows.get(ref) if self._clock() < self._until else None
+        """None: never told, used, replaced or too old. There is no second best."""
+        window, until = self._windows.get(ref, (None, 0.0))
+        return window if self._clock() < until else None
+
+    def use(self, ref: str) -> WindowId | None:
+        """``find`` for an action: the same name never serves for a second one."""
+        window = self.find(ref)
+        if window is not None:
+            del self._windows[ref]
+            self._before[ref] = window
+        return window
+
+    def again(self, ref: str) -> WindowId | None:
+        """Only to look at it once more."""
+        return self._windows[ref][0] if ref in self._windows else self._before.get(ref)
 
     def clear(self) -> None:
-        self._windows = {}
+        self._windows, self._before = {}, {}
 
 
 class Numbers:
@@ -123,19 +166,21 @@ class WindowList:
 
     # -- who may see it ---------------------------------------------------------------
 
-    def rights(self, phone: Session) -> tuple[bool, bool]:
-        """May this phone see the list, and the titles in it?"""
+    def rights(self, phone: Session) -> Rights:
         cfg = self._config
         seen = (self._desk is not None and self._usable is not None and phone.verified and not phone.remote
                 and cfg.auth_enabled and cfg.window_list_enabled)
-        return seen, seen and cfg.window_titles_enabled
+        return Rights(seen, seen and cfg.window_titles_enabled, seen and cfg.window_actions_enabled)
 
-    def offered(self, phone: Session) -> bool | None:
-        """``auth_ok.window_list``."""
-        return None if self._desk is None or self._usable is None or phone.remote else self.rights(phone)[0]
+    def offered(self, phone: Session) -> tuple[bool, bool] | tuple[None, None]:
+        """``auth_ok.window_list`` and ``window_actions``."""
+        if self._desk is None or self._usable is None or phone.remote:
+            return None, None
+        rights = self.rights(phone)
+        return rights.see, rights.act
 
     def number(self, phone: Session, window: DeskWindow) -> int | None:
-        return self._numbers.number(window.id) if self.rights(phone)[0] else None
+        return self._numbers.number(window.id) if self.rights(phone).see else None
 
     def forget(self, phone: Session) -> None:
         """What it was shown means nothing any more."""
@@ -149,17 +194,19 @@ class WindowList:
             return None
         phone.list_rights = rights
         self.forget(phone)
-        return WindowListMessage(rights[0])
+        return WindowListMessage(rights.see, can_act=rights.act)
 
     # -- one answer -------------------------------------------------------------------
 
     async def answer(self, phone: Session, msg: WindowListGetMessage,
                      send: Callable[[WindowListMessage], Awaitable[None]]) -> None:
         phone.list_rights = self.rights(phone)
-        if not phone.list_rights[0]:
+        if not phone.list_rights.see:
             await send(WindowListMessage(False, (), msg.request_id, "disabled"))
+        elif msg.ref is not None:
+            await send(await self._answer(phone, msg))
         elif phone.listing_windows:
-            await send(WindowListMessage(True, (), msg.request_id, "busy"))
+            await send(WindowListMessage(True, (), msg.request_id, "busy", can_act=phone.list_rights.act))
         else:
             phone.listing_windows = True  # until it is sent: a phone that reads slowly must not pile them up
             try:
@@ -169,27 +216,87 @@ class WindowList:
 
     async def _answer(self, phone: Session, msg: WindowListGetMessage) -> WindowListMessage:
         try:
-            async with self._turn:
-                reply = await self._look(phone, msg)
+            async with self._turn:  # a listed window is looked at again only after the list on its way
+                reply = await (self._look(phone, msg) if msg.ref is None else self._look_again(phone, msg, msg.ref))
         except Exception as exc:  # noqa: BLE001 - incl. timeout; its text may hold a title
             log.warning("listing windows failed: %s", type(exc).__name__)
             reply = "failed"
         if isinstance(reply, str):
-            allowed = self.rights(phone)[0]
-            if allowed and reply != "locked":
-                phone.refs.clear()  # its pictures are still the right ones
-            else:
+            rights = self.rights(phone)
+            if not rights.see or reply == "locked":
                 self.forget(phone)
-            return WindowListMessage(allowed, (), msg.request_id, reply if allowed else "disabled")
+            elif msg.ref is None:
+                phone.refs.clear()  # its pictures are still the right ones
+            return WindowListMessage(rights.see, (), msg.request_id, reply if rights.see else "disabled",
+                                     can_act=rights.act)
         log.debug("window list: %d windows%s", len(reply.windows), ", not all" if reply.partial else "")
         return reply
 
-    async def _look(self, phone: Session, msg: WindowListGetMessage) -> WindowListMessage | str:
-        displays: Sequence[DisplayInfo] = ()
+    async def _look_again(self, phone: Session, msg: WindowListGetMessage, ref: str) -> WindowListMessage | str:
+        """One window that was listed. No window in an ``ok``: it is gone."""
+        window = phone.refs.again(ref)
+        if window is None:
+            return "not_found"
+        displays = await self._places()
+        found = await on_thread(lambda: self._see(window), self._busy, SCAN_TIMEOUT_S)
+        if found is None or isinstance(found, str):
+            return found or "busy"
+        row = None if found.windows == () else await self.tell(phone, found.windows[0], found.front, displays, ref)
+        rights = self.rights(phone)
+        if not rights.see:
+            return "disabled"
+        return WindowListMessage(True, () if row is None else (row,), msg.request_id, "ok", can_act=rights.act)
+
+    def _see(self, window: WindowId) -> Scan | str:
+        """Runs on the worker thread."""
+        assert self._desk is not None and self._usable is not None
+        if not self._usable():
+            return "locked"
+        found = self._desk.look(window.handle)
+        return Scan(() if found is None or found.id != window else (found,), front_of(self._desk))
+
+    async def tell(self, phone: Session, window: DeskWindow, front: int, displays: Sequence[DisplayInfo],
+                   ref: str) -> ListedWindow | None:
+        """The row for ``window`` under a new ref, instead of ``ref``. None: it may not be seen any more."""
+        window = self._named([window])[0]
+        self._numbers.update([(window.id, window.name)], False)
+        keys = await self._keys([window])
+        rights = self.rights(phone)
+        if not rights.see:
+            return None
+        row = self._row(window, front, displays, keys, rights)
+        if row.icon_key is not None:
+            phone.icon_keys.setdefault("list", set()).add(row.icon_key)
+        return replace(row, ref=phone.refs.add(window.id, instead_of=ref))
+
+    async def _places(self) -> Sequence[DisplayInfo]:
         try:
-            displays = await self._displays()
+            return await self._displays()
         except Exception as exc:  # noqa: BLE001 - the windows are still there
             log.debug("no displays for the window list: %s", type(exc).__name__)
+            return ()
+
+    def _named(self, windows: Iterable[DeskWindow]) -> list[DeskWindow]:
+        names = program_names(self._entries())
+        return [replace(w, name=clean(names.get(w.path.casefold()) or w.name, MAX_WINDOW_NAME_LEN) or "Unknown app")
+                for w in windows]
+
+    async def _keys(self, windows: Iterable[DeskWindow]) -> dict[str, str]:
+        if self._icons is None:
+            return {}
+        return await self._icons.keys(w.path for w in windows if w.path and not is_frame(w.path))
+
+    def _row(self, w: DeskWindow, front: int, displays: Sequence[DisplayInfo], keys: dict[str, str],
+             rights: Rights) -> ListedWindow:
+        display_id = display_of(displays, w.screen)
+        return ListedWindow(
+            "-" * 12, w.name, w.state, self._numbers.number(w.id), display_id, w.handle == front, keys.get(w.path),
+            (clean(w.title, MAX_WINDOW_TITLE_LEN) or None) if rights.titles else None,
+            tuple(entry.id for entry in self._entries() if _of(entry, w)),
+            actions_for(w.state, display_id) if rights.act else ())
+
+    async def _look(self, phone: Session, msg: WindowListGetMessage) -> WindowListMessage | str:
+        displays = await self._places()
         if msg.display_id is not None and find_display(displays, msg.display_id) is None:
             return "not_found" if displays else "failed"
         app = None if msg.app_id is None else find_app(self._entries(), msg.app_id)
@@ -200,9 +307,7 @@ class WindowList:
             return "busy"
         if isinstance(found, str):
             return found
-        names = program_names(self._entries())
-        windows = [replace(w, name=clean(names.get(w.path.casefold()) or w.name, MAX_WINDOW_NAME_LEN) or "Unknown app")
-                   for w in found.windows]
+        windows = self._named(found.windows)
         self._numbers.update([(w.id, w.name) for w in windows], found.complete)
         windows, unclear = _chosen(windows, displays, msg.display_id, app)
         partial = unclear or not found.complete or not displays
@@ -210,16 +315,11 @@ class WindowList:
         windows.sort(key=lambda w: (w.handle != found.front, places[w.id]))  # the one in front is never cut off
         partial = partial or len(windows) > MAX_LISTED_WINDOWS
         del windows[MAX_LISTED_WINDOWS:]
-        keys = {}
-        if self._icons is not None:
-            keys = await self._icons.keys(w.path for w in windows if w.path and not is_frame(w.path))
-        seen, titles = self.rights(phone)  # the owner may have changed it meanwhile
-        if not seen:
+        keys = await self._keys(windows)
+        rights = self.rights(phone)  # the owner may have changed it meanwhile
+        if not rights.see:
             return "disabled"
-        rows = [(w.id, ListedWindow(
-            "-" * 12, w.name, w.state, self._numbers.number(w.id), display_of(displays, w.screen),
-            w.handle == found.front, keys.get(w.path), (clean(w.title, MAX_WINDOW_TITLE_LEN) or None) if titles else None,
-            tuple(entry.id for entry in self._entries() if _of(entry, w)))) for w in windows]
+        rows = [(w.id, self._row(w, found.front, displays, keys, rights)) for w in windows]
         room = MAX_WINDOW_LIST_BYTES - ENVELOPE_BYTES
         for n, (_, row) in enumerate(rows):
             room -= listed_window_bytes(row)
@@ -232,9 +332,9 @@ class WindowList:
         told = phone.icon_keys.get("list", set())
         phone.icon_keys["list"] = ({row.icon_key for _, row in rows if row.icon_key is not None}
                                    | (told if len(told) < MAX_KNOWN else set()))
-        phone.list_rights = seen, titles
+        phone.list_rights = rights
         return WindowListMessage(True, tuple(replace(row, ref=ref) for (_, row), ref in zip(rows, refs, strict=True)),
-                                 msg.request_id, "ok", partial)
+                                 msg.request_id, "ok", partial, rights.act)
 
     def _scan(self) -> Scan | str:
         """Runs on the worker thread."""
@@ -243,6 +343,12 @@ class WindowList:
             return "locked"
         found = self._desk.scan(SCAN_S)
         return found if self._usable() else "locked"  # locked while we were looking
+
+
+def front_of(desk: WindowDesk) -> int:
+    """The number of the window in front; a dialog counts as its window."""
+    window = desk.foreground()
+    return 0 if window is None else window.handle
 
 
 def _of(entry: AppEntry, window: DeskWindow) -> bool | None:

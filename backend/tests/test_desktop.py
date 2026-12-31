@@ -931,20 +931,24 @@ def test_two_phones_switch(tmp_path: Path) -> None:
 def test_window_list_switches(tmp_path: Path) -> None:
     cfg, path, fake, actions = make_actions(tmp_path)
 
-    def saved() -> tuple[bool, bool]:
+    def saved() -> tuple[bool, bool, bool]:
+        """The list, acting on its windows, their titles."""
         data = json.loads(path.read_text("utf-8"))
-        assert (data["window_list_enabled"], data.get("window_titles_enabled", False)) == (
-            cfg.window_list_enabled, cfg.window_titles_enabled)
-        return cfg.window_list_enabled, cfg.window_titles_enabled
+        now = cfg.window_list_enabled, cfg.window_actions_enabled, cfg.window_titles_enabled
+        assert now == (data["window_list_enabled"], data.get("window_actions_enabled", False),
+                       data.get("window_titles_enabled", False))
+        return now
 
     actions.set_window_list_enabled(True)
-    assert saved() == (True, False)  # titles are another question
+    assert saved() == (True, False, False)  # the other two are other questions
+    actions.set_window_actions_enabled(True)
+    assert saved() == (True, True, False)
     actions.set_window_titles_enabled(True)
-    assert saved() == (True, True)
+    assert saved() == (True, True, True)
     actions.set_window_list_enabled(False)
-    assert saved() == (False, False)
+    assert saved() == (False, False, False)
     actions.set_window_list_enabled(True)
-    assert saved() == (True, False) and fake.calls == ["settings"] * 4
+    assert saved() == (True, False, False) and fake.calls == ["settings"] * 5
 
 
 def test_every_way_a_timer_ends_has_its_words() -> None:

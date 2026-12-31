@@ -159,6 +159,48 @@ async def test_ambiguity_does_nothing(desk: FakeDesk, several: bool) -> None:
     assert desk.calls == []
 
 
+async def test_only_if_it_is_open(desk: FakeDesk) -> None:
+    """``start=False``: from a row that says "Running"."""
+    placed: list[int] = []
+
+    async def tap(entry: AppEntry) -> str:
+        return await launcher(desk).launch(entry, lambda: True, start=False, then=placed.append)
+
+    assert await tap(BRAVE) == "closed" and desk.calls == [] and placed == []
+    desk.open[BRAVE.id] = [3]
+    assert await tap(BRAVE) == "focused" and placed == [3]
+    desk.focus = False
+    assert await tap(BRAVE) == "focus_denied" and placed == [3]
+    desk.open[BRAVE.id] = [3, 4]
+    assert await tap(BRAVE) == "multiple"
+    desk.unclear = True
+    assert await tap(BRAVE) == "multiple"
+    # Nobody can say whether these run: they always decide themselves, so not here.
+    desk.unclear, before = False, len(desk.calls)
+    assert await tap(SOUND) == await tap(CODE) == "multiple" and len(desk.calls) == before
+    assert ("start", BRAVE.id) not in desk.calls
+
+
+async def test_closed_at_the_very_moment_it_comes_forward(desk: FakeDesk) -> None:
+    desk.open[BRAVE.id], desk.focus = [3], False
+    forward = desk.bring_forward
+
+    def gone(window: int, entry: AppEntry) -> bool:
+        desk.open.clear()
+        return forward(window, entry)
+
+    desk.bring_forward = gone  # type: ignore[method-assign]
+    assert await launcher(desk).launch(BRAVE, lambda: True, start=False) == "closed"
+
+
+async def test_what_is_placed_is_the_window_that_came_up(desk: FakeDesk) -> None:
+    placed: list[int] = []
+    assert await launcher(desk).launch(BRAVE, lambda: True, then=placed.append) == "opened" and placed == [7]
+    desk.focus = False
+    desk.open.clear()
+    assert await launcher(desk).launch(BRAVE, lambda: True, then=placed.append) == "started" and placed == [7]
+
+
 async def test_no_second_start_while_the_first_shows_no_window(desk: FakeDesk) -> None:
     desk.appear = []
     one = launcher(desk)
@@ -295,8 +337,10 @@ async def test_the_phone_gets_names_only_and_opens_one(serve: Factory, desk: Fak
         assert (await login(phone))["apps"] is True
         assert await ask(phone) == {
             "type": "apps_state", "request_id": "g1", "allowed": True, "apps": [
-                {"id": "brave1", "name": "Brave", "icon": "browser", "pin": True, "running": False},
-                {"id": "vlc1", "name": "VLC", "icon": "player", "pin": True, "running": True}]}
+                {"id": "brave1", "name": "Brave", "icon": "browser", "pin": True, "running": False,
+                 "can_switch": True},
+                {"id": "vlc1", "name": "VLC", "icon": "player", "pin": True, "running": True,
+                 "can_switch": True}]}
         assert await open_app(phone, "vlc1", "r1") == "focused"
         assert await open_app(phone, "brave1", "r2") == "opened"
         assert await open_app(phone, "brave1", "r2") == "opened"  # the same request: not again

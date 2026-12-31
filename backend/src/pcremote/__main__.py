@@ -131,13 +131,15 @@ def build_power_provider(cfg: ServerConfig) -> PowerProvider | None:
         return None
 
 
-def build_launcher(cfg: ServerConfig, power: PowerProvider | None) -> AppLauncher | None:
+def build_launcher(cfg: ServerConfig, power: PowerProvider | None,
+                   windows: WindowDesk | None = None) -> AppLauncher | None:
     """Opens the approved apps: only logged for ``--dry-run``, else Win32."""
     files = pc_files(cfg.dry_run)
     if files is None:
         return None
     if cfg.dry_run:
-        return AppLauncher(MockDesk() if power is None else MockDesk(power.is_locked), files)
+        shown = windows if isinstance(windows, MockWindows) else None
+        return AppLauncher(MockDesk(shown=shown) if power is None else MockDesk(power.is_locked, shown), files)
     if power is None:
         return None  # nobody could say whether the PC is locked
     from .win32_launcher import Win32Desk
@@ -193,7 +195,7 @@ async def run(
                             clipboard=clipboard, media=build_media_controller(cfg),
                             displays=build_display_provider(cfg),
                             power=power, throttle=AUTH_THROTTLE,
-                            launcher=build_launcher(cfg, power), icons=icons, windows=windows)
+                            launcher=build_launcher(cfg, power, windows), icons=icons, windows=windows)
     await server.start()
     discovery = None
     tray = None

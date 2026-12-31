@@ -18,6 +18,7 @@
   "timer_enabled": false,
   "two_phones_enabled": false,
   "window_list_enabled": false,
+  "window_actions_enabled": false,
   "window_titles_enabled": false,
   "launcher_enabled": false,
   "apps": [],

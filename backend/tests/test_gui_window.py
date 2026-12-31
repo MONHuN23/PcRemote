@@ -68,7 +68,12 @@ class FakeActions:
     def set_window_list_enabled(self, enabled: bool) -> None:
         self.cfg.window_list_enabled = enabled
         self.cfg.window_titles_enabled &= enabled
+        self.cfg.window_actions_enabled &= enabled
         self.calls.append(("windows", enabled))
+
+    def set_window_actions_enabled(self, enabled: bool) -> None:
+        self.cfg.window_actions_enabled = enabled
+        self.calls.append(("actions", enabled))
 
     def set_window_titles_enabled(self, enabled: bool) -> None:
         self.cfg.window_titles_enabled = enabled
@@ -858,7 +863,10 @@ def test_window_list_permissions(root: Any) -> None:
     assert page.sw_titles.cget("state") == "disabled" and "List individual" in page.sw_titles.detail.cget("text")
     page.sw_list.toggle()
     assert page.sw_titles.cget("state") == "normal" and "private documents" in page.sw_titles.detail.cget("text")
-    assert "without titles" in page.summary.cget("text")
+    assert page.sw_actions.cget("state") == "normal" and "another display" in page.sw_actions.detail.cget("text")
+    assert "can list open windows, without titles" in page.summary.cget("text")
+    page.sw_actions.toggle()
+    assert "list and manage open windows, without titles" in page.summary.cget("text")
     page.sw_titles.toggle()
     assert "read their titles" in page.summary.cget("text")
 
@@ -870,8 +878,10 @@ def test_window_list_permissions(root: Any) -> None:
     win._render_pin()
     assert page.sw_list.get() == page.sw_titles.get() == 1
     page.sw_list.toggle()
-    assert page.sw_titles.get() == 0 and not cfg.window_titles_enabled
-    assert actions.calls == [("windows", True), ("titles", True), ("windows", False)]
+    assert page.sw_titles.get() == page.sw_actions.get() == 0
+    assert page.sw_actions.cget("state") == "disabled" and "List individual" in page.sw_actions.detail.cget("text")
+    assert not cfg.window_titles_enabled and not cfg.window_actions_enabled
+    assert actions.calls == [("windows", True), ("actions", True), ("titles", True), ("windows", False)]
 
 
 def test_sleep_timer_without_a_phone(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:

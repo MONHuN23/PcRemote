@@ -10,9 +10,14 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Iterable
-from typing import Protocol, TypeVar
+from functools import partial
+from typing import TYPE_CHECKING, Protocol, TypeVar
 
+from .app_match import belongs
 from .apps import AppEntry, PcFiles, problem
+
+if TYPE_CHECKING:
+    from .window_desk import MockWindows
 
 log = logging.getLogger("pcremote.launcher")
 
@@ -21,6 +26,10 @@ WINDOW_WAIT_S = 6.0  # for the window of a program that was just started
 WINDOW_POLL_S = 0.25
 START_AGAIN_S = 15.0  # a start without a window yet isn't repeated before that
 RUNNING_TIMEOUT_S = 1.5
+
+# One change of windows at a time on this PC: opening an app, moving a window, bringing one
+# forward. A call stuck in Windows keeps it, also across a restart of the server.
+WINDOW_CHANGES = threading.Lock()
 
 Valid = Callable[[], bool]
 Rect = tuple[int, int, int, int]
@@ -52,10 +61,11 @@ class AppDesk(Protocol):
 class MockDesk:
     """``--dry-run`` and tests: nothing is started. A started app has a window from then on."""
 
-    def __init__(self, is_locked: Callable[[], bool | None] = lambda: False) -> None:
+    def __init__(self, is_locked: Callable[[], bool | None] = lambda: False, shown: MockWindows | None = None) -> None:
         self.calls: list[tuple[str, str]] = []
         self.open: dict[str, list[int]] = {}
         self._is_locked = is_locked
+        self._shown = shown  # the same windows as in the list
 
     def usable(self) -> bool:
         return self._is_locked() is False
@@ -64,18 +74,30 @@ class MockDesk:
         return False
 
     def windows(self, entry: AppEntry) -> list[int] | None:
-        return list(self.open.get(entry.id, ()))
+        if self._shown is None:
+            return list(self.open.get(entry.id, ()))
+        return [w.handle for w in self._shown.windows
+                if belongs(entry, w.path, partial(str, w.title), lambda: "")]
 
     def screen(self, window: int) -> Rect | None:
-        return (0, 0, 2560, 1440)
+        if self._shown is None:
+            return (0, 0, 2560, 1440)
+        found = self._shown.look(window)
+        return None if found is None else found.screen
 
     def bring_forward(self, window: int, entry: AppEntry) -> bool:
         self._note("forward", entry)
-        return True
+        if self._shown is None:
+            return True
+        found = self._shown.look(window)
+        return found is not None and self._shown.bring_forward(found)
 
     def start(self, entry: AppEntry) -> str:
         self._note("start", entry)
-        self.open[entry.id] = [len(self.open) + 1]
+        if self._shown is not None:
+            self._shown.open(entry.target, entry.name)
+        else:
+            self.open[entry.id] = [len(self.open) + 1]
         return "ok"
 
     def _note(self, call: str, entry: AppEntry) -> None:
@@ -84,8 +106,7 @@ class MockDesk:
 
 
 class AppLauncher:
-    # A call stuck in Windows keeps the guard, also across a restart of the server.
-    _busy = threading.Lock()
+    _busy = WINDOW_CHANGES
 
     def __init__(self, desk: AppDesk, files: PcFiles, *, clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep) -> None:
@@ -95,15 +116,18 @@ class AppLauncher:
         self._started: dict[str, float] = {}  # without a window so far
         self._looking = threading.Lock()
 
-    async def launch(self, entry: AppEntry, allowed: Valid) -> str:
-        """One of the results in CONTEXT.md §6.5 item 10. ``allowed`` is asked from another thread."""
+    async def launch(self, entry: AppEntry, allowed: Valid, *, start: bool = True,
+                     then: Callable[[int], None] | None = None) -> str:
+        """One of the results in CONTEXT.md §6.5 item 10. ``allowed`` is asked from another thread.
+        Without ``start`` an app that has no window stays closed. ``then`` gets exactly the window
+        that came to the front, before anything else may change windows."""
         given_up = threading.Event()
 
         def valid() -> bool:
             return not given_up.is_set() and allowed()
 
         try:
-            result = await on_thread(lambda: self._launch(entry, valid), self._busy, self.timeout)
+            result = await on_thread(lambda: self._launch(entry, valid, start, then), self._busy, self.timeout)
         except TimeoutError:
             result = "unverified"
         finally:
@@ -127,23 +151,26 @@ class AppLauncher:
         except (AttributeError, OSError, TimeoutError):
             return {}
 
-    def _launch(self, entry: AppEntry, valid: Valid) -> str:
+    def _launch(self, entry: AppEntry, valid: Valid, start: bool, then: Callable[[int], None] | None) -> str:
+        shown: list[int] = []
         try:
-            return self._steps(entry, valid)
+            result = self._steps(entry, valid, start, shown)
+            if shown and then is not None and valid():
+                then(shown[0])
+            return result
         except (AttributeError, OSError) as exc:
             log.warning("app %s: %s", entry.id, type(exc).__name__)  # its text may name the path
             return "failed"
 
-    def _steps(self, entry: AppEntry, valid: Valid) -> str:
+    def _steps(self, entry: AppEntry, valid: Valid, start: bool, shown: list[int]) -> str:
         if not self.desk.usable():
             return "locked"
         wrong = problem(entry, self.files)
         if wrong is not None:
             return wrong
-        # Settings and an editor with a project keep to one copy of themselves and know best
-        # which of their windows it is, so they are always asked.
-        decides_itself = not entry.is_program or bool(entry.project)
-        if not decides_itself:
+        if not entry.can_switch and not start:
+            return "multiple"
+        if entry.can_switch:
             windows = self.desk.windows(entry)
             if windows is None or len(windows) > 1:
                 return "multiple"
@@ -151,7 +178,12 @@ class AppLauncher:
                 self._started.pop(entry.id, None)
                 if not valid():
                     return "disabled"
-                return "focused" if self.desk.bring_forward(windows[0], entry) else "focus_denied"
+                if self.desk.bring_forward(windows[0], entry):
+                    shown.append(windows[0])
+                    return "focused"
+                return "focus_denied" if start or self.desk.windows(entry) != [] else "closed"
+            if not start:
+                return "closed"
             if self._clock() - self._started.get(entry.id, -START_AGAIN_S) < START_AGAIN_S:
                 return "started"  # it is still coming up, or it has no window of its own
         if self.desk.elevated():
@@ -165,9 +197,9 @@ class AppLauncher:
         if result != "ok":
             self._started.pop(entry.id, None)
             return result
-        return self._show(entry, valid)
+        return self._show(entry, valid, shown)
 
-    def _show(self, entry: AppEntry, valid: Valid) -> str:
+    def _show(self, entry: AppEntry, valid: Valid, shown: list[int]) -> str:
         """Windows lets a program that was started from the background open behind the others."""
         until = self._clock() + WINDOW_WAIT_S
         while self._clock() < until:
@@ -178,7 +210,10 @@ class AppLauncher:
             if windows:
                 self._started.pop(entry.id, None)
             if windows and len(windows) == 1:
-                return "opened" if self.desk.bring_forward(windows[0], entry) else "started"
+                if not self.desk.bring_forward(windows[0], entry):
+                    return "started"
+                shown.append(windows[0])
+                return "opened"
         return "started"
 
 

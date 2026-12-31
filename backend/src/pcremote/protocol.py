@@ -73,13 +73,17 @@ TIMER_OUTCOMES = frozenset({  # how a timer ended (CONTEXT.md §6.5 item 9)
 })
 APP_RESULTS = frozenset({  # CONTEXT.md §6.5 item 10
     "focused", "opened", "started", "focus_denied", "multiple", "missing", "changed", "stale",
-    "disabled", "locked", "admin", "busy", "failed", "unverified",
+    "disabled", "locked", "admin", "busy", "failed", "unverified", "closed",
 })
 WINDOW_RESULTS = frozenset({  # CONTEXT.md §6.5 item 12
     "ok", "no_window", "not_found", "failed", "busy"})
 MAX_ICON_BYTES = 48 * 1024  # one app icon as PNG
 WINDOW_LIST_RESULTS = frozenset({"ok", "disabled", "locked", "not_found", "busy", "failed"})
 WINDOW_STATES = frozenset({"normal", "maximized", "minimized", "fullscreen"})
+WINDOW_ACTIONS = frozenset({"focus", "move"})
+WINDOW_ACTION_RESULTS = frozenset({  # CONTEXT.md §6.5 item 15
+    "ok", "disabled", "locked", "expired", "gone", "not_found", "unavailable", "denied", "busy", "failed",
+    "unverified"})
 MAX_LISTED_WINDOWS = 64
 MAX_WINDOW_LIST_BYTES = 48 * 1024  # UTF-8, the whole answer
 MAX_WINDOW_NAME_LEN = 64
@@ -334,10 +338,12 @@ class AppsGetMessage:
 
 @dataclass(frozen=True)
 class AppLaunchMessage:
-    """Open one app that the owner approved on the PC. There is no other field on purpose."""
+    """Open one app that the owner approved on the PC. It can only be named, never described."""
 
     request_id: str
     id: str
+    start: bool = True  # False: only bring its window forward, never start it (M9.2)
+    display_id: str | None = None  # where exactly this window should go afterwards (M9.2)
 
 
 @dataclass(frozen=True)
@@ -377,18 +383,30 @@ class IconGetMessage:
 
 @dataclass(frozen=True)
 class WindowListGetMessage:
-    """Every window, or only those on one display or of one approved app (never both)."""
+    """Every window, or only those on one display, those of one approved app, or a listed one as it
+    is now (never two of them)."""
 
     request_id: str
     display_id: str | None = None
     app_id: str | None = None
+    ref: str | None = None
+
+
+@dataclass(frozen=True)
+class WindowActionMessage:
+    """Do one thing to exactly the window that ``ref`` stands for (M9.2)."""
+
+    request_id: str
+    ref: str = field(repr=False)
+    action: str  # one of WINDOW_ACTIONS
+    display_id: str | None = None  # only for "move"
 
 
 DeskMessage = Union[WindowsGetMessage, WindowMoveMessage]
 
 ClientMessage = Union[
     TurnAckMessage, CursorWatchMessage, WindowsGetMessage, WindowMoveMessage, IconGetMessage,
-    WindowListGetMessage,
+    WindowListGetMessage, WindowActionMessage,
     ClipboardGetMessage, ClipboardSetMessage,
     AuthMessage, MoveMessage, ClickMessage, MouseButtonMessage, ScrollMessage,
     TextMessage, KeyMessage, MediaMessage, ConfigMessage, PingMessage,
@@ -420,6 +438,7 @@ class AuthOkMessage:
     cursor: bool = False  # the cursor's position can be watched
     turns: ControlMessage | None = None  # this connection takes turns with another phone (M9.8)
     window_list: bool | None = None  # may this phone list the open windows (M9.1); None: not here
+    window_actions: bool | None = None  # and bring them forward or move them (M9.2); None: not here
 
 
 @dataclass(frozen=True)
@@ -667,6 +686,7 @@ class AppInfo:
     running: bool | None = None
     icon_key: str | None = None  # the program's own icon, for ``icon_get``
     display_id: str | None = None  # the display with its only window
+    can_switch: bool = False  # its window can be brought forward without ever starting it (M9.2)
 
 
 @dataclass(frozen=True)
@@ -681,6 +701,7 @@ class AppResultMessage:
     request_id: str
     id: str
     result: str  # one of APP_RESULTS
+    placed: str | None = None  # one of WINDOW_ACTION_RESULTS, if it had a display to go to
 
 
 @dataclass(frozen=True)
@@ -729,6 +750,7 @@ class ListedWindow:
     icon_key: str | None = None
     title: str | None = field(default=None, repr=False)  # only with the owner's consent
     app_ids: tuple[str, ...] = ()  # the approved apps that it belongs to
+    actions: tuple[str, ...] = ()  # of WINDOW_ACTIONS: what this phone may do with it now
 
 
 @dataclass(frozen=True)
@@ -740,6 +762,16 @@ class WindowListMessage:
     request_id: str | None = None
     result: str | None = None  # one of WINDOW_LIST_RESULTS
     partial: bool = False
+    can_act: bool = False  # the owner allows this phone to act on listed windows
+
+
+@dataclass(frozen=True)
+class WindowResultMessage:
+    """What came of a ``window_action``. ``window``: the same window, read back, under a new ref."""
+
+    request_id: str
+    result: str  # one of WINDOW_ACTION_RESULTS
+    window: ListedWindow | None = None
 
 
 @dataclass(frozen=True)
@@ -750,7 +782,7 @@ class IconMessage:
 
 
 ServerMessage = Union[
-    ControlMessage, CursorMessage, WindowsStateMessage, WindowListMessage, IconMessage,
+    ControlMessage, CursorMessage, WindowsStateMessage, WindowListMessage, WindowResultMessage, IconMessage,
     AppsStateMessage, AppResultMessage, DisplaySetupMessage,
     DisplayChangePendingMessage, PowerResultMessage, LockStateMessage, TimerStateMessage,
     ClipboardResultMessage,
@@ -1120,8 +1152,10 @@ def _app(d: dict[str, Any]) -> AppsGetMessage | AppLaunchMessage:
     extra = set(d) - {"type", "request_id"}
     if d["type"] == "apps_get" and not extra:
         return AppsGetMessage(rid)
-    if d["type"] == "app_launch" and extra == {"id"} and _is_app_id(d["id"]):
-        return AppLaunchMessage(rid, d["id"])
+    if (d["type"] == "app_launch" and "id" in extra and extra <= {"id", "start", "display_id"} and _is_app_id(d["id"])
+            and isinstance(d.get("start", True), bool)):
+        return AppLaunchMessage(rid, d["id"], d.get("start", True),
+                                _display_id(d, "display_id") if "display_id" in d else None)
     raise _invalid("Invalid app payload")
 
 
@@ -1129,7 +1163,11 @@ def _is_app_id(value: object) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9-]{1,64}", value) is not None
 
 
-def _desk(d: dict[str, Any]) -> DeskMessage | WindowListGetMessage | IconGetMessage:
+def _is_window_ref(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", value) is not None
+
+
+def _desk(d: dict[str, Any]) -> DeskMessage | WindowListGetMessage | WindowActionMessage | IconGetMessage:
     """Exact field sets, as for the apps."""
     rid = _request_id(d)
     extra = set(d) - {"type", "request_id"}
@@ -1145,6 +1183,12 @@ def _desk(d: dict[str, Any]) -> DeskMessage | WindowListGetMessage | IconGetMess
         return WindowListGetMessage(rid, display_id=_display_id(d, "display_id"))
     if kind == "window_list_get" and extra == {"app_id"} and _is_app_id(d["app_id"]):
         return WindowListGetMessage(rid, app_id=d["app_id"])
+    if kind == "window_list_get" and extra == {"ref"} and _is_window_ref(d["ref"]):
+        return WindowListGetMessage(rid, ref=d["ref"])
+    if (kind == "window_action" and _is_window_ref(d.get("ref"))
+            and extra == ({"ref", "action", "display_id"} if d.get("action") == "move" else {"ref", "action"})):
+        return WindowActionMessage(rid, d["ref"], _choice(d, "action", WINDOW_ACTIONS, "window action"),
+                                   _display_id(d, "display_id") if "display_id" in d else None)
     key = d.get("key")
     if kind == "icon_get" and extra == {"key"} and isinstance(key, str) and re.fullmatch(r"[0-9a-f]{1,64}", key):
         return IconGetMessage(rid, key)
@@ -1172,7 +1216,7 @@ _PARSERS: dict[str, Callable[[dict[str, Any]], ClientMessage]] = {
     "timer_get": _timer, "timer_set": _timer, "timer_cancel": _timer,
     "apps_get": _app, "app_launch": _app,
     "windows_get": _desk, "window_move": _desk, "icon_get": _desk, "cursor_watch": _cursor_watch,
-    "window_list_get": _desk,
+    "window_list_get": _desk, "window_action": _desk,
     "display_setup_get": _display_setup, "display_profile_save": _display_setup,
     "display_profile_delete": _display_setup,
     "power": lambda d: PowerMessage(_choice(d, "action", POWER_ACTIONS, "power action")),
@@ -1258,8 +1302,12 @@ def _display_dict(d: DisplayInfo) -> dict[str, Any]:
 
 def _listed_window(window: ListedWindow) -> dict[str, Any]:
     """Without what is not known, and without what goes without saying."""
-    return {name: list(value) if name == "app_ids" else value for name, value in asdict(window).items()
+    return {name: list(value) if isinstance(value, tuple) else value for name, value in asdict(window).items()
             if value is not None and value is not False and value != ()}
+
+
+def _read_listed(d: dict[str, Any]) -> ListedWindow:
+    return ListedWindow(**{**d, "app_ids": tuple(d.get("app_ids", ())), "actions": tuple(d.get("actions", ()))})
 
 
 def listed_window_bytes(window: ListedWindow) -> int:
@@ -1281,6 +1329,7 @@ def serialize_server_message(msg: ServerMessage) -> str:
                        **({"windows": True} if msg.windows else {}),
                        **({"cursor": True} if msg.cursor else {}),
                        **({"window_list": msg.window_list} if msg.window_list is not None else {}),
+                       **({"window_actions": msg.window_actions} if msg.window_actions is not None else {}),
                        **({"turns": asdict(msg.turns)} if msg.turns is not None else {})})
     if isinstance(msg, ControlMessage):
         return _dumps({"type": "control", **asdict(msg)})
@@ -1293,8 +1342,12 @@ def serialize_server_message(msg: ServerMessage) -> str:
     if isinstance(msg, WindowListMessage):
         return _dumps({"type": "window_list",
                        **({"request_id": msg.request_id} if msg.request_id is not None else {}),
-                       "allowed": msg.allowed, "result": msg.result, "partial": msg.partial,
+                       "allowed": msg.allowed, **({"can_act": True} if msg.can_act else {}),
+                       "result": msg.result, "partial": msg.partial,
                        "windows": [_listed_window(w) for w in msg.windows]})
+    if isinstance(msg, WindowResultMessage):
+        return _dumps({"type": "window_result", "request_id": msg.request_id, "result": msg.result,
+                       **({"window": _listed_window(msg.window)} if msg.window is not None else {})})
     if isinstance(msg, IconMessage):
         return _dumps({"type": "icon", "request_id": msg.request_id, "key": msg.key,
                        "png": None if msg.png is None else base64.b64encode(msg.png).decode("ascii")})
@@ -1349,9 +1402,10 @@ def serialize_server_message(msg: ServerMessage) -> str:
             "apps": [{"id": a.id, "name": a.name, "icon": a.icon, "pin": a.pin,
                       **({"running": a.running} if a.running is not None else {}),
                       **({"icon_key": a.icon_key} if a.icon_key is not None else {}),
-                      **({"display_id": a.display_id} if a.display_id is not None else {})} for a in msg.apps]})
+                      **({"display_id": a.display_id} if a.display_id is not None else {}),
+                      **({"can_switch": True} if a.can_switch else {})} for a in msg.apps]})
     if isinstance(msg, AppResultMessage):
-        return _dumps({"type": "app_result", **asdict(msg)})
+        return _dumps({"type": "app_result", **_no_nones(asdict(msg))})
     if isinstance(msg, DisplaySetupMessage):
         return _dumps({
             "type": "display_setup", "request_id": msg.request_id, "available": msg.available,
@@ -1462,7 +1516,7 @@ def serialize_client_message(msg: ClientMessage) -> str:
         return _dumps({"type": "timer_cancel", **asdict(msg)})
     if isinstance(msg, (AppsGetMessage, AppLaunchMessage)):
         return _dumps({"type": "apps_get" if isinstance(msg, AppsGetMessage) else "app_launch",
-                       **asdict(msg)})
+                       **{k: v for k, v in asdict(msg).items() if v is not None and (k, v) != ("start", True)}})
     if isinstance(msg, DisplaySetupGetMessage):
         return _dumps({"type": "display_setup_get", **asdict(msg)})
     if isinstance(msg, DisplayProfileDeleteMessage):
@@ -1472,8 +1526,8 @@ def serialize_client_message(msg: ClientMessage) -> str:
                        **{k: v for k, v in asdict(msg).items() if v is not None}})
     if isinstance(msg, CursorWatchMessage):
         return _dumps({"type": "cursor_watch", "on": msg.on})
-    if isinstance(msg, (WindowsGetMessage, WindowMoveMessage, IconGetMessage, WindowListGetMessage)):
-        kind = {WindowsGetMessage: "windows_get", WindowMoveMessage: "window_move",
+    if isinstance(msg, (WindowsGetMessage, WindowMoveMessage, IconGetMessage, WindowListGetMessage, WindowActionMessage)):
+        kind = {WindowsGetMessage: "windows_get", WindowMoveMessage: "window_move", WindowActionMessage: "window_action",
                 IconGetMessage: "icon_get", WindowListGetMessage: "window_list_get"}[type(msg)]
         return _dumps({"type": kind, **_no_nones(asdict(msg))})
     raise TypeError(f"Not a client message: {type(msg).__name__}")
@@ -1496,7 +1550,8 @@ def parse_server_message(raw: str) -> ServerMessage:
                                  tuple(d["timer"]) if "timer" in d else None, d.get("apps"),
                                  d.get("display_setup") is True, d.get("windows") is True,
                                  d.get("cursor") is True,
-                                 ControlMessage(**d["turns"]) if "turns" in d else None, d.get("window_list"))
+                                 ControlMessage(**d["turns"]) if "turns" in d else None, d.get("window_list"),
+                                 d.get("window_actions"))
         if t == "control":
             return ControlMessage(d["state"], d["turn"])
         if t == "cursor":
@@ -1510,8 +1565,13 @@ def parse_server_message(raw: str) -> ServerMessage:
             if d["result"] is not None and d["result"] not in WINDOW_LIST_RESULTS:
                 raise _invalid("Invalid result")
             return WindowListMessage(
-                d["allowed"], tuple(ListedWindow(**{**w, "app_ids": tuple(w.get("app_ids", ()))}) for w in d["windows"]),
-                _request_id(d) if "request_id" in d else None, d["result"], d["partial"])
+                d["allowed"], tuple(map(_read_listed, d["windows"])),
+                _request_id(d) if "request_id" in d else None, d["result"], d["partial"], d.get("can_act") is True)
+        if t == "window_result":
+            if d["result"] not in WINDOW_ACTION_RESULTS:
+                raise _invalid("Invalid result")
+            return WindowResultMessage(_request_id(d), d["result"],
+                                       _read_listed(d["window"]) if "window" in d else None)
         if t == "icon":
             return IconMessage(_request_id(d), d["key"],
                                None if d["png"] is None else base64.b64decode(d["png"], validate=True))
@@ -1559,7 +1619,7 @@ def parse_server_message(raw: str) -> ServerMessage:
         if t == "app_result":
             if d["result"] not in APP_RESULTS:
                 raise _invalid("Invalid result")
-            return AppResultMessage(_request_id(d), d["id"], d["result"])
+            return AppResultMessage(_request_id(d), d["id"], d["result"], d.get("placed"))
         if t == "display_setup":
             if d["result"] is not None and d["result"] not in DISPLAY_SETUP_RESULTS:
                 raise _invalid("Invalid result")
