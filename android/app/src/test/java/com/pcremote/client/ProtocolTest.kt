@@ -403,12 +403,45 @@ class ProtocolTest {
         assertEquals(ControlMessage("busy", 8), read("""{"type":"control","state":"busy","turn":8}"""))
     }
 
+    /** The same lines as in backend/tests/test_window_list.py. */
+    @Test
+    fun windowList_isSentAndReadAsTheContractSays() {
+        fun json(message: ClientMessage) = ProtocolJson.encodeToString(ClientMessage.serializer(), message)
+        fun read(json: String) = ProtocolJson.decodeFromString(ServerMessage.serializer(), json)
+        assertJsonEquals("""{"type":"window_list_get","request_id":"l1"}""", json(WindowListGetMessage("l1")))
+        assertJsonEquals("""{"type":"window_list_get","request_id":"l2","display_id":"1a2b3-1102"}""", json(WindowListGetMessage("l2", "1a2b3-1102")))
+        assertJsonEquals("""{"type":"window_list_get","request_id":"l3","app_id":"k3f9a1"}""", json(WindowListGetMessage("l3", appId = "k3f9a1")))
+        assertEquals(listOf(null, false, true), listOf("", ""","window_list":false""", ""","window_list":true""").map {
+            (read("""{"type":"auth_ok","session_id":"s"$it}""") as AuthOkMessage).windowList
+        })
+        val list = read("""{"type":"window_list","request_id":"l1","allowed":true,"result":"ok","partial":false,"windows":[
+            {"ref":"q7Zr0c9KpXw2","name":"Brave","number":1,"display_id":"1a2b3-1100","state":"maximized","front":true,
+             "icon_key":"5b0c9e1f7a2d4c68","title":"Harbour timelapse","app_ids":["k3f9a1"]},
+            {"ref":"Vb31mTq8sLd0","name":"Spotify","display_id":"1a2b3-1102","state":"minimized","later":1}]}""") as WindowListMessage
+        assertEquals(WindowListMessage(true, listOf(
+            ListedWindow("q7Zr0c9KpXw2", "Brave", "maximized", 1, "1a2b3-1100", true, "5b0c9e1f7a2d4c68", "Harbour timelapse", listOf("k3f9a1")),
+            ListedWindow("Vb31mTq8sLd0", "Spotify", "minimized", displayId = "1a2b3-1102")), "l1", "ok"), list)
+        assertEquals(WindowListMessage(false), read("""{"type":"window_list","allowed":false,"result":null,"partial":false,"windows":[]}"""))
+        assertEquals(DeskWindow("Brave", number = 2),
+            (read("""{"type":"windows_state","request_id":"w","window":{"name":"Brave","number":2}}""") as WindowsStateMessage).window)
+    }
+
+    @Test
+    fun windowList_isBounded() {
+        val many = List(70) { ListedWindow("r$it", "N".repeat(300), title = "T".repeat(300), appIds = List(80) { "a" }) }
+        val list = WindowListMessage(true, many.take(1) + many, "l", "ok").bounded() as WindowListMessage
+        assertEquals(64, list.windows.size)
+        assertTrue(list.partial && list.windows.map { it.ref }.distinct().size == 64)
+        assertTrue(list.windows.all { it.name.length == 256 && it.title!!.length == 256 && it.appIds.size == 64 })
+        assertFalse((WindowListMessage(true, many.take(64), "l", "ok").bounded() as WindowListMessage).partial)
+    }
+
     /** CONTEXT.md §6.4 item 22. */
     @Test
     fun turns_onlyWhatTouchesThePcIsAnAction() {
         for (passive in listOf(AuthMessage("1"), TurnAckMessage(1), PingMessage(1), ConfigMessage(1f), CursorWatchMessage(true),
             GetDisplaysMessage, DisplaySetupGetMessage("r"), TimerGetMessage("r"), AppsGetMessage("r"), WindowsGetMessage("r"),
-            IconGetMessage("r", "k"), ConfirmDisplayChangeMessage(true), MouseButtonMessage(MouseButton.LEFT, MouseAction.UP),
+            WindowListGetMessage("r"), IconGetMessage("r", "k"), ConfirmDisplayChangeMessage(true), MouseButtonMessage(MouseButton.LEFT, MouseAction.UP),
             MediaSessionMessage(MediaSessionAction.QUERY), MediaSessionMessage(MediaSessionAction.LIST_TABS))) {
             assertFalse("$passive", passive.isAction)
         }

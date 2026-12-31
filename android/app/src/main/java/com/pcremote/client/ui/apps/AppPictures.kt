@@ -14,34 +14,61 @@ import java.util.UUID
 internal val LocalPictures = staticCompositionLocalOf<Map<String, ImageBitmap>> { emptyMap() }
 
 /**
- * Fetches each icon once. A key stands for exactly one picture, so what is here stays right on the
- * next connection, too.
+ * Fetches each icon once, a few at a time, so that a long list of windows doesn't hold up the PC. A key stands for
+ * exactly one picture, so what is here stays right on the next connection, too. One that didn't come is asked for again
+ * when somebody needs it again, a few times.
  */
 internal class PictureLink(
     private val send: (ClientMessage) -> Boolean,
     private val state: () -> Map<String, ImageBitmap>,
     private val update: (Map<String, ImageBitmap>) -> Unit,
+    private val clock: () -> Long,
     private val decode: (String) -> ImageBitmap? = ::picture,
 ) {
-    private val asked = mutableSetOf<String>()
+    private val waiting = linkedSetOf<String>()
 
-    fun sessionChanged() = asked.clear()
+    /** The keys on their way, and when they were asked for. */
+    private val asked = mutableMapOf<String, Long>()
+    private val tries = mutableMapOf<String, Int>()
+
+    fun sessionChanged() {
+        waiting.clear()
+        asked.clear()
+        tries.clear()
+    }
 
     fun need(keys: List<String>) {
-        for (key in keys.distinct()) {
-            if (key in state() || !asked.add(key)) continue
-            if (!send(IconGetMessage(UUID.randomUUID().toString(), key))) return
-        }
+        waiting += keys.filter { it !in state() && it !in asked && (tries[it] ?: 0) < MAX_TRIES }
+        next()
     }
 
     fun onIcon(msg: IconMessage) {
-        if (msg.key !in asked) return
-        val picture = msg.png?.let(decode) ?: return
-        update((state() + (msg.key to picture)).entries.toList().takeLast(MAX_KEPT).associate { it.toPair() })
+        if (msg.key !in tries) return
+        asked.remove(msg.key)
+        msg.png?.let(decode)?.let { picture ->
+            waiting.remove(msg.key)
+            update((state() + (msg.key to picture)).entries.toList().takeLast(MAX_KEPT).associate { it.toPair() })
+        }
+        next()
+    }
+
+    private fun next() {
+        val now = clock()
+        asked.values.removeAll { now - it > ANSWER_WAIT_MS } // its answer is lost
+        while (asked.size < AT_ONCE) {
+            val key = waiting.firstOrNull() ?: return
+            if (!send(IconGetMessage(UUID.randomUUID().toString(), key))) return // it keeps its place
+            waiting.remove(key)
+            asked[key] = now
+            tries[key] = (tries[key] ?: 0) + 1
+        }
     }
 
     companion object {
         const val MAX_KEPT = 80
+        const val AT_ONCE = 2
+        const val MAX_TRIES = 3
+        const val ANSWER_WAIT_MS = 5000L
     }
 }
 

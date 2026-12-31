@@ -367,6 +367,13 @@ class SettingsActions:
         """Turning it off leaves only the phone that was in control last."""
         self._set_switch("two_phones_enabled", enabled)
 
+    def set_window_list_enabled(self, enabled: bool) -> None:
+        """Turning it off also turns the titles off, so that they never come back unasked."""
+        self._set_switches(window_list_enabled=enabled, **({} if enabled else {"window_titles_enabled": False}))
+
+    def set_window_titles_enabled(self, enabled: bool) -> None:
+        self._set_switch("window_titles_enabled", enabled)
+
     def cancel_timer(self, timer_id: str, revision: int) -> None:
         self.server.cancel_timer(timer_id, revision)
 
@@ -430,8 +437,12 @@ class SettingsActions:
         self.server.settings_changed()
 
     def _set_switch(self, name: str, enabled: bool) -> None:
-        update_config_file(self.config_path, {name: enabled})
-        setattr(self.cfg, name, enabled)
+        self._set_switches(**{name: enabled})
+
+    def _set_switches(self, **values: bool) -> None:
+        update_config_file(self.config_path, dict(values))
+        for name, value in values.items():
+            setattr(self.cfg, name, value)
         self.server.settings_changed()
 
     def set_remote_phone(self, phone: str, address: str) -> None:

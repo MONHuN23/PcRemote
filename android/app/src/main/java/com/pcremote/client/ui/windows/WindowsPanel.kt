@@ -25,6 +25,40 @@ import com.pcremote.client.ui.theme.*
 internal fun WindowsPanel(
     desk: DeskUiState, displays: DisplayUiState, hapticsEnabled: Boolean, onKey: (KeyMessage) -> Boolean,
     onMove: (to: DisplayInfo, from: DisplayInfo?) -> Unit, onOpenDisplays: () -> Unit,
+    list: WindowListUiState = WindowListUiState(), onView: (byDisplay: Boolean) -> Unit = {}, onRefresh: () -> Unit = {},
+) {
+    if (list.allowed == true) {
+        OnThisPhone { // looking takes no turn
+            Row(Modifier.padding(top = 3.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    Segments(listOf("Active" to false, "By display" to true), list.byDisplay, "windows_views",
+                        { if (it) "windows_by_display" else "windows_active" }, onView, 48.dp)
+                }
+                if (list.byDisplay) ActionTile("Refresh windows", Modifier.testTag("windows_refresh"), Glyphs.Restart, flat = true, click = onRefresh)
+            }
+        }
+        if (list.byDisplay) {
+            WindowGroups(list, displays)
+            ManageDisplays(displays, onOpenDisplays)
+            return
+        }
+    }
+    ActiveWindow(desk, displays, hapticsEnabled, onKey, onMove, numbers = list.allowed == true)
+    ManageDisplays(displays, onOpenDisplays)
+}
+
+@Composable
+private fun ManageDisplays(displays: DisplayUiState, open: () -> Unit) {
+    if (displays.hasList) OnThisPhone {
+        LinkButton("Manage displays", Modifier.fillMaxWidth().testTag("windows_displays"), click = open)
+    }
+}
+
+/** The window in front, and where it should be. */
+@Composable
+private fun ActiveWindow(
+    desk: DeskUiState, displays: DisplayUiState, hapticsEnabled: Boolean, onKey: (KeyMessage) -> Boolean,
+    onMove: (to: DisplayInfo, from: DisplayInfo?) -> Unit, numbers: Boolean,
 ) {
     val haptic = LocalHapticFeedback.current
     fun felt() {
@@ -32,7 +66,7 @@ internal fun WindowsPanel(
     }
     // One screen has nowhere to move a window to. An older PC lists none: then it may have two.
     val canMove = !(displays.hasList && displays.displays.size < 2)
-    val here = displays.displays.find { it.id == desk.window?.displayId }
+    val here = displays.numbered(desk.window?.displayId) ?: "Unknown display".takeIf { desk.window != null && displays.hasList }
 
     if (desk.offered) {
         CategoryLabel("Foreground window")
@@ -40,8 +74,8 @@ internal fun WindowsPanel(
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 if (desk.window != null) AppIcon(desk.window.iconKey, running = true)
                 Column(Modifier.weight(1f)) {
-                    Text(desk.window?.name ?: if (desk.loaded) "Desktop" else "Asking the PC…", style = Body)
-                    if (here != null) Text(here.label, color = TextSecondary, style = Detail)
+                    Text(desk.window?.let { windowName(it.name, it.number.takeIf { numbers }) } ?: if (desk.loaded) "Desktop" else "Asking the PC…", style = Body)
+                    if (here != null) Text(here, color = TextSecondary, style = Detail)
                 }
             }
         }
@@ -65,7 +99,7 @@ internal fun WindowsPanel(
         CategoryLabel("Move active window to")
         Grid(all.size.coerceIn(1, 3), all.map { display ->
             { place ->
-                OutlineButton(display.label, place.testTag("windows_to_${display.id}"), name = "Move the window to ${display.label}",
+                OutlineButton(displays.numbered(display.id)!!, place.testTag("windows_to_${display.id}"), name = "Move the window to ${display.label}",
                     enabled = desk.window != null && !desk.moving && display.id != desk.window.displayId) { felt(); onMove(display, null) }
             }
         })
@@ -75,9 +109,6 @@ internal fun WindowsPanel(
             enabled = !desk.moving, fill = Selected, ink = OnSelectedBlue) { felt(); onMove(home, tv) }
     }
     Hint("Moves affect the foreground window. Check its position on the PC.", "windows_hint")
-    if (displays.hasList) OnThisPhone {
-        LinkButton("Manage displays", Modifier.fillMaxWidth().testTag("windows_displays"), click = onOpenDisplays)
-    }
 }
 
 private val TV_WORD = Regex("""\btv\b""", RegexOption.IGNORE_CASE)

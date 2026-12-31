@@ -19,6 +19,7 @@ import com.pcremote.client.ui.power.PowerRows
 import com.pcremote.client.ui.theme.*
 import com.pcremote.client.ui.timer.*
 import com.pcremote.client.ui.windows.DeskUiState
+import com.pcremote.client.ui.windows.WindowListUiState
 import com.pcremote.client.ui.windows.WindowsPanel
 
 /** Where the Controls panel is. Displays and Settings are panels of their own. */
@@ -71,6 +72,9 @@ internal fun ControlsSheet(
     onCinema: (() -> Unit)? = null,
     desk: DeskUiState = DeskUiState(),
     onMoveWindow: (to: DisplayInfo, from: DisplayInfo?) -> Unit = { _, _ -> },
+    windows: WindowListUiState = WindowListUiState(),
+    onWindowView: (byDisplay: Boolean) -> Unit = {},
+    onRefreshWindows: () -> Unit = {},
 ) {
     // A page that the PC no longer offers falls back to the list.
     val shown = when (page) {
@@ -127,7 +131,8 @@ internal fun ControlsSheet(
             }
             ControlsPage.TIMER -> TimerPanel(timer, timerClock, editTimer, { editTimer = it }, onSetTimer, onCancelTimer, onRefreshTimer,
                 GOOD_NIGHT.takeIf { goodNight })
-            ControlsPage.WINDOWS -> WindowsPanel(desk, displays, hapticsEnabled, onKey, onMoveWindow, onOpenDisplays)
+            ControlsPage.WINDOWS -> WindowsPanel(desk, displays, hapticsEnabled, onKey, onMoveWindow, onOpenDisplays,
+                windows, onWindowView, onRefreshWindows)
         }
     } }
 }

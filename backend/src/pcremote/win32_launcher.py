@@ -12,7 +12,8 @@ from contextlib import contextmanager
 from typing import Any
 from uuid import UUID
 
-from .apps import EDITORS, SOUND_SETTINGS, AppEntry
+from .app_match import STORE_APPS as STORE_APPS, belongs, is_frame
+from .apps import SOUND_SETTINGS, AppEntry
 from .win32_display import RECT
 from .win32_dll import system_dll
 from .win32_video import GW_OWNER, _window_api, _window_monitor_info, activate_window, send_alt_key
@@ -26,13 +27,6 @@ DETACHED_PROCESS, CREATE_NEW_PROCESS_GROUP = 0x8, 0x200
 ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND = 2, 3
 ERROR_ELEVATION_REQUIRED = 740
 VT_LPWSTR = 31
-
-# Store apps have no window of their own: Windows shows them in a frame that names the app.
-FRAME_HOST = "applicationframehost.exe"
-STORE_APPS = {
-    "calc.exe": "microsoft.windowscalculator_8wekyb3d8bbwe!app",
-    SOUND_SETTINGS: "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
-}
 
 
 class Win32Desk:
@@ -89,16 +83,11 @@ class Win32Desk:
 
     def _belongs(self, hwnd: int, entry: AppEntry) -> bool | None:
         """Is it a normal window of ``entry``'s own program? None: can't tell."""
-        path = self._api.image_path(self._api.pid(hwnd)).casefold()
-        store_app = STORE_APPS.get(entry.program if entry.is_program else entry.target)
-        if store_app is not None and ntpath.basename(path) == FRAME_HOST:
-            if self._cloaked(hwnd):
-                return False  # left over from an app that was closed
-            app_id = self._app_id(hwnd)
-            return None if app_id is None else app_id.casefold() == store_app
-        if not entry.is_program or path != entry.target.casefold() or not self._is_main(hwnd):
-            return False
-        return not entry.project or shows_project(self._api.title(hwnd), entry)
+        path = self._api.image_path(self._api.pid(hwnd))
+        if is_frame(path) and self._cloaked(hwnd):
+            return False  # left over from an app that was closed
+        match = belongs(entry, path, lambda: self._api.title(hwnd), lambda: self._app_id(hwnd))
+        return match if not match or is_frame(path) else self._is_main(hwnd)
 
     def _is_main(self, hwnd: int) -> bool:
         """Leave out what a program only has for itself: tool windows, empty or nameless ones."""
@@ -174,14 +163,6 @@ def clean_environment(environment: Mapping[str, str]) -> dict[str, str]:
                 continue
         result[name] = value
     return result
-
-
-def shows_project(title: str, entry: AppEntry) -> bool:
-    """VS Code's own title form: ``<file> - <folder> - Visual Studio Code``. Only a hint: another
-    folder may have the same name."""
-    folder = ntpath.basename(entry.project.rstrip("\\"))
-    ending = f"{folder} - {EDITORS[entry.program]}"
-    return bool(folder) and (title == ending or title.endswith(f" - {ending}"))
 
 
 class _PropertyKey(ctypes.Structure):

@@ -106,7 +106,7 @@ class WindowRecoveryTest {
     @Test
     fun theWindowInFrontGoesToTheOtherDisplay() {
         windows(desk, tv, state = DeskUiState(true, DeskWindow("Brave", "a-1"), loaded = true))
-        rule.onNodeWithTag("windows_front").assertTextContains("Brave").assertTextContains("Desk")
+        rule.onNodeWithTag("windows_front").assertTextContains("Brave").assertTextContains("1 · Desk")
         rule.onNodeWithTag("windows_to_a-1").performScrollTo().assertIsNotEnabled()
         rule.onNodeWithTag("windows_to_a-2").performScrollTo().assertIsEnabled().performClick()
         rule.onNodeWithTag("windows_recover").performScrollTo().performClick()

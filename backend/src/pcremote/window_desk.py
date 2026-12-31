@@ -1,28 +1,21 @@
-"""The window in front: which program it is, on which display, and moving it to another one.
+"""This PC's windows as the rest of PcRemote sees them, and the window in front.
 
-Windows' side is ``win32_windows.py``. The phone learns the program's name and icon, never the
-window's title, and it can only name displays.
+Windows' side is ``win32_windows.py``. For the window in front the phone learns the program's name
+and icon, never the title, and it can only name displays. The list of all windows is
+``window_list.py``.
 """
 from __future__ import annotations
 
 import logging
 import threading
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Protocol
 
 from .app_icons import IconStore
 from .display_backend import Rect, find_display, display_rect
 from .launcher import on_thread
-from .protocol import (
-    DeskMessage,
-    DisplayInfo,
-    IconGetMessage,
-    IconMessage,
-    WindowInfo,
-    WindowMoveMessage,
-    WindowsStateMessage,
-)
+from .protocol import DeskMessage, DisplayInfo, WindowInfo, WindowMoveMessage, WindowsStateMessage
 
 log = logging.getLogger("pcremote.windows")
 
@@ -31,11 +24,34 @@ MOVE_TIMEOUT_S = 4.0
 
 
 @dataclass(frozen=True)
+class WindowId:
+    """Which window it is. Windows uses its numbers again, so none of them is enough alone.
+    It never leaves this PC."""
+
+    handle: int
+    pid: int = 0
+    thread: int = 0
+    started: int = 0  # when its process started
+    kind: str = ""  # its class
+
+
+@dataclass(frozen=True)
 class DeskWindow:
     handle: int
     path: str  # of its program, "" if Windows doesn't say
-    name: str  # what the program calls itself
-    screen: Rect | None  # the display that shows it
+    name: str  # what the program calls itself, never the title
+    screen: Rect | None  # the display that shows it; minimized: that showed it
+    id: WindowId = field(default=WindowId(0), compare=False)
+    title: str = field(default="", repr=False)  # only from ``scan``
+    state: str = "normal"  # protocol.WINDOW_STATES
+    app_id: str | None = ""  # of a Store app; None: Windows doesn't say
+
+
+@dataclass(frozen=True)
+class Scan:
+    windows: tuple[DeskWindow, ...]  # front to back
+    front: int = 0  # the handle of the one in front
+    complete: bool = True
 
 
 class WindowDesk(Protocol):
@@ -47,31 +63,50 @@ class WindowDesk(Protocol):
     def topmost(self, screen: Rect) -> DeskWindow | None:
         """The window that is in front on this display."""
 
+    def scan(self, seconds: float) -> Scan:
+        """Every window of a program, minimized ones too, in one pass. It stops after ``seconds``."""
+
     def move(self, window: DeskWindow, screen: Rect) -> bool:
         """Move it there and look whether it arrived."""
 
     def bring_forward(self, window: DeskWindow) -> bool: ...
 
 
+BRAVE_PATH = r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"
+# More of them for ``--dry-run``, so that a phone has a list to show. The titles are made up.
+SAMPLE_WINDOWS = (
+    DeskWindow(3, BRAVE_PATH, "Brave", (0, 0, 2560, 1440), title="Harbour timelapse at dusk"),
+    DeskWindow(4, r"C:\Windows\explorer.exe", "Windows Explorer", (0, 0, 2560, 1440), title="Downloads"),
+    DeskWindow(5, r"C:\Users\Me\AppData\Roaming\Spotify\Spotify.exe", "Spotify", (-2560, 0, 0, 1440),
+               title="Late Lights", state="minimized"),
+)
+
+
 class MockWindows:
     """``--dry-run`` and tests: two windows, one of them on the TV."""
 
-    def __init__(self) -> None:
+    def __init__(self, more: Sequence[DeskWindow] = ()) -> None:
+        self.scans = 0
         self.windows = [
-            DeskWindow(1, r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe", "Brave",
-                       (0, 0, 2560, 1440)),
-            DeskWindow(2, r"C:\Program Files\VideoLAN\VLC\vlc.exe", "VLC media player", (2560, 0, 6400, 2160))]
+            DeskWindow(1, BRAVE_PATH, "Brave", (0, 0, 2560, 1440), title="Intervals - YouTube", state="maximized"),
+            DeskWindow(2, r"C:\Program Files\VideoLAN\VLC\vlc.exe", "VLC media player", (2560, 0, 6400, 2160),
+                       title="Planet Earth", state="fullscreen"),
+            *more]
 
     def foreground(self) -> DeskWindow | None:
-        return self.windows[0] if self.windows else None
+        return next((replace(w, id=WindowId(w.handle)) for w in self.windows if w.state != "minimized"), None)
 
     def topmost(self, screen: Rect) -> DeskWindow | None:
-        return next((w for w in self.windows if w.screen == screen), None)
+        return next((w for w in self.windows if w.screen == screen and w.state != "minimized"), None)
+
+    def scan(self, seconds: float) -> Scan:
+        self.scans += 1
+        front = self.foreground()
+        return Scan(tuple(replace(w, id=WindowId(w.handle)) for w in self.windows), front.handle if front else 0)
 
     def move(self, window: DeskWindow, screen: Rect) -> bool:
         log.info("dry run: move window %d", window.handle)
-        self.windows = [DeskWindow(w.handle, w.path, w.name, screen) if w.handle == window.handle else w
-                        for w in self.windows]
+        self.windows = [replace(w, screen=screen) if w.handle == window.handle else w for w in self.windows]
         return True
 
     def bring_forward(self, window: DeskWindow) -> bool:
@@ -80,7 +115,7 @@ class MockWindows:
 
 
 class WindowService:
-    """The phone's requests about windows and icons."""
+    """The phone's requests about the window in front."""
 
     def __init__(self, desk: WindowDesk | None, icons: IconStore | None,
                  displays: Callable[[], Awaitable[Sequence[DisplayInfo]]],
@@ -91,13 +126,13 @@ class WindowService:
         self._in_the_way = in_the_way
         self._busy = threading.Lock()  # a call stuck in Windows keeps it
 
-    async def answer(self, msg: DeskMessage, still: Callable[[], bool]) -> WindowsStateMessage | IconMessage:
-        if isinstance(msg, IconGetMessage):
-            return IconMessage(msg.request_id, msg.key, self.icons.get(msg.key) if self.icons else None)
+    async def answer(self, msg: DeskMessage, still: Callable[[], bool],
+                     number: Callable[[DeskWindow], int | None] = lambda window: None) -> WindowsStateMessage:
+        """``number``: which of several windows with one name it is, if this phone may know that."""
         result = await self._move(msg, still) if isinstance(msg, WindowMoveMessage) else None
-        return WindowsStateMessage(msg.request_id, await self._foreground(), result)
+        return WindowsStateMessage(msg.request_id, await self._foreground(number), result)
 
-    async def _foreground(self) -> WindowInfo | None:
+    async def _foreground(self, number: Callable[[DeskWindow], int | None]) -> WindowInfo | None:
         desk = self.desk
         if desk is None:
             return None
@@ -111,7 +146,7 @@ class WindowService:
             return None
         keys = await self.icons.keys([window.path]) if self.icons and window.path else {}
         name = self._names().get(window.path.casefold()) or window.name
-        return WindowInfo(name, display_of(displays, window.screen), keys.get(window.path))
+        return WindowInfo(name, display_of(displays, window.screen), keys.get(window.path), number(window))
 
     async def _move(self, msg: WindowMoveMessage, still: Callable[[], bool]) -> str:
         desk = self.desk
@@ -150,4 +185,6 @@ class WindowService:
 
 
 def display_of(displays: Sequence[DisplayInfo], screen: Rect | None) -> str | None:
-    return next((d.id for d in displays if display_rect(d) == screen), None)
+    """The one display with exactly this place. None: there is none, or more than one (mirrored)."""
+    found = [d.id for d in displays if display_rect(d) == screen]
+    return found[0] if len(found) == 1 else None

@@ -278,6 +278,9 @@ class MainActivity : ComponentActivity() {
                                     onCinema = uiState.displaySetup.cinema?.let { { viewModel.openProfileFromControls(it.id) } },
                                     desk = uiState.desk,
                                     onMoveWindow = viewModel::moveWindow,
+                                    windows = uiState.windows,
+                                    onWindowView = viewModel::showWindowsByDisplay,
+                                    onRefreshWindows = viewModel::refreshWindows,
                                 )
                             }
                         }

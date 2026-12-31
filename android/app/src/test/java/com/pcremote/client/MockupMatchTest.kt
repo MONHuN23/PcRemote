@@ -96,7 +96,9 @@ class MockupMatchTest {
     private fun sendIcons() {
         val looks = mapOf("a1" to ("Y" to 0xFFE02F2F), "a2" to ("B" to 0xFFF26B21), "a3" to ("V" to 0xFFFF8800),
             "a4" to ("S" to 0xFF1DB954), "a5" to ("C" to 0xFF2A7FD4))
-        for (ask in sent<IconGetMessage>().distinctBy { it.key }) {
+        var done = 0
+        while (done < sent<IconGetMessage>().size) { // each answer lets it ask for the next one
+            val ask = sent<IconGetMessage>()[done++]
             val (letter, color) = looks.getValue(ask.key)
             receive(IconMessage(ask.requestId, ask.key, picture(letter, color)))
         }
@@ -138,12 +140,13 @@ class MockupMatchTest {
 
     @Test
     fun appsShowTheirOwnIcons() {
-        // Each picture is asked for once, however often the list comes.
+        // Each picture is asked for once, however often the list comes, and two at a time.
         receive(AppsStateMessage(true, apps))
-        assertEquals(listOf("a1", "a2", "a3", "a4", "a5"), sent<IconGetMessage>().map { it.key })
+        assertEquals(listOf("a1", "a2"), sent<IconGetMessage>().map { it.key })
         press("btn_controls")
         rule.onAllNodesWithTag("picture_a2", useUnmergedTree = true).assertCountEquals(0)
         sendIcons()
+        assertEquals(listOf("a1", "a2", "a3", "a4", "a5"), sent<IconGetMessage>().map { it.key })
         rule.onAllNodesWithTag("picture_a2", useUnmergedTree = true).assertCountEquals(1)
         shoot("controls-0")
         rule.onNodeWithTag("controls_settings").performScrollTo()
@@ -206,7 +209,7 @@ class MockupMatchTest {
         tap("controls_windows")
         rule.onNodeWithTag("windows_front").assertTextContains("Asking the PC…")
         answerWindow()
-        rule.onNodeWithTag("windows_front").assertTextContains("Brave").assertTextContains("Main")
+        rule.onNodeWithTag("windows_front").assertTextContains("Brave").assertTextContains("1 · Main")
         shootPage("windows", "windows_displays")
 
         // It asks again while the page is open, and never moves by itself.

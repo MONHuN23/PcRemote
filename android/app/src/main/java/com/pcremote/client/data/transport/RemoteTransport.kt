@@ -46,6 +46,8 @@ sealed interface ConnectionState {
         val cursor: Boolean = false,
         /** Two phones can share this PC; null = the last one to log in has it for itself. */
         val turns: Turns? = null,
+        /** May this phone read the PC's list of open windows; null = this PC has none for us. It allows nothing else. */
+        val windowList: Boolean? = null,
     ) : ConnectionState
     data class PinRequired(
         val hostname: String? = null,

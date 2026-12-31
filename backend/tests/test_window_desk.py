@@ -1,12 +1,14 @@
 """App icons, the foreground window and the watched cursor (M8.9), with a fake PC over real sockets."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import ctypes
 import json
 import struct
 import subprocess
 import sys
+import threading
 import time
 import zlib
 from pathlib import Path
@@ -14,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from pcremote import app_icons
 from pcremote.app_icons import IconStore, png, rgba_from_bgra, sample_icon
 from pcremote.display_backend import MockDisplayController
 from pcremote.launcher import AppLauncher, MockDesk
@@ -33,9 +36,10 @@ from pcremote.protocol import (
     serialize_server_message,
 )
 from pcremote.win32_files import AnyFiles
+from pcremote.win32_window_scan import store_app_name
 from pcremote.win32_windows import Win32Windows, moved
 from pcremote.window_desk import DeskWindow, MockWindows
-from test_launcher import BRAVE, VLC, config
+from test_launcher import VLC, config
 from test_remote_route import HOME, Factory, mock, serve, ws  # noqa: F401
 from test_server import login, recv_json, send_json, sync
 
@@ -104,20 +108,58 @@ async def test_a_file_is_read_again_only_when_it_changed(tmp_path: Path) -> None
 
     store = IconStore(read)
     first = await store.keys([str(program), str(program)])
-    assert store.get(first[str(program)]) == b"1" and await store.keys([str(program)]) == first
+    assert reads == []  # nobody waits for a picture to get a key
+    for _ in range(2):
+        assert await store.get(first[str(program)]) == b"1" and await store.keys([str(program)]) == first
     assert len(reads) == 1
     program.write_bytes(b"22")
     second = await store.keys([str(program)])
-    assert second != first and store.get(second[str(program)]) == b"22"
+    assert second != first and await store.get(second[str(program)]) == b"22"
+    other = IconStore(read)  # after a restart: a key can't be guessed from the file
+    assert await other.keys([str(program)]) != second and await other.get(second[str(program)]) is None
 
 
 async def test_a_program_without_an_icon_is_no_error() -> None:
     def fail(path: str) -> bytes | None:
         raise OSError(path)
 
-    assert await IconStore(fail).keys(["x"]) == {} and await IconStore(lambda path: None).keys(["x"]) == {}
-    assert await IconStore(lambda path: b"x" * 100_000).keys(["x"]) == {}  # too large to send
-    assert IconStore(fail).get("00") is None
+    for read in (fail, lambda path: None, lambda path: b"x" * 100_000):  # the last one is too large to send
+        store = IconStore(read)
+        key = (await store.keys(["x"]))["x"]
+        assert await store.get(key) is None and await store.keys(["x"]) == {}  # known by now
+    assert await IconStore(fail).get("00") is None
+
+
+async def test_a_program_that_changes_while_it_is_read(tmp_path: Path) -> None:
+    program = tmp_path / "a.exe"
+    program.write_bytes(b"1")
+
+    def read(path: str) -> bytes | None:
+        program.write_bytes(b"an update")
+        return b"half of it"
+
+    store = IconStore(read)
+    key = (await store.keys([str(program)]))[str(program)]
+    assert await store.get(key) is None and (await store.keys([str(program)]))[str(program)] != key
+
+
+async def test_a_stuck_disk_keeps_no_name_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    gate = threading.Event()
+    monkeypatch.setattr(app_icons, "READ_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(app_icons, "LOOK_TIMEOUT_S", 0.05)
+    store = IconStore(lambda path: b"icon" if gate.wait(5) else None)
+    keys = await store.keys(["a", "b"])
+    assert await store.get(keys["a"]) is None and await store.get(keys["b"]) is None  # one stuck thread, not two
+    assert await store.keys(["a", "b"]) == keys
+    monkeypatch.setattr(app_icons, "_stamp", lambda path: gate.wait(5) and None)
+    assert await store.keys(["a", "c"]) == await store.keys(["a"]) == {"a": keys["a"]}  # what was known
+    gate.set()
+    for _ in range(100):
+        if not store._reading.locked():
+            break
+        await asyncio.sleep(0.01)
+    monkeypatch.undo()
+    assert await store.get(keys["b"]) == b"icon"
 
 
 async def test_the_phone_gets_icons_by_key(serve: Factory) -> None:  # noqa: F811
@@ -136,6 +178,9 @@ async def test_the_phone_gets_icons_by_key(serve: Factory) -> None:  # noqa: F81
         assert (reply["type"], reply["request_id"], reply["key"]) == ("icon", "b", brave["icon_key"])
         assert decoded(base64.b64decode(reply["png"]))[:2] == (48, 48)
         await send_json(phone, type="icon_get", request_id="c", key="ffff")
+        assert (await recv_json(phone))["png"] is None
+        assert srv.icons is not None  # another program's picture, which nobody told this phone of
+        await send_json(phone, type="icon_get", request_id="d", key=(await srv.icons.keys(["secret.exe"]))["secret.exe"])
         assert (await recv_json(phone))["png"] is None
     async with ws(srv) as phone:  # away from home, where only VLC is allowed
         await login(phone)
@@ -253,7 +298,7 @@ class FakeUser32:
         for name in ("GetForegroundWindow", "GetAncestor", "GetClassNameW", "SetWindowPos", "SetWindowPlacement",
                      "MonitorFromPoint", "MonitorFromWindow", "GetMonitorInfoW", "GetWindowRect",
                      "GetWindowPlacement", "GetWindow", "GetWindowLongW", "IsWindowVisible", "IsIconic",
-                     "IsHungAppWindow", "EnumWindows", "GetCursorPos"):
+                     "IsHungAppWindow", "EnumWindows", "GetCursorPos", "IsZoomed"):
             method = getattr(self, "_" + name)
             setattr(self, name, _Function(method))
 
@@ -279,6 +324,9 @@ class FakeUser32:
     def _IsIconic(self, hwnd: int) -> bool:
         return self.all[hwnd].get("minimized", False)
 
+    def _IsZoomed(self, hwnd: int) -> bool:
+        return self.all[hwnd].get("maximized", False)
+
     def _IsHungAppWindow(self, hwnd: int) -> bool:
         return self.all[hwnd].get("hung", False)
 
@@ -295,7 +343,8 @@ class FakeUser32:
         return self._screen(point.x, point.y)
 
     def _MonitorFromWindow(self, hwnd: int, flag: int) -> int:
-        left, top, right, bottom = self.all[hwnd]["rect"]
+        window = self.all[hwnd]  # a minimized one is at (-32000, -32000); Windows uses the place it had
+        left, top, right, bottom = window["normal" if window.get("minimized") and "normal" in window else "rect"]
         return self._screen((left + right) // 2, (top + bottom) // 2)
 
     def _GetMonitorInfoW(self, monitor: int, info: Any) -> bool:
@@ -347,12 +396,20 @@ class FakeApi:
 
     def __init__(self, windows: dict[int, dict[str, Any]], foreground: int = 0) -> None:
         self.user32 = FakeUser32(windows, foreground)
+        self.paths_read: list[int] = []
 
-    def pid(self, hwnd: int) -> int:
-        return hwnd
+    def thread(self, hwnd: int) -> tuple[int, int]:
+        return hwnd + 1000, self.user32.all[hwnd].get("pid", hwnd)
+
+    def started(self, pid: int) -> int:
+        return self._of(pid).get("started", 7)
 
     def image_path(self, pid: int) -> str:
-        return self.user32.all[pid].get("path", r"C:\Apps\Player.exe")
+        self.paths_read.append(pid)
+        return self._of(pid).get("path", r"C:\Apps\Player.exe")
+
+    def _of(self, pid: int) -> dict[str, Any]:
+        return next(w for hwnd, w in self.user32.all.items() if w.get("pid", hwnd) == pid)
 
     def title(self, hwnd: int) -> str:
         return self.user32.all[hwnd].get("title", "A secret title")
@@ -367,9 +424,20 @@ class FakeDwm:
         self.DwmGetWindowAttribute = _Function(attribute)
 
 
+FILMS = "Contoso.Films_8wekyb3d8bbwe!App"
+
+
+def registered(app_id: str) -> str:
+    """What Windows calls a Store app."""
+    if app_id != FILMS:
+        raise OSError("unknown")
+    return "Films"
+
+
 def win32(windows: dict[int, dict[str, Any]], foreground: int = 0, describe: Any = lambda path: "A player",
           hidden: set[int] = frozenset()) -> Win32Windows:  # type: ignore[assignment]
-    return Win32Windows(describe, api=FakeApi(windows, foreground), dwm=FakeDwm(hidden), sleep=lambda s: None)
+    return Win32Windows(describe, api=FakeApi(windows, foreground), dwm=FakeDwm(hidden), sleep=lambda s: None,
+                        app_id=lambda hwnd: windows[hwnd].get("app_id"), store_name=registered)
 
 
 def test_what_is_in_front() -> None:
@@ -377,7 +445,8 @@ def test_what_is_in_front() -> None:
         1: {"rect": (100, 100, 900, 700)},
         2: {"rect": (200, 200, 300, 300), "root": 1},  # its dialog
         3: {"rect": (0, 0, 9, 9), "class": "Progman"},
-        4: {"rect": (3000, 0, 3100, 90), "path": r"C:\Windows\System32\ApplicationFrameHost.exe", "title": "Films"},
+        4: {"rect": (3000, 0, 3100, 90), "path": r"C:\Windows\System32\ApplicationFrameHost.exe",
+            "app_id": FILMS},
         5: {"rect": (0, 0, 9, 9), "path": ""},
         6: {"rect": (0, 0, 9, 9), "title": ""}}
 
@@ -483,5 +552,19 @@ def test_real_window_is_found() -> None:
         window = desk._describe_window(found[0])
         assert window.path.casefold().endswith(".exe") and window.name and window.screen is not None
         assert desk.move(window, window.screen)
+
+        def listed() -> DeskWindow:
+            return next(w for w in desk.scan(5).windows if w.handle == found[0])
+
+        seen = listed()
+        assert (seen.path, seen.title, seen.state, seen.screen) == (window.path, "PcRemote CI window", "normal", window.screen)
+        desk._api.user32.ShowWindowAsync(found[0], 6)  # SW_MINIMIZE
+        end = time.monotonic() + 5
+        while listed().state != "minimized" and time.monotonic() < end:
+            time.sleep(0.1)
+        away = listed()
+        assert (away.state, away.screen, away.id) == ("minimized", window.screen, seen.id)
     finally:
         child.kill()
+    with pytest.raises(OSError):
+        store_app_name("Not.Installed_0123456789abc!App")

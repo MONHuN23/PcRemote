@@ -928,6 +928,25 @@ def test_two_phones_switch(tmp_path: Path) -> None:
     assert fake.calls == ["settings"]
 
 
+def test_window_list_switches(tmp_path: Path) -> None:
+    cfg, path, fake, actions = make_actions(tmp_path)
+
+    def saved() -> tuple[bool, bool]:
+        data = json.loads(path.read_text("utf-8"))
+        assert (data["window_list_enabled"], data.get("window_titles_enabled", False)) == (
+            cfg.window_list_enabled, cfg.window_titles_enabled)
+        return cfg.window_list_enabled, cfg.window_titles_enabled
+
+    actions.set_window_list_enabled(True)
+    assert saved() == (True, False)  # titles are another question
+    actions.set_window_titles_enabled(True)
+    assert saved() == (True, True)
+    actions.set_window_list_enabled(False)
+    assert saved() == (False, False)
+    actions.set_window_list_enabled(True)
+    assert saved() == (True, False) and fake.calls == ["settings"] * 4
+
+
 def test_every_way_a_timer_ends_has_its_words() -> None:
     from pcremote.protocol import TIMER_OUTCOMES, TimerInfo, TimerOutcome
     from pcremote.timer_text import _ENDED, ended

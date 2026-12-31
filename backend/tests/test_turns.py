@@ -175,6 +175,7 @@ def test_leaving() -> None:
     ('{"type":"windows_get","request_id":"a"}', False),
     ('{"type":"window_move","request_id":"a","display_id":"b"}', True),
     ('{"type":"icon_get","request_id":"a","key":"ab"}', False),
+    ('{"type":"window_list_get","request_id":"a"}', False),
     ('{"type":"display_setup_get","request_id":"a"}', False), ('{"type":"turn_ack","turn":1}', False),
 ])
 def test_what_needs_the_turn(raw: str, action: bool) -> None:
