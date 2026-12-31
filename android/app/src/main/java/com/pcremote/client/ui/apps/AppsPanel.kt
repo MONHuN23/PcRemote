@@ -1,5 +1,6 @@
 package com.pcremote.client.ui.apps
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -13,9 +14,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pcremote.client.protocol.AppInfo
-import com.pcremote.client.protocol.DisplayInfo
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.theme.*
+import com.pcremote.client.ui.windows.WindowListUiState
+import com.pcremote.client.ui.windows.numbered
 
 /** On the first page of Controls: one tap opens the app or brings it forward. */
 @Composable
@@ -37,7 +39,8 @@ internal fun AppOutcome(state: AppsUiState) {
 /** Everything that this PC lets this phone open on this route. */
 @Composable
 internal fun AppsPanel(
-    state: AppsUiState, displays: List<DisplayInfo>, onOpen: (AppInfo, String?) -> Unit, onFavorites: () -> Unit, onRefresh: () -> Unit,
+    state: AppsUiState, displays: DisplayUiState, onOpen: (app: AppInfo, display: String?, start: Boolean) -> Unit,
+    onFavorites: () -> Unit, onRefresh: () -> Unit, windows: WindowListUiState = WindowListUiState(), onWindows: (AppInfo) -> Unit = {},
 ) {
     var askedFor by rememberSaveable { mutableStateOf<String?>(null) }
     var chosen by rememberSaveable { mutableStateOf<String?>(null) }
@@ -52,9 +55,11 @@ internal fun AppsPanel(
         Hint("Asking the PC…", "apps_loading")
         return
     }
-    val target = displays.find { it.id == chosen }
-    if (displays.size > 1) SelectField("Destination display", target, listOf(null) + displays,
-        { it?.label ?: "Default position" }, "apps_display", none = "Default position") { chosen = it?.id }
+    // Only the PC knows for certain which window belongs to the app, so only it can place one.
+    val places = displays.displays.takeIf { windows.canAct == true && it.size > 1 }.orEmpty()
+    val target = places.find { it.id == chosen }
+    if (places.isNotEmpty()) SelectField("Destination display", target, listOf(null) + places,
+        { displays.numbered(it?.id) ?: "Default position" }, "apps_display", none = "Default position") { chosen = it?.id }
     OnThisPhone {
         Entry("Favorites", "${state.pinned} of $MAX_FAVORITES pinned", Glyphs.Star, "apps_favorites", click = onFavorites)
     }
@@ -63,26 +68,59 @@ internal fun AppsPanel(
     for (app in state.apps) {
         val opening = state.opening == app.id
         val running = app.running == true
-        Entry(app.name, when {
+        val listed = app.canSwitch && windows.allowed == true && windows.canAct != null
+        val unsure = listed && app.running == null
+        val count = windows.counts[app.id]?.takeIf { running }
+        val detail = when {
             opening -> "Opening…"
-            running -> listOfNotNull("Running", displays.find { it.id == app.displayId }?.label).joinToString(" · ")
+            unsure -> "Window match uncertain"
+            count != null && count > 1 -> "$count windows · Choose one"
+            running -> listOfNotNull("Running", displays.displays.find { it.id == app.displayId }?.label).joinToString(" · ")
             else -> "Launch"
-        }, "app_${app.id}", enabled = state.canOpen || opening, icon = { AppIcon(app) },
-            end = { Icon(if (running) Glyphs.Windows else Glyphs.Launch, null, Modifier.size(19.dp), TextSecondary) }) {
-            // Bringing a window forward changes nothing on the PC; a start does.
-            if (state.canOpen) if (running) onOpen(app, target?.id) else askedFor = app.id
         }
+        // Bringing a window forward changes nothing on the PC; a start does. An older PC may start what was just closed.
+        val open = {
+            if (!state.canOpen) Unit
+            else if (listed && count != null && count > 1) onWindows(app)
+            else if (app.canSwitch && (running || unsure)) onOpen(app, target?.id, false)
+            else askedFor = app.id
+        }
+        if (listed && (running || unsure)) Paired(
+            { place -> Entry(app.name, detail, "app_${app.id}", place, flat = true, enabled = state.canOpen || opening, icon = { AppIcon(app) }, click = open) },
+            { place ->
+                OnThisPhone { // looking takes no turn
+                    ActionTile(when {
+                        unsure -> "Refresh ${app.name} windows"
+                        count == null -> "${app.name}, manage windows"
+                        else -> "${app.name}, manage $count window${if (count == 1) "" else "s"}"
+                    }, place.testTag("app_windows_${app.id}"), if (unsure) Glyphs.Restart else Glyphs.Windows, count?.toString(), flat = true,
+                        ink = OnSelectedBlue, iconSize = 21.dp) { if (unsure) onRefresh() else onWindows(app) }
+                }
+            },
+        ) else Entry(app.name, detail, "app_${app.id}", enabled = state.canOpen || opening, icon = { AppIcon(app) },
+            end = { Icon(if (running) Glyphs.Windows else Glyphs.Launch, null, Modifier.size(19.dp), TextSecondary) }, click = open)
     }
     Hint("Manage approved apps on the PC. Some apps choose their own display.", "apps_hint")
 
     // The question ends with the app it is about.
     state.apps.find { it.id == askedFor }?.let { app ->
         ConfirmDialog("Launch ${app.name}?",
-            if (target == null) "It opens on the PC where it usually does." else "Its window goes to ${target.label} where Windows allows it.",
+            if (target == null || !app.canSwitch) "It opens on the PC where it usually does."
+            else "Its window goes to ${target.label} where Windows allows it.",
             "Launch", "app_launch", danger = false, onCancel = { askedFor = null }) {
             askedFor = null
-            onOpen(app, target?.id)
+            onOpen(app, target?.id, true)
         }
+    }
+}
+
+/** Two buttons that look like one row: the app itself, and its windows. */
+@Composable
+private fun Paired(main: @Composable (Modifier) -> Unit, windows: @Composable (Modifier) -> Unit) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).background(ControlSurface, buttonShape), verticalAlignment = Alignment.CenterVertically) {
+        main(Modifier.weight(1f))
+        Box(Modifier.size(1.dp, 26.dp).background(PairDivider))
+        windows(Modifier.widthIn(min = 60.dp).fillMaxHeight())
     }
 }
 

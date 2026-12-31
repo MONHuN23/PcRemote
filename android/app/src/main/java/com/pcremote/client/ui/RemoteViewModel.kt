@@ -62,7 +62,9 @@ import com.pcremote.client.protocol.SetBrightnessMessage
 import com.pcremote.client.protocol.AppInfo
 import com.pcremote.client.protocol.CursorMessage
 import com.pcremote.client.protocol.IconMessage
+import com.pcremote.client.protocol.ListedWindow
 import com.pcremote.client.protocol.WindowListMessage
+import com.pcremote.client.protocol.WindowResultMessage
 import com.pcremote.client.protocol.WindowsStateMessage
 import com.pcremote.client.protocol.AppResultMessage
 import com.pcremote.client.protocol.AppsStateMessage
@@ -86,6 +88,7 @@ import com.pcremote.client.ui.windows.DeskLink
 import com.pcremote.client.ui.windows.DeskUiState
 import com.pcremote.client.ui.windows.WindowListLink
 import com.pcremote.client.ui.windows.WindowListUiState
+import com.pcremote.client.ui.windows.WindowView
 import com.pcremote.client.ui.timer.PcTimer
 import com.pcremote.client.ui.timer.TimerLink
 import com.pcremote.client.ui.timer.TimerUiState
@@ -250,6 +253,8 @@ data class UiState(
     val isDisplaySheetOpen: Boolean = false,
     val isControlsSheetOpen: Boolean = false,
     val controlsPage: ControlsPage = ControlsPage.HOME,
+    /** From where the pages with some of the PC's windows were opened: Back goes there, one by one. */
+    val controlsTrail: List<ControlsPage> = emptyList(),
     /** Displays or Settings was opened from Controls: Back returns there. */
     val fromControls: Boolean = false,
     val displays: DisplayUiState = DisplayUiState(),
@@ -333,9 +338,12 @@ class RemoteViewModel(
         update = { apps -> _uiState.update { it.copy(apps = apps) } },
         // The Controls panel shows it until the next try.
         failed = { if (!_uiState.value.isControlsSheetOpen) _videoFeedback.tryEmit(it) },
-        opened = { app, display ->
-            _uiState.value.displays.displays.find { it.id == display }?.let { deskLink.place(app, it) }
+        several = { app ->
+            val open = _uiState.value.isControlsSheetOpen && _uiState.value.windows.allowed == true
+            if (open) openAppWindows(app)
+            open
         },
+        settled = { windowListLink.changed() },
     )
 
     private val pictureLink = PictureLink(
@@ -353,6 +361,8 @@ class RemoteViewModel(
         viewModelScope, { sendTransportMessage(it) }, { _uiState.value.windows },
         update = { windows -> _uiState.update { it.copy(windows = windows) } },
         pictures = pictureLink::need, listed = deskLink::refresh, notify = { _videoFeedback.tryEmit(it) },
+        back = { if (_uiState.value.controlsPage == ControlsPage.WINDOW) controlsBack() },
+        leave = ::leaveWindowPages, only = ::showWindow,
     )
 
     /** The PC's cursor while a finger is on the touchpad or the display map is open. */
@@ -482,8 +492,14 @@ class RemoteViewModel(
         }
         viewModelScope.launch {
             // Behind the lock screen nobody looks at it: that ends the list, and unlocking asks for a new one.
-            _uiState.map { it.isControlsSheetOpen && it.controlsPage == ControlsPage.WINDOWS && it.power.stage == null }
-                .distinctUntilChanged().collect(windowListLink::shown)
+            _uiState.map {
+                when (it.controlsPage.takeIf { _ -> it.isControlsSheetOpen && it.power.stage == null }) {
+                    ControlsPage.WINDOWS, ControlsPage.APPS -> WindowView.ALL
+                    ControlsPage.APP_WINDOWS -> WindowView.APP
+                    ControlsPage.WINDOW -> WindowView.ONE
+                    else -> WindowView.NONE
+                }
+            }.distinctUntilChanged().collect(windowListLink::shown)
         }
         viewModelScope.launch {
             // Without the empty list that each session starts with: the first one asks for the windows anyway.
@@ -734,7 +750,8 @@ class RemoteViewModel(
         resetPad?.invoke(false)
         cancelTransfer(NOT_DONE.takeIf { transfers.busy })
         droppedAt = null
-        val inControls = listOf(appsLink.giveUp(), timerLink.giveUp(), deskLink.giveUp()).any { it }
+        val inControls = listOf(appsLink.giveUp(), timerLink.giveUp(), deskLink.giveUp(),
+            windowListLink.pick.giveUp()).any { it }
         val gaveUp = displaySetupLink.giveUp() || _uiState.value.displays.switching != null || powerAsked != null ||
             inControls && !_uiState.value.isControlsSheetOpen // there it says so by itself
         switchTimeout?.cancel()
@@ -837,6 +854,7 @@ class RemoteViewModel(
                 }
                 if (msg is AppsStateMessage) {
                     appsLink.onState(msg)
+                    windowListLink.approved(_uiState.value.apps.apps.map { it.id })
                     pictureLink.need(_uiState.value.apps.apps.mapNotNull { it.iconKey })
                 }
                 if (msg is IconMessage) {
@@ -850,6 +868,9 @@ class RemoteViewModel(
                 }
                 if (msg is WindowListMessage) {
                     windowListLink.onList(msg)
+                }
+                if (msg is WindowResultMessage) {
+                    windowListLink.pick.onResult(msg)
                 }
                 if (msg is AppResultMessage) {
                     appsLink.onResult(msg)
@@ -1163,7 +1184,7 @@ class RemoteViewModel(
         if (_uiState.value.displays.pendingRevertSeconds != null) return
         closePanels()
         _uiState.update {
-            it.copy(isControlsSheetOpen = true, controlsPage = ControlsPage.HOME, isSettingsSheetOpen = false,
+            it.copy(isControlsSheetOpen = true, controlsPage = ControlsPage.HOME, controlsTrail = emptyList(), isSettingsSheetOpen = false,
                 isConnectionSheetOpen = false, power = it.power.closed())
         }
         appsLink.shown() // the favorites are on the first page
@@ -1178,7 +1199,7 @@ class RemoteViewModel(
 
     fun showControlsPage(page: ControlsPage) {
         leaveContext()
-        _uiState.update { it.copy(controlsPage = page) }
+        _uiState.update { it.copy(controlsPage = page, controlsTrail = emptyList()) }
         if (page == ControlsPage.TIMER) timerLink.opened()
         if (page == ControlsPage.APPS) appsLink.shown()
     }
@@ -1192,19 +1213,35 @@ class RemoteViewModel(
             state.controlsPage == ControlsPage.TIMER && power.isNotEmpty() && state.power.stage == null ->
                 showControlsPage(ControlsPage.POWER)
             state.controlsPage == ControlsPage.FAVORITES -> showControlsPage(ControlsPage.APPS)
+            state.controlsTrail.isNotEmpty() -> {
+                leaveContext()
+                _uiState.update { it.copy(controlsPage = state.controlsTrail.last(), controlsTrail = state.controlsTrail.dropLast(1)) }
+            }
             else -> showControlsPage(ControlsPage.HOME)
         }
     }
 
-    // -- approved apps -------------------------------------------------------------------
-
-    /** [display]: where its window should go; null leaves it where it opens. */
-    fun openApp(app: AppInfo, display: String? = null) {
-        resetPad?.invoke(false) // a drag must not go on in the window that comes forward
-        appsLink.open(app, display)
+    /** To a page that can be opened from several others. */
+    private fun openFromHere(page: ControlsPage) {
+        leaveContext()
+        _uiState.update { it.copy(controlsPage = page, controlsTrail = it.controlsTrail + it.controlsPage) }
     }
 
-    fun refreshApps() = appsLink.shown()
+    // -- approved apps -------------------------------------------------------------------
+
+    /**
+     * [display]: where its window should go; null leaves it where it is. Without [start] it only comes forward: that is
+     * for an app that was shown as running, and may have been closed since.
+     */
+    fun openApp(app: AppInfo, display: String? = null, start: Boolean = true) {
+        resetPad?.invoke(false) // a drag must not go on in the window that comes forward
+        appsLink.open(app, _uiState.value.displays.displays.find { it.id == display }, start)
+    }
+
+    fun refreshApps() {
+        appsLink.shown()
+        windowListLink.changed()
+    }
 
     /** [ids]: the favorites that are visible now, in their new order. */
     fun setFavorites(ids: List<String>) {
@@ -1240,6 +1277,42 @@ class RemoteViewModel(
     fun showWindowsByDisplay(byDisplay: Boolean) = windowListLink.choose(byDisplay)
 
     fun refreshWindows() = windowListLink.refresh()
+
+    /** One listed window, from whichever page shows it. */
+    fun openWindow(window: ListedWindow) {
+        openFromHere(ControlsPage.WINDOW)
+        windowListLink.open(window)
+    }
+
+    /** The app's windows, or its only one. */
+    fun openAppWindows(app: AppInfo) {
+        val only = windowListLink.choose(app.id)
+        if (only != null) openWindow(only) else openFromHere(ControlsPage.APP_WINDOWS)
+    }
+
+    /** Instead of a list with nothing to choose: Back skips it, too. */
+    private fun showWindow(window: ListedWindow) {
+        _uiState.update { it.copy(controlsPage = ControlsPage.WINDOW) }
+        windowListLink.open(window)
+    }
+
+    private fun leaveWindowPages() {
+        val inside = setOf(ControlsPage.WINDOW, ControlsPage.APP_WINDOWS)
+        _uiState.update {
+            if (it.controlsPage !in inside) it
+            else it.copy(controlsPage = it.controlsTrail.lastOrNull { page -> page !in inside } ?: ControlsPage.HOME, controlsTrail = emptyList())
+        }
+    }
+
+    fun bringWindowForward() {
+        resetPad?.invoke(false)
+        windowListLink.pick.bringForward()
+    }
+
+    fun moveListedWindow(to: DisplayInfo) {
+        resetPad?.invoke(false)
+        windowListLink.pick.move(to.id, to.label)
+    }
 
     /** A finger is on the touchpad, or the last one has just left it. */
     fun padTouched(active: Boolean) = deskLink.touching(active)

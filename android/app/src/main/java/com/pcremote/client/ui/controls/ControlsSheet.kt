@@ -1,5 +1,6 @@
 package com.pcremote.client.ui.controls
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -11,6 +12,7 @@ import androidx.compose.ui.unit.dp
 import com.pcremote.client.protocol.AppInfo
 import com.pcremote.client.protocol.DisplayInfo
 import com.pcremote.client.protocol.KeyMessage
+import com.pcremote.client.protocol.ListedWindow
 import com.pcremote.client.protocol.PowerAction
 import com.pcremote.client.protocol.TimerAction
 import com.pcremote.client.ui.*
@@ -18,14 +20,13 @@ import com.pcremote.client.ui.apps.*
 import com.pcremote.client.ui.power.PowerRows
 import com.pcremote.client.ui.theme.*
 import com.pcremote.client.ui.timer.*
-import com.pcremote.client.ui.windows.DeskUiState
-import com.pcremote.client.ui.windows.WindowListUiState
-import com.pcremote.client.ui.windows.WindowsPanel
+import com.pcremote.client.ui.windows.*
 
 /** Where the Controls panel is. Displays and Settings are panels of their own. */
 enum class ControlsPage(val title: String) {
     HOME("Controls"), POWER("Power"), WINDOWS("Windows"), TIMER("Sleep timer"), APPS("Apps"),
-    FAVORITES("Favorites")
+    FAVORITES("Favorites"),
+    APP_WINDOWS("App windows"), WINDOW("Window details")
 }
 
 /** What Good Night starts the timer's form with. Nothing runs before it is confirmed. */
@@ -62,7 +63,7 @@ internal fun ControlsSheet(
     onCancelTimer: (PcTimer) -> Unit = {},
     onRefreshTimer: () -> Unit = {},
     apps: AppsUiState = AppsUiState(),
-    onOpenApp: (AppInfo, String?) -> Unit = { _, _ -> },
+    onOpenApp: (app: AppInfo, display: String?, start: Boolean) -> Unit = { _, _, _ -> },
     /** The visible favorites in their new order. */
     onFavorites: (List<String>) -> Unit = {},
     onRefreshApps: () -> Unit = {},
@@ -75,6 +76,12 @@ internal fun ControlsSheet(
     windows: WindowListUiState = WindowListUiState(),
     onWindowView: (byDisplay: Boolean) -> Unit = {},
     onRefreshWindows: () -> Unit = {},
+    /** The pages behind the last two, see [ControlsPage.APP_WINDOWS]. */
+    trail: List<ControlsPage> = emptyList(),
+    onAppWindows: (AppInfo) -> Unit = {},
+    onWindow: (ListedWindow) -> Unit = {},
+    onFocusWindow: () -> Unit = {},
+    onMoveListed: (DisplayInfo) -> Unit = {},
 ) {
     // A page that the PC no longer offers falls back to the list.
     val shown = when (page) {
@@ -83,6 +90,8 @@ internal fun ControlsSheet(
         ControlsPage.TIMER -> page.takeIf { timerReachable && timer.actions != null }
         ControlsPage.APPS -> page.takeIf { connected && apps.allowed != null }
         ControlsPage.FAVORITES -> page.takeIf { connected && apps.allowed == true }
+        ControlsPage.APP_WINDOWS -> page.takeIf { connected && windows.allowed == true && windows.app != null }
+        ControlsPage.WINDOW -> page.takeIf { connected && windows.picked != null }
         ControlsPage.HOME -> page
     } ?: ControlsPage.HOME
 
@@ -96,8 +105,11 @@ internal fun ControlsSheet(
     }
     val night = ({ openTimer(timer.running != null, night = true) }).takeIf { TimerAction.SLEEP in timer.actions.orEmpty() }
 
-    // Keyed, so that a new page starts at its top and not where the last one was scrolled to.
-    key(shown) { WorkPanel(modifier.testTag("controls_sheet"), header = {
+    // A new page starts at its top, and Back finds the one before where it was scrolled to.
+    val places = remember { HashMap<ControlsPage, ScrollState>() }
+    places.keys.retainAll(trail.toSet() + shown)
+    val scroll = places.getOrPut(shown) { ScrollState(0) }
+    key(shown) { WorkPanel(modifier.testTag("controls_sheet"), scroll = scroll, header = {
         if (shown != ControlsPage.HOME) {
             ActionTile("Back", Modifier.testTag("controls_back"), Glyphs.ArrowLeft, flat = true,
                 click = onBack)
@@ -112,10 +124,10 @@ internal fun ControlsSheet(
                 if (timer.running != null && timer.stale != timerReachable) {
                     TimerCard(timer, timerClock, onEdit = { openTimer(true) }, onCancelTimer)
                 }
-                Home(connected, status, displays, power, timer, apps, { onOpenApp(it, null) }, onPage, onOpenDisplays, onDesktop, onCinema,
+                Home(connected, status, displays, power, timer, apps, { onOpenApp(it, null, true) }, onPage, onOpenDisplays, onDesktop, onCinema,
                     night, onOpenSettings, onConnect)
             }
-            ControlsPage.APPS -> AppsPanel(apps, displays.displays, onOpenApp, { onPage(ControlsPage.FAVORITES) }, onRefreshApps)
+            ControlsPage.APPS -> AppsPanel(apps, displays, onOpenApp, { onPage(ControlsPage.FAVORITES) }, onRefreshApps, windows, onAppWindows)
             ControlsPage.FAVORITES -> OnThisPhone { FavoritesPanel(apps, onFavorites) }
             ControlsPage.POWER -> {
                 if (timer.actions != null) CategoryLabel("Now")
@@ -132,7 +144,9 @@ internal fun ControlsSheet(
             ControlsPage.TIMER -> TimerPanel(timer, timerClock, editTimer, { editTimer = it }, onSetTimer, onCancelTimer, onRefreshTimer,
                 GOOD_NIGHT.takeIf { goodNight })
             ControlsPage.WINDOWS -> WindowsPanel(desk, displays, hapticsEnabled, onKey, onMoveWindow, onOpenDisplays,
-                windows, onWindowView, onRefreshWindows)
+                windows, onWindowView, onRefreshWindows, onWindow)
+            ControlsPage.APP_WINDOWS -> AppWindows(windows, apps.apps.find { it.id == windows.app }, displays, onRefreshWindows, onWindow)
+            ControlsPage.WINDOW -> windows.picked?.let { WindowDetails(it, windows.canAct == true, displays, hapticsEnabled, onFocusWindow, onMoveListed) }
         }
     } }
 }

@@ -23,11 +23,22 @@ data class WindowListUiState(
     val asking: Boolean = false,
     /** Why there is no list. */
     val problem: String? = null,
+    /** This phone may bring them forward and move them. null: this PC can't do that for us, so a row leads nowhere. */
+    val canAct: Boolean? = null,
+    /** Only the windows of this approved app. */
+    val app: String? = null,
+    /** How many windows each approved app has, from the last list of all windows. */
+    val counts: Map<String, Int> = emptyMap(),
+    val picked: PickedWindow? = null,
 )
+
+/** Who looks at the windows now. */
+internal enum class WindowView { NONE, ALL, APP, ONE }
 
 /**
  * Asks for the list when the page is opened, when the user refreshes it and when the displays change, never on a timer:
- * the PC has to go through all its windows each time. When nobody looks at it any more, the list is gone.
+ * the PC has to go through all its windows each time. While one window is picked no list is asked for: it would end what
+ * the PC knows it by. When nobody looks at it any more, the list and the picked window are gone.
  */
 internal class WindowListLink(
     private val scope: CoroutineScope,
@@ -38,25 +49,76 @@ internal class WindowListLink(
     /** A new list is here: the PC can number the window in front now. */
     private val listed: () -> Unit,
     private val notify: (String) -> Unit,
+    /** The picked window can't be used any more: one page back. */
+    back: () -> Unit = {},
+    /** The windows mean nothing any more: out of the pages that show some of them. */
+    private val leave: () -> Unit = {},
+    /** The app has only this window: no need to choose. */
+    private val only: (ListedWindow) -> Unit = {},
 ) {
+    val pick = WindowPick(scope, send, state, update, pictures, notify, back)
     private var asked: String? = null
     private var wait: Job? = null
-    private var page = false
+    private var view = WindowView.NONE
+    private var skipChoice = false
     private var away = false
     private var retries = 0
     private var byHand = false
 
     fun sessionChanged(connected: ConnectionState.Connected?) {
-        forget(connected?.windowList)
+        forget(connected?.windowList, connected?.windowActions)
         // An answer isn't needed: after one question the PC tells when its owner allows it.
         if (state().allowed == false) send(WindowListGetMessage(newId()))
         ask()
     }
 
-    /** Whether the page is open and the PC unlocked. */
-    fun shown(open: Boolean) {
-        page = open
-        if (open) ask() else forget()
+    /** Which page is open. None behind the lock screen. */
+    fun shown(view: WindowView) {
+        this.view = view
+        when (view) {
+            WindowView.NONE -> forget()
+            WindowView.ONE -> return
+            WindowView.ALL, WindowView.APP -> {
+                pick.clear()
+                if (view == WindowView.ALL && state().app != null) filter(null)
+                ask()
+            }
+        }
+    }
+
+    /** The app's windows, to choose from. If the last list has exactly one, that one is returned and nothing changes. */
+    fun choose(app: String): ListedWindow? {
+        val list = state()
+        val own = list.windows.filter { app in it.appIds }
+        if (list.app == null && list.loaded && !list.partial && !list.asking && own.size == 1) return own.single()
+        filter(app)
+        skipChoice = true
+        return null
+    }
+
+    fun open(window: ListedWindow) {
+        asked = null // an answer from now on would be about another moment
+        wait?.cancel()
+        update(state().copy(asking = false))
+        pick.open(window)
+    }
+
+    /** These may be other windows now. */
+    fun changed() {
+        if (view == WindowView.ALL) ask()
+    }
+
+    /** The app isn't approved any more: its windows are none of our business. */
+    fun approved(apps: Collection<String>) {
+        val app = state().app ?: return
+        if (app !in apps) forget()
+    }
+
+    private fun filter(app: String?) {
+        asked = null
+        wait?.cancel()
+        skipChoice = false
+        update(state().copy(app = app, windows = emptyList(), loaded = false, partial = false, asking = false, problem = null))
     }
 
     /** The app is behind another one, or back. */
@@ -79,7 +141,11 @@ internal class WindowListLink(
 
     /** Windows moves some windows by itself then; it gets a moment for that. */
     fun displaysChanged() {
-        if (!page || away || state().allowed != true) return
+        if (view == WindowView.NONE || away || state().allowed != true) return
+        if (view == WindowView.ONE) {
+            later(SETTLE_MS) { pick.look() }
+            return
+        }
         asked = null // an answer from before says where the windows were
         update(state().copy(asking = true))
         later(SETTLE_MS) { ask() }
@@ -87,8 +153,12 @@ internal class WindowListLink(
 
     fun onList(msg: WindowListMessage) {
         if (msg.requestId == null) { // the owner changed what we may see
-            forget(msg.allowed)
+            forget(msg.allowed, state().canAct?.let { msg.canAct })
             ask()
+            return
+        }
+        if (pick.onLook(msg)) {
+            if (!msg.allowed) forget(false) else allow(msg)
             return
         }
         if (msg.requestId != asked) return
@@ -100,16 +170,27 @@ internal class WindowListLink(
             return
         }
         val done = msg.allowed && msg.result == "ok"
-        update(WindowListUiState(msg.allowed, state().byDisplay, if (done) msg.windows else emptyList(), done, done && msg.partial,
-            problem = if (msg.allowed) problem(msg.result) else null))
+        val all = state().app == null
+        update(state().copy(allowed = msg.allowed, windows = if (done) msg.windows else emptyList(), loaded = done,
+            partial = done && msg.partial, asking = false, problem = if (msg.allowed) problem(msg.result) else null,
+            counts = if (!done) emptyMap() else if (!all || msg.partial) state().counts else msg.windows.flatMap { it.appIds }.groupingBy { it }.eachCount()))
+        allow(msg)
         if (!done) return
+        val choice = msg.windows.singleOrNull().takeIf { skipChoice && !msg.partial }
+        skipChoice = false
         pictures(msg.windows.mapNotNull { it.iconKey })
         listed()
-        if (byHand) notify("Window list refreshed")
+        if (choice != null) only(choice)
+        else if (byHand) notify("Window list refreshed")
+    }
+
+    /** Older PCs, and those that don't allow it, say nothing here. */
+    private fun allow(msg: WindowListMessage) {
+        if (state().canAct != null) update(state().copy(canAct = msg.canAct))
     }
 
     private fun ask() {
-        if (!page || away || state().allowed != true) return
+        if (view == WindowView.NONE || view == WindowView.ONE || away || state().allowed != true) return
         retries = 0
         byHand = false
         sendAsk()
@@ -117,18 +198,23 @@ internal class WindowListLink(
 
     private fun sendAsk() {
         val id = newId()
-        asked = id.takeIf { send(WindowListGetMessage(id)) }
+        asked = id.takeIf { send(WindowListGetMessage(id, appId = state().app)) }
         update(state().copy(asking = asked != null, problem = null))
         if (asked != null) later(ANSWER_WAIT_MS) {
             asked = null
-            update(WindowListUiState(state().allowed, state().byDisplay, problem = "The PC didn’t answer. Refresh to try again."))
+            update(state().copy(windows = emptyList(), loaded = false, partial = false, asking = false,
+                problem = "The PC didn’t answer. Refresh to try again."))
         }
     }
 
-    private fun forget(allowed: Boolean? = state().allowed) {
+    private fun forget(allowed: Boolean? = state().allowed, canAct: Boolean? = state().canAct) {
         asked = null
         wait?.cancel()
-        update(WindowListUiState(allowed, state().byDisplay))
+        skipChoice = false
+        pick.clear()
+        val inside = view == WindowView.APP || view == WindowView.ONE || state().app != null
+        update(WindowListUiState(allowed, state().byDisplay, canAct = canAct))
+        if (inside) leave()
     }
 
     private fun later(ms: Long, then: () -> Unit) {

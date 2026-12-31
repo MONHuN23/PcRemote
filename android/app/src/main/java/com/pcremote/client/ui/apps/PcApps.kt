@@ -58,12 +58,14 @@ internal class AppsLink(
     private val state: () -> AppsUiState,
     private val update: (AppsUiState) -> Unit,
     private val failed: (String) -> Unit,
-    /** An app is in front now, and was meant for this display. */
-    private val opened: (AppInfo, String) -> Unit = { _, _ -> },
+    /** The app has several windows, so none was touched. True: the user can choose one now. */
+    private val several: (AppInfo) -> Boolean = { false },
+    /** Its windows may be others now. */
+    private val settled: () -> Unit = {},
 ) {
     private var pending: AppLaunchMessage? = null
     private var pendingApp: AppInfo? = null
-    private var pendingDisplay: String? = null
+    private var pendingDisplay: DisplayInfo? = null
     private val pendingName get() = pendingApp?.name.orEmpty()
     private var timeout: Job? = null
 
@@ -86,9 +88,10 @@ internal class AppsLink(
         refresh()
     }
 
-    fun open(app: AppInfo, display: String? = null) {
+    /** Without [start] nothing is started: an app that was closed meanwhile stays closed. */
+    fun open(app: AppInfo, display: DisplayInfo? = null, start: Boolean = true) {
         if (!state().canOpen || state().apps.none { it.id == app.id }) return
-        val message = AppLaunchMessage(newId(), app.id)
+        val message = AppLaunchMessage(newId(), app.id, start || !app.canSwitch, display?.id.takeIf { app.canSwitch })
         if (!send(message)) return
         pending = message
         pendingApp = app
@@ -116,23 +119,31 @@ internal class AppsLink(
     }
 
     fun onResult(msg: AppResultMessage) {
-        if (msg.requestId == pending?.requestId) finish(msg.result)
+        if (msg.requestId == pending?.requestId) finish(msg.result, msg.placed)
     }
 
-    private fun finish(result: String) {
+    private fun finish(result: String, placed: String? = null) {
         val name = pendingName
-        val target = pendingApp to pendingDisplay
+        val app = pendingApp
+        val wanted = pendingDisplay.takeIf { pending?.displayId != null }
         settle()
+        if (result == "multiple" && app != null && several(app)) {
+            update(state().copy(opening = null))
+            refresh()
+            return
+        }
         val problem = refusal(result, name)
+            ?: "$name is in front, but its window stayed where it was.".takeIf {
+                wanted != null && (result == "focused" || result == "opened") && placed != "ok"
+            }
         // Without a clear answer the list is asked for first, before anything can be opened again.
         update(state().let {
-            it.copy(opening = null, done = if (problem == null) success(result, name) else null, problem = problem,
+            it.copy(opening = null, done = if (problem == null) success(result, name, wanted?.takeIf { placed == "ok" }?.label ?: "the PC") else null, problem = problem,
                 loaded = it.loaded && result != "unverified")
         })
         if (problem != null) failed(problem)
-        val (app, display) = target
-        if ((result == "focused" || result == "opened") && app != null && display != null) opened(app, display)
         refresh()
+        settled()
     }
 
     private fun settle() {
@@ -148,9 +159,9 @@ internal class AppsLink(
     }
 }
 
-private fun success(result: String, name: String) = when (result) {
-    "focused" -> "$name is in front on the PC"
-    "opened" -> "$name opened on the PC"
+private fun success(result: String, name: String, place: String) = when (result) {
+    "focused" -> "$name is in front on $place"
+    "opened" -> "$name opened on $place"
     else -> "$name is starting on the PC"
 }
 
@@ -158,6 +169,7 @@ private fun refusal(result: String, name: String): String? = when (result) {
     "focused", "opened", "started" -> null
     "focus_denied" -> "$name is open, but Windows didn’t bring it to the front. Switch to it on the PC."
     "multiple" -> "$name may have several windows open, so nothing was changed. Choose one on the PC."
+    "closed" -> "Window gone. Nothing launched. Review the refreshed list."
     "missing" -> "$name isn’t where it was on the PC. Check it under Approved apps there."
     "changed" -> "$name is not the program that was approved. Approve it again on the PC."
     "stale" -> "$name isn’t approved any more."
