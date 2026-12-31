@@ -2,7 +2,7 @@
 
 **Single roadmap · v0.2.0 baseline.** Read [AGENTS.md](AGENTS.md) for engineering constraints and [CONTEXT.md](CONTEXT.md) §6 for the v1 protocol. Update this plan and §10 after each milestone. Earlier plans and audit details remain in Git at `423727b`.
 
-**Next work** — Physical phone, PC and TV acceptance, now including [M7.10](#m710--fullscreen-in-any-web-player), fullscreen in any web player, [M7.11](#m711--media-controls-v2), the new media controls, [M7.12](#m712--power-button), the Power button, and [M9.6](#m96), Forget PC. Next in the connection work: M9.7 (Bundle H).
+**Next work** — Physical phone, PC and TV acceptance, now including [M7.10](#m710--fullscreen-in-any-web-player), fullscreen in any web player, [M7.11](#m711--media-controls-v2), the new media controls, [M7.12](#m712--power-button), the Power button, [M9.6](#m96), Forget PC, and [M9.7](#m97), three attempts and Cancel. Next in the connection work: M9.8 (Bundle I).
 
 The [M8 work and remaining device checks](#m8) include the Controls, Apps and Windows panels. [M9](#m9) proposes individual window actions, a separate TCL input trial and [connection controls for one or two phones](#m96). Keep experiments separate from release checks.
 
@@ -487,7 +487,7 @@ The demo simulates devices. Use real permissions, capabilities and §6. Keep unv
 
 #### M9.6 — Forget a saved PC from Connect to PC
 
-**Bundle G · Android, 31 December 2026.** [Connection UX and design](research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#connections) · [R9-C findings and checks](research/OPEN_QUESTIONS.md#r9-c). G → H → I is independent of the window and TV work. Apply the M9 gates above. G and H need no wire change. **G1–G2 are implemented and tested with fakes and a dry-run PC. The [hands-on check](research/OPEN_QUESTIONS.md#r9-c-g) on a real phone, PC and tailnet is open.** H and I are proposals. Details: [keyboard-and-ui.md](docs/frontend/keyboard-and-ui.md#connect-to-pc-m96) and [networking.md](docs/frontend/networking.md#forget-pc-m96).
+**Bundle G · Android, 31 December 2026.** [Connection UX and design](research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#connections) · [R9-C findings and checks](research/OPEN_QUESTIONS.md#r9-c). G → H → I is independent of the window and TV work. Apply the M9 gates above. G and H need no wire change. **G1–G2 are implemented and tested with fakes and a dry-run PC. The [hands-on check](research/OPEN_QUESTIONS.md#r9-c-g) on a real phone, PC and tailnet is open.** H is implemented too, I is a proposal. Details: [keyboard-and-ui.md](docs/frontend/keyboard-and-ui.md#connect-to-pc-m96) and [networking.md](docs/frontend/networking.md#forget-pc-m96).
 
 | Task and scope | Needs · size | Acceptance | Tests |
 |---|---|---|---|
@@ -497,15 +497,20 @@ The demo simulates devices. Use real permissions, capabilities and §6. Keep unv
 
 **Automated gate, 31 December 2026.** Android 435 tests, 0 failed, 3 opt-in live tests skipped. Lint without errors, debug APK built. The live session test and `LiveForgetTest` passed against `--dry-run` with and without a PIN. Screens rendered at 393 and 320 dp and at double text size and compared with the prototype.
 
+<a id="m97"></a>
+
 #### M9.7 — Three attempts and a visible Cancel
 
-**Bundle H · Android connection lifecycle.** Keep zero-tap connection on startup. A saved PC being offline must not leave the phone trying forever.
+**Bundle H · Android connection lifecycle.** Keep zero-tap connection on startup. A saved PC being offline must not leave the phone trying forever. **H1–H3 are implemented and tested with fakes, loopback sockets and a dry-run PC. The [hands-on check](research/OPEN_QUESTIONS.md#r9-c-h) is open.** Details: [networking.md](docs/frontend/networking.md#three-attempts-m97) and [keyboard-and-ui.md](docs/frontend/keyboard-and-ui.md#on-the-way-to-a-pc-m97).
 
 | Task and scope | Needs · size | Acceptance | Tests |
 |---|---|---|---|
-| [ ] H1 · Bound each connection cycle | G2 · M | Count the initial dial as 1/3. After an established link drops, count the first redial as 1/3. Stop after three failed attempts, including timeouts. Bound silent handshakes. Preserve PIN, route and takeover stops. Wi-Fi/VPN callbacks may shorten a wait but cannot refill the budget. | TransportTest with virtual time, duplicate callbacks, no hello, success on third, second outage, rotation, background/resume, VPN loss, 4001/4002 and remote 403. No fourth socket. |
-| [ ] H2 · Make retries interruptible | H1 · S | Display attempt n/3 and Cancel during dial, automatic authentication and backoff. On failure show PC unavailable with Retry and Switch PC. Cancel keeps pairing and stops this cycle immediately. Keep status reachable from the pad and after sleep or shutdown. | Compose and LoopbackMockTransport. Cancel at each stage, including the last wait and a late success. Closing the sheet is distinct from Cancel. Retry starts exactly one new cycle. |
-| [ ] H3 · Keep moved-PC recovery | H1–2 · S | Replace the fourth-attempt trigger and its state check. After three failures search once for a saved LAN hostname. Offer a unique changed address for manual confirmation without reusing the PIN. Never auto-dial, search a remote route or reopen a canceled prompt. | Update FrontendAuditTest, ConnectionSheetTest and RemoteViewModelTest. Unique, duplicate and absent names, new port, Cancel, Forget, switch and stale scan. Run R9-C on a powered-off PC. |
+| [x] H1 · Bound each connection cycle | G2 · M | Count the initial dial as 1/3. After an established link drops, count the first redial as 1/3. Stop after three failed attempts, including timeouts. Bound silent handshakes. Preserve PIN, route and takeover stops. Wi-Fi/VPN callbacks may shorten a wait but cannot refill the budget. | TransportTest with virtual time, duplicate callbacks, no hello, success on third, second outage, rotation, background/resume, VPN loss, 4001/4002 and remote 403. No fourth socket. |
+| [x] H2 · Make retries interruptible | H1 · S | Display attempt n/3 and Cancel during dial, automatic authentication and backoff. On failure show PC unavailable with Retry and Switch PC. Cancel keeps pairing and stops this cycle immediately. Keep status reachable from the pad and after sleep or shutdown. | Compose and LoopbackMockTransport. Cancel at each stage, including the last wait and a late success. Closing the sheet is distinct from Cancel. Retry starts exactly one new cycle. |
+| [x] H3 · Keep moved-PC recovery | H1–2 · S | Replace the fourth-attempt trigger and its state check. After three failures search once for a saved LAN hostname. Offer a unique changed address for manual confirmation without reusing the PIN. Never auto-dial, search a remote route or reopen a canceled prompt. | Update FrontendAuditTest, ConnectionSheetTest and RemoteViewModelTest. Unique, duplicate and absent names, new port, Cancel, Forget, switch and stale scan. Run R9-C on a powered-off PC. |
+| [ ] H4 · Hands-on check | H3 · S | The [eight steps](research/OPEN_QUESTIONS.md#r9-c-h) on the real phone, PC, router and tailnet. | By the owner. |
+
+**Automated gate, 31 December 2026.** Android 457 tests, 0 failed. Lint without errors. The live session, `LiveForgetTest` and the remote route passed against `--dry-run`, the first two with and without a PIN, the remote one in a network namespace. Screens rendered at 393 and 320 dp, landscape and double text, and compared with the M9 prototype. No APK was built for this bundle, and nothing was tried on a real phone, PC or tailnet.
 
 <a id="m98"></a>
 

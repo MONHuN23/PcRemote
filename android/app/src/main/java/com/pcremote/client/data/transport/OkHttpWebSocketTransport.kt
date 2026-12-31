@@ -91,8 +91,13 @@ class OkHttpWebSocketTransport(
     private var closedGen: Long = 0L
     private var manualDisconnect: Boolean = false
     private var reconnectHalted: Boolean = false
-    private var reconnectAttempt: Int = 0
+    /** The attempt under way or waited for; 0 while connected. */
+    private var attempt: Int = 0
+    /** The attempt [resume] goes on with; null = not paused. */
+    private var pausedAttempt: Int? = null
     private var reconnectJob: Job? = null
+    /** Ends an attempt that the PC doesn't answer. */
+    private var deadlineJob: Job? = null
     private var currentHostname: String? = null
     private var lastAuthErrorMessage: String? = null
 
@@ -100,7 +105,10 @@ class OkHttpWebSocketTransport(
     private var pingSentAtMs: Long? = null
     private var pingJob: Job? = null
 
-    override fun connect(host: String, port: Int, pin: String?, remote: RemoteTarget?) {
+    override fun connect(host: String, port: Int, pin: String?, remote: RemoteTarget?) =
+        dial(host, port, pin, remote, firstAttempt = 1)
+
+    private fun dial(host: String, port: Int, pin: String?, remote: RemoteTarget?, firstAttempt: Int) {
         val oldSocket: WebSocket?
         val gen: Long
         synchronized(lock) {
@@ -119,10 +127,11 @@ class OkHttpWebSocketTransport(
             wasConnected = false
             manualDisconnect = false
             reconnectHalted = false
-            reconnectAttempt = 0
+            pausedAttempt = null
+            attempt = firstAttempt
             currentHostname = null
             lastAuthErrorMessage = null
-            _connectionState.value = ConnectionState.Connecting
+            _connectionState.value = ConnectionState.Connecting(attempt)
         }
         oldSocket?.close(1000, "Reconnect")
         open(host.trim(), port, gen)
@@ -143,7 +152,9 @@ class OkHttpWebSocketTransport(
             portToConnect = targetPort
             remote = targetRemote
             if (wsToUse != null) {
-                _connectionState.value = ConnectionState.Authenticating(currentHostname)
+                attempt = 1
+                _connectionState.value = ConnectionState.Authenticating(currentHostname, attempt)
+                startDeadlineLocked(activeGen)
             }
             jsonPayload = ProtocolJson.encodeToString(
                 ClientMessage.serializer(),
@@ -189,10 +200,42 @@ class OkHttpWebSocketTransport(
             host = targetHost ?: return
             port = targetPort
             reconnectJob?.cancel()
-            reconnectAttempt = 0
+            // The same attempt, only sooner: a network that comes and goes gives no new ones.
             gen = beginAttemptLocked(activeGen) ?: return
         }
         open(host, port, gen)
+    }
+
+    override fun pause() {
+        val socketToClose = synchronized(lock) {
+            val state = _connectionState.value
+            val next = when {
+                state is ConnectionState.Connected -> 1
+                state is ConnectionState.Reconnecting -> attempt
+                // It was dialed, so it counts.
+                state.attempt != null -> attempt + 1
+                // The user may be on the way to the Tailscale app: try again when they come back.
+                state is ConnectionState.RouteFailed && state.problem.retryable -> attempt
+                else -> return
+            }
+            stopLocked().also { pausedAttempt = next }
+        }
+        socketToClose?.close(1000, "Client disconnect")
+    }
+
+    override fun resume() {
+        val host: String
+        val next: Int
+        synchronized(lock) {
+            next = pausedAttempt ?: return
+            pausedAttempt = null
+            host = targetHost ?: return
+            if (next > MAX_ATTEMPTS) {
+                _connectionState.value = ConnectionState.Unreachable
+                return
+            }
+        }
+        dial(host, targetPort, targetPin, targetRemote, next)
     }
 
     override fun disconnect(expectedSession: String?) = disconnect(expectedSession, forget = false)
@@ -205,15 +248,7 @@ class OkHttpWebSocketTransport(
             if (expectedSession != null &&
                 (_connectionState.value as? ConnectionState.Connected)?.sessionId != expectedSession
             ) return
-            manualDisconnect = true
-            reconnectHalted = true
-            reconnectAttempt = 0
-            reconnectJob?.cancel()
-            reconnectJob = null
-            stopPingLocked()
-            activeGen += 1L
-            socketToClose = activeSocket
-            activeSocket = null
+            socketToClose = stopLocked()
             if (forget) {
                 targetHost = null
                 targetPin = null
@@ -221,9 +256,23 @@ class OkHttpWebSocketTransport(
                 currentHostname = null
                 lastAuthErrorMessage = null
             }
-            _connectionState.value = ConnectionState.Disconnected
         }
         socketToClose?.close(1000, "Client disconnect")
+    }
+
+    /** Nothing goes on after this, also not an attempt that succeeds late. Returns the socket to close. */
+    private fun stopLocked(): WebSocket? {
+        manualDisconnect = true
+        reconnectHalted = true
+        attempt = 0
+        pausedAttempt = null
+        reconnectJob?.cancel()
+        reconnectJob = null
+        deadlineJob?.cancel()
+        stopPingLocked()
+        activeGen += 1L
+        _connectionState.value = ConnectionState.Disconnected
+        return activeSocket.also { activeSocket = null }
     }
 
     override fun send(message: ClientMessage, expectedSession: String?): Boolean {
@@ -243,7 +292,11 @@ class OkHttpWebSocketTransport(
     }
 
     private fun open(host: String, port: Int, gen: Long) {
-        val remote = synchronized(lock) { if (activeGen != gen) return else targetRemote }
+        val remote = synchronized(lock) {
+            if (activeGen != gen) return
+            startDeadlineLocked(gen)
+            targetRemote
+        }
         if (remote == null) {
             if (!isRemoteAddress(host)) return openWebSocket(host, port, gen, connector)
             return synchronized(lock) { if (activeGen == gen) failRouteLocked(RouteProblem.FULL_NAME_NEEDED) }
@@ -251,18 +304,38 @@ class OkHttpWebSocketTransport(
         scope.launch(backoffDispatcher) {
             when (val route = findRemoteRoute(vpn.current(), host, remote)) {
                 is RouteResult.Failed -> synchronized(lock) {
-                    if (activeGen != gen || manualDisconnect) return@launch
+                    if (!isLiveLocked(gen)) return@launch
                     if (route.problem == RouteProblem.NAME_NOT_FOUND && wasConnected) scheduleReconnectLocked()
                     else failRouteLocked(route.problem)
                 }
                 is RouteResult.Found -> {
                     synchronized(lock) {
-                        if (activeGen != gen || manualDisconnect) return@launch
+                        if (!isLiveLocked(gen)) return@launch
                         targetRemote = remote.copy(ip = route.ip)
                     }
                     openWebSocket(route.ip, port, gen, remoteConnector(route.link))
                 }
             }
+        }
+    }
+
+    private fun isLiveLocked(gen: Long) = activeGen == gen && closedGen != gen && !manualDisconnect
+
+    /** Every attempt ends: also when the VPN's DNS, the PC or its login never answers. */
+    private fun startDeadlineLocked(gen: Long) {
+        deadlineJob?.cancel()
+        deadlineJob = scope.launch(backoffDispatcher) {
+            delay(ATTEMPT_TIMEOUT_MS)
+            val silent = synchronized(lock) {
+                val state = _connectionState.value
+                if (!isLiveLocked(gen) ||
+                    state !is ConnectionState.Connecting && state !is ConnectionState.Authenticating
+                ) return@launch
+                closedGen = gen
+                scheduleReconnectLocked()
+                activeSocket.also { activeSocket = null }
+            }
+            silent?.cancel()
         }
     }
 
@@ -288,15 +361,11 @@ class OkHttpWebSocketTransport(
         val ws = connector.connect(request, TransportListener(gen))
         var shouldCloseSuperseded = false
         synchronized(lock) {
-            if (activeGen == gen && closedGen != gen && !manualDisconnect && !reconnectHalted) {
-                activeSocket = ws
-            } else if (activeGen != gen || manualDisconnect) {
-                shouldCloseSuperseded = true
-            }
+            if (!isLiveLocked(gen)) shouldCloseSuperseded = true
+            else if (!reconnectHalted) activeSocket = ws
         }
-        if (shouldCloseSuperseded) {
-            ws.close(1000, "Superseded")
-        }
+        // Not close(): that would wait for a PC that may never answer.
+        if (shouldCloseSuperseded) ws.cancel()
     }
 
     /** Ping once a second; a PC silent for [DEAD_AFTER_MS] gets the socket cut, so onFailure reconnects. */
@@ -331,7 +400,7 @@ class OkHttpWebSocketTransport(
         if (activeGen != scheduledGen || manualDisconnect || reconnectHalted) return null
         reconnectJob = null
         activeGen += 1L
-        _connectionState.value = ConnectionState.Connecting
+        _connectionState.value = ConnectionState.Connecting(attempt)
         return activeGen
     }
 
@@ -340,8 +409,12 @@ class OkHttpWebSocketTransport(
         val port = targetPort
         if (reconnectJob?.isActive == true) return
 
-        reconnectAttempt += 1
-        val attempt = reconnectAttempt
+        if (attempt >= MAX_ATTEMPTS) {
+            reconnectHalted = true
+            _connectionState.value = ConnectionState.Unreachable
+            return
+        }
+        attempt += 1
         val scheduledGen = activeGen
         val delayMs = if (backoffDelaysMs.isEmpty()) {
             500L
@@ -407,11 +480,11 @@ class OkHttpWebSocketTransport(
                             socketToCloseForPin = webSocket
                         } else if (!msg.authRequired) {
                             targetPin = null
-                            _connectionState.value = ConnectionState.Authenticating(msg.hostname)
+                            _connectionState.value = ConnectionState.Authenticating(msg.hostname, attempt)
                         } else if (!targetPin.isNullOrBlank() &&
                             (remote?.hostname == null || remote.hostname == msg.hostname)
                         ) {
-                            _connectionState.value = ConnectionState.Authenticating(msg.hostname)
+                            _connectionState.value = ConnectionState.Authenticating(msg.hostname, attempt)
                             authPayloadToSend = ProtocolJson.encodeToString(
                                 ClientMessage.serializer(),
                                 AuthMessage(pin = targetPin!!, clientName = clientName),
@@ -449,7 +522,8 @@ class OkHttpWebSocketTransport(
 
                     is AuthOkMessage -> {
                         if (_connectionState.value !is ConnectionState.Authenticating || msg.sessionId.isBlank()) return
-                        reconnectAttempt = 0
+                        attempt = 0
+                        deadlineJob?.cancel()
                         lastAuthErrorMessage = null
                         reconnectHalted = false
                         wasConnected = true
@@ -504,7 +578,7 @@ class OkHttpWebSocketTransport(
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             synchronized(lock) {
-                if (gen != activeGen) return
+                if (gen != activeGen || closedGen == gen) return
                 closedGen = gen
                 activeSocket = null
                 stopPingLocked()
@@ -542,7 +616,7 @@ class OkHttpWebSocketTransport(
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             synchronized(lock) {
-                if (gen != activeGen) return
+                if (gen != activeGen || closedGen == gen) return
                 closedGen = gen
                 activeSocket = null
                 stopPingLocked()
@@ -557,7 +631,11 @@ class OkHttpWebSocketTransport(
     }
 
     companion object {
-        val DEFAULT_BACKOFF_DELAYS_MS: List<Long> = listOf(500L, 1000L, 2000L, 5000L)
+        /** Before attempt 1 after a lost link, before attempt 2 and before attempt 3. */
+        val DEFAULT_BACKOFF_DELAYS_MS: List<Long> = listOf(500L, 2000L, 5000L)
+
+        /** From dialing to the login, with room for a slow start of the VPN's route. */
+        const val ATTEMPT_TIMEOUT_MS = 8000L
 
         const val PING_INTERVAL_MS = 1000L
 

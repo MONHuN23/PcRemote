@@ -7,10 +7,16 @@ import com.pcremote.client.protocol.ServerMessage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
+/** A PC that doesn't answer is dialed this often, then only the user starts again. */
+const val MAX_ATTEMPTS = 3
+
 sealed interface ConnectionState {
+    /** On the way to the PC by itself: the attempt under way or waited for, 1..[MAX_ATTEMPTS]. Null in all other states. */
+    val attempt: Int? get() = null
+
     data object Disconnected : ConnectionState
-    data object Connecting : ConnectionState
-    data class Authenticating(val hostname: String? = null) : ConnectionState
+    data class Connecting(override val attempt: Int = 1) : ConnectionState
+    data class Authenticating(val hostname: String? = null, override val attempt: Int = 1) : ConnectionState
     data class Connected(
         val hostname: String? = null,
         val sessionId: String,
@@ -39,14 +45,21 @@ sealed interface ConnectionState {
     /** A PC we have a PIN for says it needs none: nothing is sent until the user agrees. */
     data class NoPinConfirmation(val hostname: String? = null) : ConnectionState
     data object ReplacedElsewhere : ConnectionState
-    data class Reconnecting(val attempt: Int) : ConnectionState
+    /** Waits before [attempt]. */
+    data class Reconnecting(override val attempt: Int) : ConnectionState
+    /** All attempts failed. Nothing goes on by itself. */
+    data object Unreachable : ConnectionState
     data class RouteFailed(val problem: RouteProblem) : ConnectionState
 }
 
 interface RemoteTransport {
     val connectionState: StateFlow<ConnectionState>
     val incomingMessages: Flow<ServerMessage>
-    /** [remote] is null on the home network; otherwise the connection may only use the VPN. */
+    /**
+     * Starts a new cycle of [MAX_ATTEMPTS] attempts. Only a login ends one early; the network, the VPN and
+     * [resume] go on with the attempts that are left.
+     * [remote] is null on the home network; otherwise the connection may only use the VPN.
+     */
     fun connect(host: String, port: Int, pin: String?, remote: RemoteTarget? = null)
     fun submitPin(pin: String)
     /** Answer to [ConnectionState.NoPinConfirmation]: connect without a PIN. */
@@ -55,6 +68,10 @@ interface RemoteTransport {
     fun retryNow() {}
     /** The VPN is (back) on: like [retryNow] for a remote route, also after it failed without one. */
     fun retryRemote() {}
+    /** The app leaves the screen: disconnects, unless the user has to decide something first. */
+    fun pause()
+    /** The app is back: goes on after a [pause], unless something else was asked for since. */
+    fun resume()
     fun disconnect(expectedSession: String? = null)
     /** Disconnects and drops the address and its PIN: nothing can dial it again but a new [connect]. */
     fun forget()

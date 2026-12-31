@@ -3,6 +3,8 @@ package com.pcremote.client.ui.connection
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -22,6 +24,7 @@ import com.pcremote.client.data.SavedPc
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.theme.*
+import kotlinx.coroutines.launch
 
 @Composable
 fun ConnectionSheet(
@@ -60,7 +63,9 @@ fun ConnectionSheetContent(
     // By its address: it closes by itself when that isn't saved any more.
     var asking by rememberSaveable { mutableStateOf<String?>(null) }
     val state = uiState.connectionState
-    val busy = state is ConnectionState.Authenticating || state == ConnectionState.Connecting
+    val busy = state.attempt != null
+    val others = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
     if (remotePage) BackHandler { remotePage = false }
     Column(modifier.testTag("connection_sheet")) {
         PanelHeader {
@@ -75,17 +80,19 @@ fun ConnectionSheetContent(
                     asking = uiState.saved.find { it.remote }?.address
                 } else {
                     CurrentPc(uiState, busy, onConnectToHost, onSubmitPin, onDisconnect, onReconnect, onAcceptNoPin,
-                        onSelectRoute) { asking = it.address }
+                        onSelectRoute, { onRescan(); scope.launch { others.bringIntoView() } }) { asking = it.address }
                     Entry("Remote access", uiState.remote?.let { "Tailscale · ${it.host}" } ?: "Tailscale · not set up",
                         Glyphs.Route, "remote_access") { remotePage = true }
-                    val others = uiState.saved.filterNot { it.isAt(uiState.currentHost, uiState.currentPort) }
-                    if (others.isNotEmpty()) {
+                    val otherPcs = uiState.saved.filterNot { it.isAt(uiState.currentHost, uiState.currentPort) }
+                    Column(Modifier.bringIntoViewRequester(others), Arrangement.spacedBy(8.dp)) {
+                    if (otherPcs.isNotEmpty()) {
                         Text("Saved PCs", Modifier.padding(top = 8.dp).semantics { heading() }, style = Body)
-                        for (pc in others) key(pc.address) {
+                        for (pc in otherPcs) key(pc.address) {
                             SavedRow(pc, { onConnectToHost(pc.host, pc.port, null) }) { asking = pc.address }
                         }
                     }
                     NearbyPcs(uiState, busy, onRescan) { h, p -> onConnectToHost(h, p, null) }
+                    }
                     ManualConnection(uiState, busy) { h, p -> onConnectToHost(h, p, null) }
                     Troubleshooting()
                 }
@@ -102,10 +109,11 @@ fun ConnectionSheetContent(
 private fun CurrentPc(
     uiState: UiState, busy: Boolean, onConnectToHost: (String, Int, String?) -> Unit, onSubmitPin: (String) -> Unit,
     onDisconnect: () -> Unit, onReconnect: () -> Unit, onAcceptNoPin: () -> Unit, onSelectRoute: (Boolean) -> Unit,
-    onForget: (SavedPc) -> Unit,
+    onSwitch: () -> Unit, onForget: (SavedPc) -> Unit,
 ) = OutlineCard(Modifier.testTag("current_pc"), gap = 8.dp) {
     val state = uiState.connectionState
     val connected = state is ConnectionState.Connected
+    val lost = state == ConnectionState.Unreachable
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         RowIcon(Glyphs.Displays, TextPrimary)
         Column(Modifier.semantics(mergeDescendants = true) {}) {
@@ -117,7 +125,6 @@ private fun CurrentPc(
     Text(uiState.status + if (connected && !uiState.onRemote) " · Local" else "",
         Modifier.testTag("connection_state").semantics { liveRegion = LiveRegionMode.Polite },
         if (connected) StatusConnectedColor else StatusNoteBlue, style = Detail)
-    if (state is ConnectionState.Reconnecting) Text("Attempt ${state.attempt}", color = TextSecondary, style = Detail)
     if (state == ConnectionState.ReplacedElsewhere) {
         Text("Another phone took control. Reconnect to take control.", color = StatusErrorColor, style = Detail)
     } else if (state !is ConnectionState.PinRequired) uiState.errorMessage?.let {
@@ -125,7 +132,8 @@ private fun CurrentPc(
     }
     val target = uiState.currentHost to uiState.currentPort
     var pin by remember(target) { mutableStateOf(TextFieldValue()) }
-    val asksPin = state is ConnectionState.PinRequired || busy && pin.text.isNotEmpty()
+    val asksPin = state is ConnectionState.PinRequired ||
+        busy && state !is ConnectionState.Reconnecting && pin.text.isNotEmpty()
     if (asksPin) PinEntry(state, pin, { pin = it }, onDisconnect, onSubmitPin)
     else LaunchedEffect(state, target) { pin = TextFieldValue() }
     if (state is ConnectionState.NoPinConfirmation) Column(Modifier.testTag("no_pin_section"),
@@ -134,7 +142,8 @@ private fun CurrentPc(
         ActionTile("Connect without PIN", Modifier.fillMaxWidth().testTag("btn_accept_no_pin"),
             primary = true, click = onAcceptNoPin)
         ActionTile("Cancel", Modifier.fillMaxWidth().testTag("btn_cancel_no_pin"), click = onDisconnect)
-    } else if (!asksPin) {
+    } else if (busy && !asksPin) AttemptCard(state, uiState.onRemote, onDisconnect)
+    else if (!asksPin) {
         if (uiState.remote != null && uiState.localHost != null) Segments(listOf("Local" to false, "Tailscale" to true),
             uiState.onRemote, "route_choice", { if (it) "route_tailscale" else "route_local" }, onSelectRoute)
         uiState.movedHost?.let { pc ->
@@ -143,13 +152,16 @@ private fun CurrentPc(
                 primary = true) { onConnectToHost(pc.host, pc.port, null) }
         }
         val reconnect: (@Composable (Modifier) -> Unit)? = if (uiState.currentHost == null) null else ({
-            ActionTile("Reconnect", it.testTag("btn_reconnect"), enabled = !busy, fill = Selected, ink = OnSelectedBlue,
+            ActionTile(if (lost) "Retry" else "Reconnect", it.testTag("btn_reconnect"), fill = Selected, ink = OnSelectedBlue,
                 padding = 4.dp, click = onReconnect)
+        })
+        val switch: (@Composable (Modifier) -> Unit)? = if (!lost) null else ({
+            ActionTile("Switch PC", it.testTag("btn_switch"), padding = 4.dp, click = onSwitch)
         })
         val disconnect: (@Composable (Modifier) -> Unit)? = if (!connected) null else ({
             ActionTile("Disconnect", it.testTag("btn_disconnect"), padding = 4.dp, click = onDisconnect)
         })
-        SideBySide(listOfNotNull(disconnect, reconnect))
+        SideBySide(listOfNotNull(disconnect, switch, reconnect))
     }
     uiState.saved.find { it.isAt(uiState.currentHost, uiState.currentPort) }?.let { pc ->
         ForgetButton(pc, Modifier.fillMaxWidth().testTag("btn_forget")) { onForget(pc) }

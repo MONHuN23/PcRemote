@@ -172,7 +172,8 @@ fun SettingsSheetContent(
 
             CategoryLabel("Connection")
             Entry("Connect to PC", listOfNotNull(uiState.status, uiState.hostname).joinToString(" · "), Glyphs.Wifi, "btn_connect",
-                click = if (connected || uiState.currentHost == null) onSwitchPc else onReconnect)
+                // On the way there the sheet has the progress and Cancel.
+                click = if (connected || uiState.connectionState.attempt != null || uiState.currentHost == null) onSwitchPc else onReconnect)
             if (uiState.currentHost != null) OutlineButton("Switch PC", Modifier.fillMaxWidth().testTag("btn_switch_pc"), click = onSwitchPc)
         }
     }

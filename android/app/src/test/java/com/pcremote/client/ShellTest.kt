@@ -221,9 +221,9 @@ class ShellTest {
                 }
             }
         }
-        for (state in listOf(ConnectionState.Connected(sessionId = "s"), ConnectionState.Connecting,
+        for (state in listOf(ConnectionState.Connected(sessionId = "s"), ConnectionState.Connecting(),
             ConnectionState.Authenticating(), ConnectionState.Reconnecting(2), ConnectionState.PinRequired(),
-            ConnectionState.ReplacedElsewhere, ConnectionState.Disconnected)) {
+            ConnectionState.ReplacedElsewhere, ConnectionState.Unreachable, ConnectionState.Disconnected)) {
             connection = state
             rule.onNodeWithTag("connection_status_badge").assertContentDescriptionEquals(state.status)
                 .assertWidthIsAtLeast(48.dp).assertHasClickAction()

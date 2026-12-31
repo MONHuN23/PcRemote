@@ -55,6 +55,7 @@ com.pcremote.client/
     ├── controls/QuickControlsDock.kt
     ├── keyboard/KeyboardSheet.kt
     ├── connection/ConnectionSheet.kt
+    ├── connection/ConnectionNotice.kt # The phone's attempts, on the pad and in the sheet (M9.7)
     ├── connection/RemoteAccess.kt   # Tailscale address, Local / Tailscale choice
     └── theme/Theme.kt               # Low-glare OLED/dark-slate palette
 ```

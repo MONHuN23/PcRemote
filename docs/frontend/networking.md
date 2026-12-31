@@ -17,10 +17,11 @@
 ## 2. Transport Seam (`data/transport/`)
 
 ### `RemoteTransport` Interface
-* `val connectionState: StateFlow<ConnectionState>` (`Disconnected`, `Connecting`, `Authenticating`, `Connected`, `PinRequired`, `NoPinConfirmation`, `ReplacedElsewhere`, `Reconnecting`, `RouteFailed`)
+* `val connectionState: StateFlow<ConnectionState>` (`Disconnected`, `Connecting`, `Authenticating`, `Connected`, `PinRequired`, `NoPinConfirmation`, `ReplacedElsewhere`, `Reconnecting`, `Unreachable`, `RouteFailed`). `ConnectionState.attempt` is 1–3 while the phone is on its way by itself, else null
 * `fun connect(host: String, port: Int, pin: String?, remote: RemoteTarget? = null)`: with `remote` only the VPN may be used
 * `fun submitPin(pin: String)`, `fun acceptNoPin()` (answer to `NoPinConfirmation`)
 * `fun retryNow()`: ends a reconnect wait early, does nothing in other states. `fun retryRemote()`: the VPN came up; also leaves `RouteFailed` when the problem is `retryable`
+* `fun pause()`, `fun resume()`: the app leaves the screen and comes back
 * `fun disconnect(expectedSession: String? = null)`
 * `fun send(message: ClientMessage, expectedSession: String? = null): Boolean`
 
@@ -34,8 +35,20 @@
 * **Close-code rules:**
   * `4001` (auth failed/timeout) → transition to `PinRequired`, **stop** auto-retry.
   * `4002` (session replaced) → transition to `ReplacedElsewhere`, **stop** auto-retry.
-  * Network drop while app is in foreground → capped exponential backoff (`0.5s → 1s → 2s → 5s`). `MainActivity` calls `retryNow()` when Wi-Fi becomes available between `onStart` and `onStop`.
+  * Anything else → the next of [three attempts](#three-attempts-m97).
 * On reconnect success, pushes saved `sensitivity` via `ConfigMessage`.
+
+### Three attempts (M9.7)
+
+A cycle has `MAX_ATTEMPTS = 3` attempts, then the state is `Unreachable` and nothing goes on by itself. There is never a fourth socket.
+
+* **What starts a cycle:** the app's start, a choice or tap of the user (`connect`, `submitPin`, `acceptNoPin`), and the loss of a link that worked. The first dial is 1/3; after a lost link the first redial is 1/3. A login ends the cycle.
+* **Waits:** 0.5 s before attempt 1 (only after a lost link), 2 s before 2, 5 s before 3. Together with the attempts that is long enough for a short Wi-Fi gap or a restart of PcRemote.
+* **An attempt ends after 8 s** (`ATTEMPT_TIMEOUT_MS`), from dialing to `auth_ok`: also when the VPN's DNS, the `hello` or the answer to the PIN never comes. Waiting for the user to type a PIN has no limit. Several callbacks for one socket count once (`closedGen`).
+* **No refill:** `MainActivity` calls `retryNow()` when Wi-Fi comes back and `retryRemote()` for the VPN. Both only end a wait early. An attempt that failed before it dialed (`VPN_OFF`, `NAME_NOT_FOUND`) keeps its number and is repeated when the VPN is back.
+* **Leaving the app:** `pause()` disconnects and remembers what is left. An attempt under way counts as used. `resume()` goes on from there, or says `Unreachable`. A session that worked gets a new cycle. A given-up or cancelled one stays so.
+* **Cancel** is `disconnect()`: it bumps the generation, so an answer that comes too late changes nothing. Address and PIN stay.
+* `4001`, `4002`, `403` over Tailscale and the other `RouteProblem`s stop at once, as before.
 
 ### Remote route (M8.3)
 
@@ -45,7 +58,7 @@
 * **Before each attempt** (`findRemoteRoute`, off the main thread): the active network must be a VPN with an own address in that range and a route to the PC. Names are asked from the VPN's DNS and must give exactly one such IPv4 (Tailscale's IPv6 answer is ignored). It must be the paired one (`RemoteTarget.ip`).
 * **The socket** goes to that checked IP through the VPN network's own socket factory: no system proxy, no redirects, no other network.
 * **PIN:** never sent when the PC asks for none (`PIN_OFF`; `NoPinConfirmation` does not exist here), or when it gives another name than the paired one (asks again). The address is bound from the first answer on, so it can't change between showing the PC and entering the PIN.
-* **`RouteFailed(problem)`** stops the retries: `VPN_OFF`, `NAME_NOT_FOUND`, `ADDRESS_CHANGED`, `REFUSED` (`403`), `PIN_OFF`, `FULL_NAME_NEEDED`. The first two are `retryable`: the VPN callback in `MainActivity` and coming back to the app try again. A DNS gap during a session is waited out like a lost link. `4001`, `4002` and Disconnect work as at home.
+* **`RouteFailed(problem)`** stops the retries: `VPN_OFF`, `NAME_NOT_FOUND`, `ADDRESS_CHANGED`, `REFUSED` (`403`), `PIN_OFF`, `FULL_NAME_NEEDED`. The first two are `retryable`: the VPN callback in `MainActivity` and coming back to the app try again. A DNS gap during a session uses the three attempts like a lost link. `4001`, `4002` and Disconnect work as at home.
 * **Limits:** the phone can't tell which VPN app is on and doesn't verify the PC cryptographically. There is no automatic choice between the routes.
 * **`RemoteViewModel`:** `connectToHost` picks the route from the address. `candidatePin` belongs to one endpoint only. A remote PC is saved after a successful PIN login, never searched with discovery (`findMovedPc`), and discovery results in that range are dropped. `selectRoute` switches, `forgetPc` deletes.
 
@@ -61,8 +74,8 @@ The phone has at most two saved addresses, one at home and one over Tailscale. `
 * **The PC is not told.** Its settings, its timer and its approval of this phone over Tailscale stay.
 
 ### Lifecycle and a changed PC address
-* Leaving the app disconnects; returning reconnects. Rotation, theme and fold changes recreate the activity but keep the session.
-* On the 4th reconnect attempt the ViewModel searches once for the saved PC name. If exactly one PC with that name answers at another address, the connection sheet offers **Connect to new address**. Nothing connects by itself and the saved PIN is never sent there, because a name is easy to fake.
+* Leaving the app disconnects; returning goes on (`pause` / `resume`). Rotation, theme and fold changes recreate the activity but keep the session.
+* When all three attempts have failed (`Unreachable`), the ViewModel searches the home network once for the saved PC name, never for a Tailscale address. If exactly one PC with that name answers at another address or port, the pad and the connection sheet offer **Connect to new address**. Nothing connects by itself and the saved PIN is never sent there, because a name is easy to fake. Retry, Cancel, Forget and another PC end the search and drop its result. No sheet opens by itself.
 
 ### `LoopbackMockTransport`
 * Implements `RemoteTransport` in memory with a recorded list of sent `ClientMessage`s and helpers to simulate `hello`/`auth_ok`/`4001`/`4002` transitions.

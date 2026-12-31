@@ -289,7 +289,7 @@ class ConnectionSheetTest {
         composeRule.setContent {
             PcRemoteTheme {
                 ConnectionSheetContent(
-                    UiState(connectionState = ConnectionState.Reconnecting(4), currentHost = "10.0.0.2",
+                    UiState(connectionState = ConnectionState.Unreachable, currentHost = "10.0.0.2",
                         movedHost = DiscoveredHost("10.0.0.9", 9876, "TV-PC", true)),
                     {}, { h, _, _ -> sent += h }, {}, {},
                 )
@@ -334,7 +334,7 @@ class ConnectionSheetTest {
             }
         }
         // Offline, on the way and connected: always there, next to Disconnect and not instead of it.
-        for (now in listOf(ConnectionState.Disconnected, ConnectionState.Connecting, ConnectionState.Reconnecting(2),
+        for (now in listOf(ConnectionState.Disconnected, ConnectionState.Connecting(), ConnectionState.Reconnecting(2), ConnectionState.Unreachable,
             ConnectionState.PinRequired("TV-PC"), ConnectionState.NoPinConfirmation("TV-PC"), ConnectionState.ReplacedElsewhere,
             ConnectionState.Authenticating("TV-PC"), ConnectionState.Connected("TV-PC", "s"))) {
             state = state.copy(connectionState = now)

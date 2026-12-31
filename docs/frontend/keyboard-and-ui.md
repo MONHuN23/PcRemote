@@ -35,7 +35,7 @@ A pinned arrow or Backspace repeats after 350 ms and then every 50 ms. A quick t
 
 ## 2. Connection & Settings Sheets (`ui/connection/ConnectionSheet.kt`)
 
-Tap the status in the header to open **Connect to PC**. Use **Reconnect** after another phone takes over. **Disconnect** stops automatic retries. A discovery lock reports the advertised PIN policy. Only a challenge from the PC opens the masked field. Enter four ASCII digits, including any leading zero, and tap **Verify PIN**. Rescan retains the last results. An empty port uses 9876. Invalid ports block Connect.
+Tap the status in the header to open **Connect to PC**. Use **Reconnect** after another phone takes over. **Cancel** ends the attempts, **Disconnect** the connection. A discovery lock reports the advertised PIN policy. Only a challenge from the PC opens the masked field. Enter four ASCII digits, including any leading zero, and tap **Verify PIN**. Rescan retains the last results. An empty port uses 9876. Invalid ports block Connect.
 
 ### Connect to PC (M9.6)
 
@@ -52,6 +52,26 @@ The sheet follows [the M9 prototype](../mockups/pcremote-m9-interactive.html). F
 ![Prototype and app: the Forget question and Remote access](img/forget-pc-2.png)
 
 *Different from the prototype:* Forget PC and Saved PCs are new, in the style of its Forget TV. There is no **Auto** route, **Wake-on-LAN** or **Open TCL TV**, because the app has no such feature. Local / Tailscale appears only when both are saved. The Remote access page also has a port field. The lists stay visible while connecting and entering a PIN, so another PC can be chosen. "No PIN" is part of the nearby PC's text.
+
+### On the way to a PC (M9.7)
+
+`ui/connection/ConnectionNotice.kt`. The same card stands on the pad and in **Connect to PC**: what the phone does, **Attempt n of 3**, a bar and **Cancel** (`AttemptCard`). The header says it too, for example "Reconnecting · 2/3".
+
+| State | Pad | Connect to PC |
+|---|---|---|
+| Dialing, automatic login, waiting | card with **Cancel** | the card takes the place of the route choice and the buttons |
+| Three attempts failed | **PC unavailable**, **Retry**, **Switch PC**, and **Connect to new address** when the PC was found | the same in the PC's card. **Switch PC** scans and scrolls to the other PCs |
+| Cancelled or disconnected | **Not connected**, **Reconnect**, **Switch PC** | **Reconnect** |
+
+* The X of the sheet only closes the sheet. While an open panel shortens the pad, the pad has one line of text instead.
+* After Sleep, Restart or Shut down the [power notice](#power-menu-m712) keeps its words. The card takes the place of its **Reconnect** button, and Cancel leaves the notice.
+* In Settings, **Connect to PC** opens the sheet while the phone tries, so that Cancel is there.
+* A PIN that the user typed keeps its own Cancel beside the field.
+
+![Prototype and app: an attempt on the pad and in the sheet](img/attempts-1.png)
+![App: PC unavailable, a new address, cancelled, restarting](img/attempts-2.png)
+
+*Different from the prototype:* its "1 of 3" counts the steps of a demo ("Attempt 1", "Waiting for Wi-Fi", "Attempt 2") that always ends connected. The app counts real attempts and has the state after them. On the pad **Reconnect** connects at once instead of opening the sheet, which is what **Switch PC** is for.
 
 **Settings** (in [Controls](#controls-panel-m84)) applies touchpad, gesture, keyboard and fullscreen preferences immediately. Its parts are Touchpad, Gestures, Keyboard, Video and displays, Connection. **Keyboard shortcuts** and **Quick buttons** are pages of their own with a Back arrow. **Auto Enter**, **Live typing preview** and **Media volume** are the same choices as in the Keyboard and Media panels. The two sliders save once, on release. **Keyboard shortcuts** keeps a local draft until Save. Cancel and Back discard edits. **Displays** also works with a single monitor. **Switch PC** opens the connection sheet.
 
@@ -159,7 +179,7 @@ While connected in the foreground, the app polls the PC for media state: every 1
 * The menu lists what the PC offers: **Lock**, **Sleep**, **Restart**, **Shut down**. The last two ask first. A tap beside it, Back, or another panel closes it.
 * After a command a notice (`PowerStage`) takes the place of the touchpad's content, and the dock is off. "Shutting down" becomes "Off", and "Going to sleep" becomes "Asleep", only when the connection really ends. If the PC is still there after 60 s, the remote comes back with a message that an app may be waiting.
 * **Locked** also appears when the PC gets locked in another way (`lock_state`), and goes away when someone signs in.
-* The app keeps trying to connect in the background, and a new connection clears the notice. **Reconnect** clears it and tries at once.
+* The app tries [three times](networking.md#three-attempts-m97) to connect, and a new connection clears the notice. A PC takes longer to restart, so after signing in to Windows **Reconnect** is needed: it clears the notice and starts three new attempts.
 
 ### Jump list (`ui/media/JumpList.kt`)
 

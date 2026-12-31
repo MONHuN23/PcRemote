@@ -41,6 +41,9 @@ import com.pcremote.client.ui.display.pcPointer
 import com.pcremote.client.ui.display.pointerPlace
 import com.pcremote.client.ui.display.rememberPointer
 import com.pcremote.client.ui.media.*
+import com.pcremote.client.ui.connection.AttemptCard
+import com.pcremote.client.ui.connection.ConnectionNotice
+import com.pcremote.client.ui.connection.hasNotice
 import com.pcremote.client.ui.power.*
 import com.pcremote.client.ui.theme.*
 import com.pcremote.client.ui.timer.timerDetail
@@ -76,6 +79,9 @@ fun TouchpadScreen(
     /** A finger has come down on the pad, or the last one has left it. */
     onTouching: (Boolean) -> Unit = {},
     onReconnect: () -> Unit = {},
+    /** Also Cancel while the phone tries to connect. */
+    onDisconnect: () -> Unit = {},
+    onConnectToHost: (String, Int) -> Unit = { _, _ -> },
     /** How many pixels of the pad an open panel covers from below. */
     covered: () -> Int = { 0 },
     registerReset: (((Boolean) -> Unit)?) -> Unit = {},
@@ -343,13 +349,15 @@ fun TouchpadScreen(
                             size.width * place.x, size.height * place.y), 25.dp, alpha = shown)
                     }
 
+                    // An open panel leaves the pad too little room.
+                    val noticed = session == null && stage == null && !panelOpen && uiState.connectionState.hasNotice
                     val hint = when {
                         locked -> "Dragging · tap to drop"
                         isDraggingVisual -> "Dragging"
                         stage != null -> null
                         uiState.isSettingsSheetOpen || uiState.isConnectionSheetOpen -> null
                         session != null -> null
-                        uiState.connectionState == ConnectionState.Disconnected -> "Disconnected · tap connection status"
+                        noticed -> null
                         else -> uiState.connectionState.status
                     }
                     if (hint != null) Text(hint, Modifier.align(Alignment.Center).testTag("touchpad_hint")
@@ -358,7 +366,10 @@ fun TouchpadScreen(
                     else if (panelOpen && cards.open == null && stage == null) Text("Touchpad", Modifier.align(Alignment.Center)
                         .clearAndSetSemantics {}, color = PadLabel, style = Body)
 
-                    if (stage != null) PowerNotice(stage, onReconnect)
+                    if (stage != null) PowerNotice(stage, if (uiState.connectionState.attempt == null) null else ({
+                        AttemptCard(uiState.connectionState, uiState.onRemote, onDisconnect)
+                    }), onReconnect)
+                    else if (noticed) ConnectionNotice(uiState, onReconnect, onDisconnect, onOpenConnectionSheet, onConnectToHost)
 
                     val inPad = Modifier.align(Alignment.BottomCenter).padding(8.dp)
                     if (session != null && !panelOpen) {
