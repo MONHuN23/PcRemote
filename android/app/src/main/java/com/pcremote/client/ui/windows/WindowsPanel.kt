@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import com.pcremote.client.data.KeyboardShortcut
 import com.pcremote.client.protocol.DisplayInfo
 import com.pcremote.client.protocol.KeyMessage
+import com.pcremote.client.protocol.ListedWindow
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.apps.AppIcon
 import com.pcremote.client.ui.theme.*
@@ -26,6 +27,7 @@ internal fun WindowsPanel(
     desk: DeskUiState, displays: DisplayUiState, hapticsEnabled: Boolean, onKey: (KeyMessage) -> Boolean,
     onMove: (to: DisplayInfo, from: DisplayInfo?) -> Unit, onOpenDisplays: () -> Unit,
     list: WindowListUiState = WindowListUiState(), onView: (byDisplay: Boolean) -> Unit = {}, onRefresh: () -> Unit = {},
+    onWindow: (ListedWindow) -> Unit = {},
 ) {
     if (list.allowed == true) {
         OnThisPhone { // looking takes no turn
@@ -34,11 +36,11 @@ internal fun WindowsPanel(
                     Segments(listOf("Active" to false, "By display" to true), list.byDisplay, "windows_views",
                         { if (it) "windows_by_display" else "windows_active" }, onView, 48.dp)
                 }
-                if (list.byDisplay) ActionTile("Refresh windows", Modifier.testTag("windows_refresh"), Glyphs.Restart, flat = true, click = onRefresh)
+                if (list.byDisplay) RefreshWindows(onRefresh)
             }
         }
         if (list.byDisplay) {
-            WindowGroups(list, displays)
+            WindowGroups(list, displays, onWindow)
             ManageDisplays(displays, onOpenDisplays)
             return
         }

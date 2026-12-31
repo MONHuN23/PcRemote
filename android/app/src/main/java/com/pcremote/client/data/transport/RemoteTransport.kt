@@ -48,6 +48,8 @@ sealed interface ConnectionState {
         val turns: Turns? = null,
         /** May this phone read the PC's list of open windows; null = this PC has none for us. It allows nothing else. */
         val windowList: Boolean? = null,
+        /** May it bring them forward and move them, too; null = this PC can't do that for us. */
+        val windowActions: Boolean? = null,
     ) : ConnectionState
     data class PinRequired(
         val hostname: String? = null,

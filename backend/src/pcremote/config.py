@@ -62,8 +62,9 @@ class ServerConfig:
     apps: tuple[AppEntry, ...] = ()
     timer_enabled: bool = False  # the sleep timer (M8.5); needs the PIN, never on the remote route
     two_phones_enabled: bool = False  # two phones take turns (M9.8); needs the PIN, home only
-    # The list of open windows (M9.1): needs the PIN, home only. Titles only together with it.
+    # The list of open windows (M9.1): needs the PIN, home only. The other two only together with it.
     window_list_enabled: bool = False
+    window_actions_enabled: bool = False  # bring listed windows forward and move them (M9.2)
     window_titles_enabled: bool = False
     # Remote route (Tailscale, M8.3): off until the owner allows one phone, PIN only.
     remote_enabled: bool = False
@@ -214,7 +215,7 @@ def config_from_dict(data: dict[str, Any]) -> ServerConfig:
         if not isinstance(data["timer_enabled"], bool):
             raise ConfigError("timer_enabled must be a boolean")
         cfg.timer_enabled = data["timer_enabled"]
-    for name in ("two_phones_enabled", "window_list_enabled", "window_titles_enabled"):
+    for name in ("two_phones_enabled", "window_list_enabled", "window_actions_enabled", "window_titles_enabled"):
         if name in data:
             if not isinstance(data[name], bool):
                 raise ConfigError(f"{name} must be a boolean")

@@ -478,10 +478,20 @@ data class TimerCancelMessage(
 @SerialName("apps_get")
 data class AppsGetMessage(@SerialName("request_id") val requestId: String) : ClientMessage
 
-/** Opens one app that the PC's owner approved. There is nothing else a phone could say about it. */
+/**
+ * Opens one app that the PC's owner approved. Without [start] it only brings its window forward. Its window goes to
+ * [displayId]. Both only for an [AppInfo.canSwitch].
+ */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 @SerialName("app_launch")
-data class AppLaunchMessage(@SerialName("request_id") val requestId: String, val id: String) : ClientMessage
+data class AppLaunchMessage(
+    @SerialName("request_id") val requestId: String,
+    val id: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val start: Boolean = true,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("display_id") val displayId: String? = null,
+) : ClientMessage
 
 /** Asks for the picture behind an [AppInfo.iconKey]; answered with [IconMessage]. */
 @Serializable
@@ -500,7 +510,8 @@ data class WindowsGetMessage(@SerialName("request_id") val requestId: String) : 
 
 /**
  * Asks for the list of open windows, which only reads; answered with [WindowListMessage]. Only for a PC that sent
- * [AuthOkMessage.windowList]. At most one of the filters.
+ * [AuthOkMessage.windowList]. At most one of the filters. [ref] looks at one listed window again, also after an action,
+ * and only for a PC that sent [AuthOkMessage.windowActions].
  */
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -511,6 +522,22 @@ data class WindowListGetMessage(
     @SerialName("display_id") val displayId: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("app_id") val appId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val ref: String? = null,
+) : ClientMessage
+
+/**
+ * Does [action], focus or move to [displayId], with exactly the window that was listed under [ref], or with none.
+ * Only for a PC that sent [AuthOkMessage.windowActions]; answered with [WindowResultMessage]. A ref is good for one action.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@SerialName("window_action")
+data class WindowActionMessage(
+    @SerialName("request_id") val requestId: String,
+    val ref: String,
+    val action: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("display_id") val displayId: String? = null,
 ) : ClientMessage
 
 /** Moves the window in front to [displayId]. With [fromDisplayId], the top window there, which then comes to the front. */
@@ -568,6 +595,9 @@ data class AuthOkMessage(
     /** May this phone read the list of open windows, and only read it; null: this PC has none for us. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("window_list") val windowList: Boolean? = null,
+    /** May this phone bring listed windows forward and move them; null: this PC can't do that for us. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("window_actions") val windowActions: Boolean? = null,
 ) : ServerMessage
 
 /** Whose turn it is: "yours", "busy" (the other phone's) or "free". Each new [turn] has a higher number. */
@@ -805,6 +835,9 @@ data class AppInfo(
     /** Where its window is. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("display_id") val displayId: String? = null,
+    /** The PC can bring its window forward without starting anything, and place it. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("can_switch") val canSwitch: Boolean = false,
 )
 
 /** What this phone may open on this route. Without [requestId] the PC reports a change by itself. */
@@ -818,9 +851,16 @@ data class AppsStateMessage(
     @SerialName("request_id") val requestId: String? = null,
 ) : ServerMessage
 
+/** [placed]: what became of its window's way to the wanted display, like [WindowResultMessage.result]. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 @SerialName("app_result")
-data class AppResultMessage(@SerialName("request_id") val requestId: String, val id: String, val result: String) : ServerMessage
+data class AppResultMessage(
+    @SerialName("request_id") val requestId: String,
+    val id: String,
+    val result: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val placed: String? = null,
+) : ServerMessage
 
 /** [png] is Base64, or null when the PC has no such icon (any more). */
 @Serializable
@@ -881,6 +921,8 @@ data class ListedWindow(
     /** The approved apps it belongs to. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("app_ids") val appIds: List<String> = emptyList(),
+    /** What can be done with it now: focus, move. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val actions: List<String> = emptyList(),
 )
 
 /**
@@ -897,6 +939,22 @@ data class WindowListMessage(
     @SerialName("request_id") val requestId: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val result: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val partial: Boolean = false,
+    /** This phone may act on the windows, too. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("can_act") val canAct: Boolean = false,
+) : ServerMessage
+
+/**
+ * [result]: ok | denied | failed | gone | expired | unavailable | not_found | busy | locked | disabled | unverified.
+ * [window] is the same window as it is afterwards, under a new ref.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@SerialName("window_result")
+data class WindowResultMessage(
+    @SerialName("request_id") val requestId: String,
+    val result: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val window: ListedWindow? = null,
 ) : ServerMessage
 
 /** The PC was locked or unlocked, from the phone or at the PC. */

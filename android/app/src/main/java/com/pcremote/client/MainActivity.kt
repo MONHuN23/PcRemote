@@ -281,6 +281,11 @@ class MainActivity : ComponentActivity() {
                                     windows = uiState.windows,
                                     onWindowView = viewModel::showWindowsByDisplay,
                                     onRefreshWindows = viewModel::refreshWindows,
+                                    trail = uiState.controlsTrail,
+                                    onAppWindows = viewModel::openAppWindows,
+                                    onWindow = viewModel::openWindow,
+                                    onFocusWindow = viewModel::bringWindowForward,
+                                    onMoveListed = viewModel::moveListedWindow,
                                 )
                             }
                         }

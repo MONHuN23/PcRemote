@@ -54,6 +54,7 @@ Tray and single-instance callbacks never touch Tk: they post `"show"` / `"quit"`
 | Approved apps > Allow phone to open apps | `launcher_enabled` | live; the phone hears about it. Needs Require PIN |
 | Approved apps > Add app, Edit, up / down, Remove approval | `apps` | live; the open phone gets the new list |
 | Permissions > List individual windows | `window_list_enabled` | live; a phone that asked for the list hears about it. Switching it off also switches titles off. Needs Require PIN ([window-list.md](window-list.md)) |
+| Permissions > Manage individual windows | `window_actions_enabled` | live. Needs the list; goes off with it ([window-actions.md](window-actions.md)) |
 | Permissions > Show short window titles | `window_titles_enabled` | live; the phone forgets its list and asks again. Needs the switch above |
 | Tailscale > Approved apps | `remote_launcher_enabled` | live; each app also needs its own **Allow over Tailscale** |
 | Display profiles > Save, Edit, Delete | `display_profiles` | live; the phone sees it the next time it opens the page |

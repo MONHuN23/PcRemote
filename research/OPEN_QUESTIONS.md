@@ -350,7 +350,7 @@ Five in-memory probes used the repository's existing mocks and synthetic data. T
 
 **Existing baseline.** On Windows with Python 3.12, `pytest -k "not test_real_" backend/tests/test_window_desk.py backend/tests/test_launcher.py backend/tests/test_sleep_timer.py` passed 174 tests with three live Windows cases deliberately deselected. The probes below are separate. No M9 implementation or release gate was tested.
 
-**Status, 31 December 2026 (M9.1).** All six are fixed scenes in [test_window_findings.py](../backend/tests/test_window_findings.py), written before the change, and W1 and W6 also on the phone in [WindowListTest.kt](../android/app/src/test/java/com/pcremote/client/WindowListTest.kt). **W3 and W5 are repaired.** W1, W2 and W4 still happen exactly as described and stand as strict expected failures; W6 is recorded as it behaves. They belong to M9.2 and M9.3.
+**Status, 31 December 2026 (M9.1).** All six are fixed scenes in [test_window_findings.py](../backend/tests/test_window_findings.py), written before the change, and W1 and W6 also on the phone in [WindowListTest.kt](../android/app/src/test/java/com/pcremote/client/WindowListTest.kt). **W3 and W5 are repaired.** **W1, W2 and W6 are repaired in M9.2**, and of W4 the maximized move: all are plain tests now, those of the phone in [WindowActionTest.kt](../android/app/src/test/java/com/pcremote/client/WindowActionTest.kt). The display of a minimized window (the first half of W4) belongs to C2. The table describes the state before.
 
 | ID and evidence | Reproduction or risk | Required outcome |
 |---|---|---|
@@ -385,6 +385,22 @@ Five in-memory probes used the repository's existing mocks and synthetic data. T
 8. Move the cursor in circles with one hand and tap **Refresh** again and again with the other. The cursor must not stutter. Note how long the list takes with your usual windows open.
 9. Turn on **Two phones** and look at the list on one phone while the other one moves the cursor. Both work.
 10. Over Tailscale, and with an old APK or exe on one side, the Windows page is as before.
+
+<a id="r9-w-b"></a>
+
+**Acting on one window (M9.2), hands-on, open.** Needs the new exe and the new APK. **Require PIN** and **List individual windows** are on. Use windows that you can lose nothing in. Open two Brave windows and one other program.
+
+1. With **Manage individual windows** off, a row in **By display** can't be tapped. Turn the switch on: the rows get an arrow.
+2. Tap Brave Window 2. **Bring to front** brings exactly that one forward. Move it to the TV: only it moves, and the window in front stays in front. Do the same in the other direction and with a maximized window. It must be maximized on the other display, and come back to a sensible size with Restore.
+3. Displays with different scaling, one left of the main one, and a taskbar at another edge: note windows that end up in a wrong place or size.
+4. Open the details and wait 30 s, or close the window on the PC, and then tap. Nothing else may move. The phone says so and lets you choose again.
+5. Bring a program forward that runs as administrator. Note what the phone says and what happened.
+6. A minimized and a fullscreen window offer only **Bring to front**.
+7. **Apps**: tap the row of a running app. It comes forward. With two windows the picker opens. The button with the number does the same without switching. Close the app on the PC and tap its row at once: it must not start again.
+8. A favorite still opens or starts with one tap.
+9. Choose a destination display in Apps, start an app and tap another window on the PC while it loads. Only the app's window may move.
+10. Move a window while a display change waits for **Keep**, and while a video becomes fullscreen: “busy”, and nothing moves.
+11. With **Two phones** on, only the phone in control can do it. Over Tailscale and with an old APK or exe on one side everything is as before.
 
 <a id="r9-t"></a>
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
 import time
 from collections.abc import Callable
 from ctypes import wintypes
@@ -21,7 +22,7 @@ from .win32_video import (
     is_fullscreen,
     send_alt_key,
 )
-from .win32_window_scan import GA_ROOTOWNER, Programs, class_name, is_app_window, scan, store_app_name
+from .win32_window_scan import GA_ROOTOWNER, Programs, class_name, is_app_window, look, scan, store_app_name
 from .window_desk import DeskWindow, Scan, WindowId
 
 log = logging.getLogger("pcremote.windows")
@@ -82,6 +83,9 @@ class Win32Windows:
     def scan(self, seconds: float) -> Scan:
         return scan(self._api, self._dwm, self._programs, seconds)
 
+    def look(self, handle: int) -> DeskWindow | None:
+        return look(handle, self._api, self._dwm, self._programs, {}, os.getpid())
+
     def _is_app(self, hwnd: int) -> bool:
         return is_app_window(hwnd, self._api, self._dwm)
 
@@ -102,36 +106,42 @@ class Win32Windows:
         user32, hwnd = self._api.user32, window.handle
         if user32.IsHungAppWindow(hwnd) or window.screen is None:
             return False
+        source, target = self._work(window.screen), self._work(screen)
+        if source is None or target is None:
+            return False  # the displays changed since they were listed
         place = WINDOWPLACEMENT(length=ctypes.sizeof(WINDOWPLACEMENT))
         bounds = RECT()
         if (not user32.GetWindowPlacement(hwnd, ctypes.byref(place))
                 or not user32.GetWindowRect(hwnd, ctypes.byref(bounds))):
             return False
         flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS  # never wait for the other program
-        if place.showCmd == SW_SHOWMAXIMIZED:
-            place.rcNormalPosition = RECT(*moved(_rect(place.rcNormalPosition), window.screen, self._work(screen)))
+        maximized = place.showCmd == SW_SHOWMAXIMIZED
+        if maximized:
+            place.rcNormalPosition = RECT(*moved(
+                _rect(place.rcNormalPosition), _workspace(window.screen, source), _workspace(screen, target)))
             place.flags, place.showCmd = WPF_ASYNCWINDOWPLACEMENT, SW_SHOWNORMAL
             user32.SetWindowPlacement(hwnd, ctypes.byref(place))
             place.showCmd = SW_SHOWMAXIMIZED
             user32.SetWindowPlacement(hwnd, ctypes.byref(place))
         else:
             full = is_fullscreen(hwnd, self._api) is True
-            left, top, right, bottom = screen if full else moved(_rect(bounds), window.screen, self._work(screen))
+            left, top, right, bottom = screen if full else moved(_rect(bounds), source, target)
             user32.SetWindowPos(hwnd, None, left, top, right - left, bottom - top, flags)
         for _ in range(int(ARRIVE_WAIT_S / 0.05)):
-            if self._screen(hwnd) == screen:
+            if self._screen(hwnd) == screen and (not maximized or user32.IsZoomed(hwnd)):
                 return True
             self._sleep(0.05)
         return False
 
-    def _work(self, screen: Rect) -> Rect:
-        """The display without its taskbar."""
+    def _work(self, screen: Rect) -> Rect | None:
+        """The display without its taskbar. None: no display has exactly this place now."""
         center = wintypes.POINT((screen[0] + screen[2]) // 2, (screen[1] + screen[3]) // 2)
         info = MONITORINFOEXW(cbSize=ctypes.sizeof(MONITORINFOEXW))
         monitor = self._api.user32.MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST)
-        if monitor and self._api.user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        if (monitor and self._api.user32.GetMonitorInfoW(monitor, ctypes.byref(info))
+                and _rect(info.rcMonitor) == screen):
             return _rect(info.rcWork)
-        return screen
+        return None
 
     def bring_forward(self, window: DeskWindow) -> bool:
         return activate_window(window.handle, self._api, alt_key_event=send_alt_key)
@@ -139,6 +149,11 @@ class Win32Windows:
 
 def _rect(value: Any) -> Rect:
     return value.left, value.top, value.right, value.bottom
+
+
+def _workspace(screen: Rect, work: Rect) -> Rect:
+    """The work area as ``rcNormalPosition`` counts: from its own corner, not from the screen's."""
+    return screen[0], screen[1], screen[0] + work[2] - work[0], screen[1] + work[3] - work[1]
 
 
 def moved(window: Rect, source: Rect, target: Rect) -> Rect:

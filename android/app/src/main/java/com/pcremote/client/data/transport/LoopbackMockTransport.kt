@@ -32,6 +32,7 @@ class LoopbackMockTransport(
     /** Two phones share the PC; [simulateTurn] goes on from here. */
     var mockTurns: Turns? = null,
     var mockWindowList: Boolean? = null,
+    var mockWindowActions: Boolean? = null,
 ) : RemoteTransport {
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
@@ -75,7 +76,7 @@ class LoopbackMockTransport(
     private val remoteIp: String? get() = lastRemote?.let { mockRemoteIp }
 
     private fun connected() = ConnectionState.Connected(mockHostname, mockSessionId, mockAuthRequired, mockClipboard && mockAuthRequired,
-        remoteIp, mockPower, mockTimer, mockApps, mockDisplaySetup, mockDesk, mockDesk, mockTurns, mockWindowList)
+        remoteIp, mockPower, mockTimer, mockApps, mockDisplaySetup, mockDesk, mockDesk, mockTurns, mockWindowList, mockWindowActions)
 
     override fun connect(host: String, port: Int, pin: String?, remote: RemoteTarget?) {
         lastConnectedHost = host

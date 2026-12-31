@@ -41,6 +41,7 @@
 | [backend/apps.md](backend/apps.md) | `apps.py`, `launcher.py`, `win32_launcher.py`, `win32_files.py`, `app_service.py`, `gui_apps.py` | M8.6 approved apps: the owner's list, permissions, and opening one from the phone (`apps_get` / `app_launch` / `apps_state` / `app_result`) |
 | [backend/windows-and-icons.md](backend/windows-and-icons.md) | `window_desk.py`, `win32_windows.py`, `app_icons.py`, `win32_icons.py`, `cursor_watch.py` | M8.9 the front window and moving it, app icons, and where the cursor is (`windows_get` / `window_move` / `icon_get` / `cursor_watch`) |
 | [backend/window-list.md](backend/window-list.md) | `window_list.py`, `win32_window_scan.py`, `app_match.py`, `gui_permissions.py` | M9.1 the read-only list of open windows: who may see it, titles, references, limits, measurements (`window_list_get` / `window_list`) |
+| [backend/window-actions.md](backend/window-actions.md) | `window_actions.py`, `win32_window_scan.py` (`look`) | M9.2 bring one listed window forward or move it: who may, one use per reference, the lock, checks before each step (`window_action` / `window_result`) |
 | [backend/testing.md](backend/testing.md) | `backend/tests/test_*.py` | Mock-first test strategy, required test files and coverage checklist per milestone |
 | [backend/release.md](backend/release.md) | `.github/workflows/backend.yml`, `backend/packaging/pcremote_exe.py`, `backend/packaging/make_icon.py` | CI tests, PyInstaller `PcRemote.exe` build (windowed), and how to cut a GitHub Release (`v*` tag) |
 
@@ -76,7 +77,7 @@ PcRemote is intentionally a **stateless, single-user home utility with no databa
 | Tune the 3-zone adaptive pointer curve | [backend/input.md](backend/input.md) |
 | Implement WebSocket lifecycle, auth, takeover, or UDP discovery | [backend/networking.md](backend/networking.md) |
 | Change who may be connected or in control, or add a message a phone can send | [backend/two-phones.md](backend/two-phones.md) |
-| List open windows, or act on one of them | [backend/window-list.md](backend/window-list.md) |
+| List open windows, or act on one of them | [backend/window-list.md](backend/window-list.md), [backend/window-actions.md](backend/window-actions.md) |
 | Change who may connect over Tailscale, or what they may do there | [backend/networking.md](backend/networking.md#remote-route-m83), [frontend/networking.md](frontend/networking.md#remote-route-m83) |
 | Build `PcRemote.exe` or publish a release | [backend/release.md](backend/release.md) |
 | Build Android WebSocket client or mock transport | [frontend/networking.md](frontend/networking.md) |

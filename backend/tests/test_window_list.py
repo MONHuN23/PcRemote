@@ -80,7 +80,7 @@ def window(n: int, name: str = "Player", screen: Any = MAIN, **more: Any) -> Des
 
 def test_messages_round_trip() -> None:
     for message in (WindowListGetMessage("a"), WindowListGetMessage("a", display_id="d 1"),
-                    WindowListGetMessage("a", app_id="k3f9a1")):
+                    WindowListGetMessage("a", app_id="k3f9a1"), WindowListGetMessage("a", ref="Ab-_9")):
         assert parse_client_message(serialize_client_message(message)) == message
     full = ListedWindow("r1", "Brave", "maximized", 2, "d1", True, "0f", "Egy cím 🎬", ("a", "b"))
     for reply in (WindowListMessage(False), WindowListMessage(True, (), "a", "locked"),
@@ -97,7 +97,8 @@ def test_messages_round_trip() -> None:
 @pytest.mark.parametrize("extra", [
     {"display_id": "a", "app_id": "b"}, {"display_id": None}, {"display_id": ""}, {"display_id": 1},
     {"display_id": "x" * 129}, {"app_id": "a b"}, {"app_id": None}, {"app_id": ["a"]}, {"app_id": "x" * 65},
-    {"titles": True}, {"ref": "abc"}, {"hwnd": 5}, {"action": "close"}, {"request_id": "ű"}, {"request_id": 1},
+    {"titles": True}, {"ref": ""}, {"ref": 1}, {"ref": "a b"}, {"ref": "abc", "app_id": "b"},
+    {"ref": "abc", "display_id": "a"}, {"hwnd": 5}, {"action": "close"}, {"request_id": "ű"}, {"request_id": 1},
 ])
 def test_the_question_has_no_room_for_more(extra: dict[str, Any]) -> None:
     with pytest.raises(ProtocolError) as err:
@@ -168,8 +169,15 @@ def test_a_reference_is_short_lived_and_for_one_list() -> None:
     assert refs.find(first[1]) is None
     second = refs.renew([a])
     assert refs.find(second[0]) == a and refs.find(first[0]) is None and second[0] != first[0]
+    # Only to look once more: a used one, and those of the list before.
+    assert refs.again(first[0]) == a and refs.again(first[1]) == b
+    assert refs.use(second[0]) == a and refs.use(second[0]) is None and refs.again(second[0]) == a
+    newer = refs.add(a, instead_of=second[0])
+    assert refs.use(newer) == a and refs.use(second[0]) is None and refs.again(second[0]) == a
+    third = refs.renew([b])
+    assert refs.again(first[1]) is None and refs.again(third[0]) == b
     refs.clear()
-    assert refs.find(second[0]) is None
+    assert refs.find(third[0]) is refs.again(third[0]) is None
 
 
 # -- who may see it --------------------------------------------------------------------------

@@ -14,7 +14,7 @@ from typing import Protocol
 
 from .app_icons import IconStore
 from .display_backend import Rect, find_display, display_rect
-from .launcher import on_thread
+from .launcher import WINDOW_CHANGES, on_thread
 from .protocol import DeskMessage, DisplayInfo, WindowInfo, WindowMoveMessage, WindowsStateMessage
 
 log = logging.getLogger("pcremote.windows")
@@ -66,6 +66,10 @@ class WindowDesk(Protocol):
     def scan(self, seconds: float) -> Scan:
         """Every window of a program, minimized ones too, in one pass. It stops after ``seconds``."""
 
+    def look(self, handle: int) -> DeskWindow | None:
+        """The window that has this number now, as ``scan`` would show it. It can be another one than
+        before: compare its ``id``."""
+
     def move(self, window: DeskWindow, screen: Rect) -> bool:
         """Move it there and look whether it arrived."""
 
@@ -94,7 +98,7 @@ class MockWindows:
             *more]
 
     def foreground(self) -> DeskWindow | None:
-        return next((replace(w, id=WindowId(w.handle)) for w in self.windows if w.state != "minimized"), None)
+        return next((_told(w) for w in self.windows if w.state != "minimized"), None)
 
     def topmost(self, screen: Rect) -> DeskWindow | None:
         return next((w for w in self.windows if w.screen == screen and w.state != "minimized"), None)
@@ -102,7 +106,16 @@ class MockWindows:
     def scan(self, seconds: float) -> Scan:
         self.scans += 1
         front = self.foreground()
-        return Scan(tuple(replace(w, id=WindowId(w.handle)) for w in self.windows), front.handle if front else 0)
+        return Scan(tuple(_told(w) for w in self.windows), front.handle if front else 0)
+
+    def look(self, handle: int) -> DeskWindow | None:
+        return next((_told(w) for w in self.windows if w.handle == handle), None)
+
+    def open(self, path: str, name: str) -> int:
+        """Another window, behind the others."""
+        handle = max((w.handle for w in self.windows), default=0) + 1
+        self.windows.append(DeskWindow(handle, path, name, (0, 0, 2560, 1440)))
+        return handle
 
     def move(self, window: DeskWindow, screen: Rect) -> bool:
         log.info("dry run: move window %d", window.handle)
@@ -110,8 +123,16 @@ class MockWindows:
         return True
 
     def bring_forward(self, window: DeskWindow) -> bool:
+        log.info("dry run: window %d to the front", window.handle)
+        self.windows = [replace(w, state="normal") if w.handle == window.handle and w.state == "minimized" else w
+                        for w in self.windows]
         self.windows.sort(key=lambda w: w.handle != window.handle)
         return True
+
+
+def _told(window: DeskWindow) -> DeskWindow:
+    """A sample needs no ``id`` of its own, only one whose number is used again."""
+    return window if window.id.handle else replace(window, id=WindowId(window.handle))
 
 
 class WindowService:
@@ -171,11 +192,11 @@ class WindowService:
                     return "busy"
                 if window.screen != there and not desk.move(window, there):
                     return "failed"
-                if source is not None:
-                    desk.bring_forward(window)
+                if source is not None and not given_up.is_set() and still() and not self._in_the_way():
+                    desk.bring_forward(window)  # "ok" is about the place only
                 return "ok"
 
-            result = await on_thread(work, self._busy, MOVE_TIMEOUT_S)
+            result = await on_thread(work, WINDOW_CHANGES, MOVE_TIMEOUT_S)
         except Exception as exc:  # noqa: BLE001 - incl. timeout: a hung program must not end the session
             log.warning("moving a window failed: %s", type(exc).__name__)
             return "failed"

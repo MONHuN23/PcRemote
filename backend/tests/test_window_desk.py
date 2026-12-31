@@ -319,7 +319,7 @@ class FakeUser32:
         return self.all[hwnd].get("exstyle", 0) if index == -20 else self.all[hwnd].get("style", 0xCF0000)
 
     def _IsWindowVisible(self, hwnd: int) -> bool:
-        return self.all[hwnd].get("visible", True)
+        return hwnd in self.all and self.all[hwnd].get("visible", True)
 
     def _IsIconic(self, hwnd: int) -> bool:
         return self.all[hwnd].get("minimized", False)
@@ -399,7 +399,8 @@ class FakeApi:
         self.paths_read: list[int] = []
 
     def thread(self, hwnd: int) -> tuple[int, int]:
-        return hwnd + 1000, self.user32.all[hwnd].get("pid", hwnd)
+        found = self.user32.all.get(hwnd)
+        return (0, 0) if found is None else (found.get("thread", hwnd + 1000), found.get("pid", hwnd))
 
     def started(self, pid: int) -> int:
         return self._of(pid).get("started", 7)
@@ -558,6 +559,15 @@ def test_real_window_is_found() -> None:
 
         seen = listed()
         assert (seen.path, seen.title, seen.state, seen.screen) == (window.path, "PcRemote CI window", "normal", window.screen)
+        looked = desk.look(found[0])
+        assert looked == seen and looked is not None and looked.id == seen.id
+        desk._api.user32.ShowWindowAsync(found[0], 3)  # SW_MAXIMIZE
+        end = time.monotonic() + 5
+        while listed().state != "maximized" and time.monotonic() < end:
+            time.sleep(0.1)
+        large = listed()
+        assert (large.state, large.id) == ("maximized", seen.id) and large.screen is not None
+        assert desk.move(large, large.screen) and listed().state == "maximized"  # restored and maximized again
         desk._api.user32.ShowWindowAsync(found[0], 6)  # SW_MINIMIZE
         end = time.monotonic() + 5
         while listed().state != "minimized" and time.monotonic() < end:
@@ -566,5 +576,10 @@ def test_real_window_is_found() -> None:
         assert (away.state, away.screen, away.id) == ("minimized", window.screen, seen.id)
     finally:
         child.kill()
+    child.wait()
+    end = time.monotonic() + 5
+    while (left := desk.look(found[0])) is not None and time.monotonic() < end:
+        time.sleep(0.1)
+    assert left is None  # gone, and nothing else is taken for it
     with pytest.raises(OSError):
         store_app_name("Not.Installed_0123456789abc!App")

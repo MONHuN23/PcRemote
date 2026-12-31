@@ -7,6 +7,7 @@ private const val MAX_MEDIA_SESSIONS = 32
 private const val MAX_DISPLAY_SIDE = 32_768
 private const val MAX_DISPLAY_OFFSET = 200_000
 private const val MAX_WINDOWS = 64
+private const val MAX_ACTIONS = 8
 private const val MAX_PROFILES = 13 // 12 saved ones and All displays
 
 private fun isPlace(x: Int, y: Int, width: Int, height: Int) =
@@ -52,10 +53,12 @@ internal fun ServerMessage.bounded(): ServerMessage = when (this) {
     )
     is WindowListMessage -> copy(
         // Two rows that stand for the same window would be one of them too many.
-        windows = windows.distinctBy { it.ref }.take(MAX_WINDOWS).map {
-            it.copy(name = it.name.take(MAX_LABEL), title = it.title?.take(MAX_LABEL), appIds = it.appIds.take(MAX_WINDOWS))
-        },
+        windows = windows.distinctBy { it.ref }.take(MAX_WINDOWS).map { it.bounded() },
         partial = partial || windows.size > MAX_WINDOWS,
     )
+    is WindowResultMessage -> copy(window = window?.bounded())
     else -> this
 }
+
+private fun ListedWindow.bounded() = copy(name = name.take(MAX_LABEL), title = title?.take(MAX_LABEL),
+    appIds = appIds.take(MAX_WINDOWS), actions = actions.take(MAX_ACTIONS))

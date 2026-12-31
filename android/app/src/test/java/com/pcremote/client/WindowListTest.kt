@@ -368,47 +368,4 @@ class WindowListTest {
         fetch.onIcon(IconMessage("x", "never-asked", "png"))
         assertEquals(setOf("a", "b"), pictures.keys)
     }
-
-    // -- what M9.2 and M9.3 have to repair (research/OPEN_QUESTIONS.md#r9-issues) ----------
-
-    /** Passes only as long as [outcome] is wrong, so that nobody forgets to turn it around. */
-    private fun knownIssue(why: String, outcome: () -> Unit) {
-        val wrong = try {
-            outcome()
-            false
-        } catch (_: AssertionError) {
-            true
-        }
-        assertTrue("$why seems to be repaired: make this a plain test", wrong)
-    }
-
-    private inline fun <reified T : ClientMessage> sent() = link.getSentMessages().filterIsInstance<T>()
-
-    @Test
-    fun w1TheChosenDisplayIsForTheAppThatWasTapped() {
-        val brave = AppInfo("brave", "Brave", "browser", true, true, "k1", "a")
-        start()
-        receive(AppsStateMessage(true, listOf(brave)))
-        vm.openControls()
-        vm.showControlsPage(ControlsPage.APPS)
-        vm.openApp(brave, "tv")
-        receive(AppResultMessage(sent<AppLaunchMessage>().last().requestId, "brave", "focused"))
-        receive(WindowsStateMessage(sent<WindowsGetMessage>().last().requestId, DeskWindow("Brave", "a", "k1", 2)))
-        knownIssue("W1 (B1)") {
-            // The user may have brought something else forward since, and Brave has two windows.
-            assertTrue("the move names no window: ${sent<WindowMoveMessage>()}", sent<WindowMoveMessage>().isEmpty())
-        }
-    }
-
-    @Test
-    fun w6ATapOnARunningAppOnlySwitchesToIt() {
-        val brave = AppInfo("brave", "Brave", "browser", true, true, "k1", "a")
-        start()
-        receive(AppsStateMessage(true, listOf(brave)))
-        vm.openApp(brave)
-        knownIssue("W6 (B2)") {
-            // It may have been closed since the list came: then the PC starts it, and nobody was asked.
-            assertTrue("this may start it", sent<AppLaunchMessage>().isEmpty())
-        }
-    }
 }

@@ -46,7 +46,7 @@ internal fun Notice(message: String, modifier: Modifier = Modifier) {
 @Composable
 internal fun WorkPanel(
     modifier: Modifier, keyboard: Boolean = false, notice: String? = LocalNotice.current,
-    noticeTag: String = "notice", header: @Composable RowScope.() -> Unit,
+    noticeTag: String = "notice", scroll: ScrollState = rememberScrollState(), header: @Composable RowScope.() -> Unit,
     body: @Composable ColumnScope.() -> Unit,
 ) {
     BoxWithConstraints(modifier, contentAlignment = Alignment.BottomCenter) {
@@ -55,7 +55,6 @@ internal fun WorkPanel(
         val side = if (maxWidth < 360.dp) 12.dp else 16.dp
         val fade = remember { Animatable(0f) }
         LaunchedEffect(Unit) { fade.animateTo(1f, tween(140)) }
-        val scroll = rememberScrollState()
         val short = cap < 260.dp
         val cover = LocalPanelCover.current
         DisposableEffect(cover) { onDispose { cover(0) } }

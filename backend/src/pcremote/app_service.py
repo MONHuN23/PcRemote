@@ -9,9 +9,12 @@ from .apps import AppEntry, find_app
 from .config import ServerConfig
 from .launcher import AppLauncher, Rect
 from .net_policy import Route
-from .protocol import AppInfo, AppLaunchMessage, AppsStateMessage, ProtocolError
+from .protocol import AppInfo, AppLaunchMessage, AppResultMessage, AppsStateMessage, ProtocolError
 
 MAX_REMEMBERED_LAUNCHES = 256
+
+# For a display: moves the window with this number there and says what came of it.
+Placer = Callable[[str], Awaitable[Callable[[int], str]]]
 
 
 class AppService:
@@ -23,7 +26,7 @@ class AppService:
         self._in_the_way = in_the_way  # something else is changing windows or displays
         self._icons = icons
         self._display_ids = display_ids  # which display covers each of these places
-        self._calls: dict[tuple[str, str], tuple[AppLaunchMessage, asyncio.Task[str]]] = {}
+        self._calls: dict[tuple[str, str], tuple[AppLaunchMessage, asyncio.Task[AppResultMessage]]] = {}
 
     def allowed(self) -> bool:
         """May the phone that is connected now open apps at all?"""
@@ -58,10 +61,11 @@ class AppService:
         # Read again: the owner may have changed the list meanwhile.
         return AppsStateMessage(self.allowed(), tuple(
             AppInfo(app.id, app.name, app.icon, app.pin, seen, icons.get(app.target),
-                    displays.get(place) if place is not None else None)
+                    displays.get(place) if place is not None else None, app.can_switch)
             for app in self.entries() for seen, place in [running.get(app.id, (None, None))]), request_id)
 
-    def launch(self, msg: AppLaunchMessage, still: Callable[[], bool], phone: str = "") -> asyncio.Task[str]:
+    def launch(self, msg: AppLaunchMessage, still: Callable[[], bool], phone: str = "",
+               placer: Placer | None = None) -> asyncio.Task[AppResultMessage]:
         """Carry out ``msg`` once, however often it comes, also over a new connection of ``phone``."""
         key = phone, msg.request_id
         known = self._calls.get(key)
@@ -69,24 +73,38 @@ class AppService:
             if known[0] != msg:
                 raise ProtocolError("INVALID_PAYLOAD", "Duplicate request ID")
             return known[1]
-        task = asyncio.create_task(self._launch(msg.id, still))
+        task = asyncio.create_task(self._launch(msg, still, placer))
         self._calls[key] = msg, task
         if len(self._calls) > MAX_REMEMBERED_LAUNCHES:
             del self._calls[next(iter(self._calls))]
         return task
 
-    async def _launch(self, app_id: str, still: Callable[[], bool]) -> str:
+    async def _launch(self, msg: AppLaunchMessage, still: Callable[[], bool],
+                      placer: Placer | None) -> AppResultMessage:
+        def answer(result: str, placed: str | None = None) -> AppResultMessage:
+            return AppResultMessage(msg.request_id, msg.id, result, placed)
+
         if self._launcher is None or not still() or not self.allowed():
-            return "disabled"
-        entry = find_app(self.entries(), app_id)
+            return answer("disabled")
+        entry = find_app(self.entries(), msg.id)
         if entry is None:
-            return "stale"
+            return answer("stale")
         if self._in_the_way():
-            return "busy"
+            return answer("busy")
+        placed: list[str] = []
+        then = None
+        if msg.display_id is not None and placer is not None:
+            place = await placer(msg.display_id)
+
+            def then(window: int) -> None:
+                placed.append(place(window))
+
         # Asked on the worker thread, right before each step: is it the same phone, and does the
         # owner still allow exactly this entry on its route?
-        return await self._launcher.launch(entry, lambda: (
-            still() and find_app(self.entries(), app_id) is not None and not self._in_the_way()))
+        result = await self._launcher.launch(entry, lambda: (
+            still() and find_app(self.entries(), msg.id) is not None and not self._in_the_way()),
+            start=msg.start, then=then)
+        return answer(result, placed[0] if placed else None)
 
     def close(self) -> None:
         for _, task in self._calls.values():

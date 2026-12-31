@@ -43,9 +43,6 @@ internal class DeskLink(
     private var timeout: Job? = null
     private var polling: Job? = null
 
-    /** A freshly opened app and where its window should go. */
-    private var bound: Pair<AppInfo, DisplayInfo>? = null
-
     private var tellsCursor = false
     private var watching = false
     private var fingers = false
@@ -58,7 +55,6 @@ internal class DeskLink(
     fun sessionChanged(connected: ConnectionState.Connected?) {
         settle()
         asked = null
-        bound = null
         update(DeskUiState(offered = connected?.windows == true))
         tellsCursor = connected?.cursor == true
         watching = false
@@ -86,7 +82,7 @@ internal class DeskLink(
     }
 
     fun refresh() {
-        if (!state().offered || pending != null || (polling == null && bound == null)) return
+        if (!state().offered || pending != null || polling == null) return
         val id = newId()
         if (send(WindowsGetMessage(id))) asked = id
     }
@@ -114,22 +110,12 @@ internal class DeskLink(
         }
     }
 
-    /** [app] has just come to the front: send its window to [to] once the PC says that it is this one. */
-    fun place(app: AppInfo, to: DisplayInfo) {
-        if (!state().offered) return
-        bound = app to to
-        refresh()
-    }
-
     /** The other phone took control: nothing is moved for this one any more. */
     fun giveUp(): Boolean {
-        val waited = pending != null || bound != null
-        bound = null
-        if (pending != null) {
-            settle()
-            update(state().copy(moving = false, problem = NOT_DONE))
-        }
-        return waited
+        if (pending == null) return false
+        settle()
+        update(state().copy(moving = false, problem = NOT_DONE))
+        return true
     }
 
     fun onState(msg: WindowsStateMessage) {
@@ -145,11 +131,6 @@ internal class DeskLink(
         }
         asked = null
         update(state().copy(window = msg.window, loaded = true))
-        val (app, to) = bound ?: return
-        bound = null
-        val window = msg.window
-        val same = window != null && (window.iconKey ?: window.name) == (app.iconKey ?: app.name)
-        if (same && window.displayId != to.id) move(to) else if (!same) notify("${app.name} opened where it usually does.")
     }
 
     private fun settle() {

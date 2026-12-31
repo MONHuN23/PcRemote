@@ -368,8 +368,12 @@ class SettingsActions:
         self._set_switch("two_phones_enabled", enabled)
 
     def set_window_list_enabled(self, enabled: bool) -> None:
-        """Turning it off also turns the titles off, so that they never come back unasked."""
-        self._set_switches(window_list_enabled=enabled, **({} if enabled else {"window_titles_enabled": False}))
+        """Turning it off also turns off what belongs to it, so that it never comes back unasked."""
+        self._set_switches(window_list_enabled=enabled, **({} if enabled else {
+            "window_actions_enabled": False, "window_titles_enabled": False}))
+
+    def set_window_actions_enabled(self, enabled: bool) -> None:
+        self._set_switch("window_actions_enabled", enabled)
 
     def set_window_titles_enabled(self, enabled: bool) -> None:
         self._set_switch("window_titles_enabled", enabled)

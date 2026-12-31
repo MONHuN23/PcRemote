@@ -9,8 +9,8 @@ from websockets.asyncio.server import ServerConnection
 
 from .cursor_watch import CursorWatch
 from .net_policy import Route
-from .protocol import SetAppVolumeMessage, SetBrightnessMessage
-from .window_list import WindowRefs
+from .protocol import SetAppVolumeMessage, SetBrightnessMessage, WindowActionMessage, WindowResultMessage
+from .window_list import Rights, WindowRefs
 
 Rect = tuple[int, int, int, int]
 Level = SetBrightnessMessage | SetAppVolumeMessage
@@ -36,8 +36,9 @@ class Session:
     apps_listens: bool = False  # knows the app messages
     listing_tabs: bool = False
     listing_windows: bool = False
-    list_rights: tuple[bool, bool] | None = None  # window list, titles: as last told; None: never asked
+    list_rights: Rights | None = None  # on the window list, as last told; None: never asked
     refs: WindowRefs = field(default_factory=WindowRefs)  # the windows it was shown last
+    window_calls: dict[str, tuple[WindowActionMessage, asyncio.Task[WindowResultMessage]]] = field(default_factory=dict)
     icon_keys: dict[str, set[str]] = field(default_factory=dict)  # the icons it was told of, by source
     holding: set[str] = field(default_factory=set)  # mouse buttons it holds down
     hold_task: asyncio.Task[None] | None = None

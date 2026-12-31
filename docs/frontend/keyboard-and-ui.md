@@ -176,12 +176,26 @@ While connected in the foreground, the app polls the PC for media state: every 1
 
 * With `auth_ok.window_list: true` the Windows page has two views. **Active** is the page from before; the window in front also has its number. **By display** lists every open window under its display, in the order of the Displays panel. The chosen view outlives the page and the connection, but nothing else does.
 * A row has the program's icon and name, its number if there are several, the title if the PC allows it, and the state. A minimized window says **Last display**. The window in front has a blue edge and **In front**.
-* A row can't be tapped yet and has no arrow. The prototype's details page comes with M9.2.
+* With **Manage individual windows** on, a row has an arrow and opens the [details](#window-details-m92). Otherwise it can't be tapped.
 * **Never a claim that isn't certain.** A window whose display the PC can't tell stands under **Unknown display**. With `partial` an amber line says so, and a display without windows says **Incomplete** and **Could not read this display** instead of **No open windows**. The prototype shows this for the one display it simulates; the PC only knows that something is missing.
 * The phone asks when the page opens, when **By display** is chosen, after **Refresh**, and 0.35 s after the set of displays changed. Never on a timer. Only the answer to the last question counts. `busy` is tried twice more, 0.7 s apart; a lost answer is said after 5 s.
 * The list is gone when the page closes, the PC is locked, the app leaves the screen, the session ends or the owner changes a switch. It is never saved and stands in no message.
 * With `window_list: false` the phone asks once after login, only to hear when the owner allows it. The page is as before until then, also with older PCs and over Tailscale.
 * It takes no turn, so it also works while [another phone](#two-phones-m98) is in control.
+
+### Window details (M9.2)
+
+`WindowPick` (`ui/windows/WindowPick.kt`) holds the one chosen window and talks to the PC, `WindowDetails.kt` draws it. PC: [window-actions.md](../backend/window-actions.md).
+
+![Prototype and app: Apps, details and picker](img/window-actions-1.png)
+![Prototype and app: minimized; app: fullscreen, unknown display, moved](img/window-actions-2.png)
+
+* The details show the window, its display and state, **Bring to front** and the other displays. Only what the PC offers for this window is there. With one display there is no move. A minimized window says “Bring it to front to move it.”, a fullscreen one “Exit fullscreen on the PC to move or resize this window.”
+* **Both panels, one selection.** From Windows and from Apps it is the same page. Back leads to where the user came from, at the same place in the list.
+* **Never another window.** The choice ends after 30 s, when the window is gone, the PC is locked, the app leaves the screen, the session ends or the owner turns the switch off. Then it says so and offers to choose again.
+* While one command runs, no other can be tapped. A lost answer is never sent again: the phone asks for this window once more and says that it can't tell.
+* **Apps:** the row of a running app switches to it and never starts it. If it was closed in between, the phone says so. The button beside it shows how many windows there are: one opens the details, several a picker (`AppWindows`). If the PC can't tell, the page says so. An app that isn't running and the favorites are as before.
+* With an older PC, over Tailscale or with the switch off, rows can't be tapped and Apps is as before.
 
 ### Sleep timer (M8.5)
 
@@ -200,9 +214,9 @@ While connected in the foreground, the app polls the PC for media state: every 1
 `ui/apps/`: `AppsLink` (`PcApps.kt`) talks to the PC, `AppsPanel.kt` has the favorite tiles and the pages **Apps** and **Favorites** in Controls.
 
 * **Icons (M8.9):** each app shows its program's own icon (`AppPictures.kt`, `AppIcon.kt`). The phone asks for a picture once per key, two at a time, and keeps it in memory. One that couldn't be asked for or didn't come is asked for again when it is needed again, three times at most (M9.1). Until it arrives, and with older PCs, a simple icon stands in. A green dot marks a running app.
-* **Destination display (M8.9):** after `opened` or `focused` the phone compares the foreground icon key or name, then asks the PC to move the foreground window. Another window can match or come forward between those steps. The selector can also appear with multiple displays when the PC offers no window moves. See [W1 and W6](../../research/OPEN_QUESTIONS.md#r9-issues).
+* **Destination display (M8.9, exact since M9.2):** the chosen display goes along with the launch, and the PC moves exactly the window it brought forward. The chooser is only there with **Manage individual windows** on and more than one display.
 * **The PC owns the list.** The phone gets a name and an icon for each approved app and sends back only its ID. There is no file picker and nothing to set up on the phone.
-* A favorite acts on the first tap. The **Apps** list asks before opening an app unless its last status was running. Both paths use `app_launch`, which can start the app if its window has since closed.
+* A favorite acts on the first tap. The **Apps** list asks before opening an app unless it is running. A running row only switches (`start: false`, [M9.2](#window-details-m92)); a favorite may also start the app.
 * Up to four favorites for each PC, saved by the PC's name (`AppSettings.favorites`), so home and Tailscale share them. One that this route doesn't offer is hidden and keeps its place; one that the PC removed is gone.
 * While the PC works on one, no other can be tapped. The result stands in the panel until the next tap.
 * **Lost answer:** after 15 s, or when the connection drops, the phone says that it can't tell. It asks only for the list (`apps_get`) and never sends the launch again.

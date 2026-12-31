@@ -86,37 +86,43 @@ class Programs:
         return self._store_names[app_id] or STORE_NAME
 
 
+Known = dict[int, tuple[str, str, int]]  # path, name and start time of a process
+
+
+def look(hwnd: int, api: Any, dwm: Any, programs: Programs, known: Known, own: int) -> DeskWindow | None:
+    """One window as the list shows it. None: it doesn't belong there, or it is gone."""
+    user32 = api.user32
+    thread, pid = api.thread(hwnd)
+    if pid == own or not is_app_window(hwnd, api, dwm):
+        return None
+    style, minimized = user32.GetWindowLongW(hwnd, GWL_EXSTYLE), bool(user32.IsIconic(hwnd))
+    kind = class_name(hwnd, api)
+    if kind in NOT_LISTED or (style & WS_EX_NOACTIVATE and not style & WS_EX_APPWINDOW):
+        return None
+    if not minimized and _is_empty(hwnd, api):
+        return None
+    if pid not in known:
+        path = api.image_path(pid)
+        known[pid] = path, STORE_NAME if is_frame(path) else programs.name(path), api.started(pid)
+    path, name, started = known[pid]
+    app_id: str | None = ""
+    if is_frame(path):
+        app_id = programs.app_id(hwnd)
+        name = programs.store_name(app_id)
+    state = ("minimized" if minimized else "fullscreen" if is_fullscreen(hwnd, api) is True
+             else "maximized" if user32.IsZoomed(hwnd) else "normal")
+    return DeskWindow(hwnd, path, name, screen_of(hwnd, api), WindowId(hwnd, pid, thread, started, kind),
+                      api.title(hwnd), state, app_id)
+
+
 def scan(api: Any, dwm: Any, programs: Programs, seconds: float, *,
          clock: Callable[[], float] = time.monotonic, own: int | None = None) -> Scan:
     """Every process is looked at once. What fails for one window leaves out only that one."""
     user32, end = api.user32, clock() + seconds
-    own = os.getpid() if own is None else own
-    known: dict[int, tuple[str, str, int]] = {}  # path, name, start time by process
+    own_pid = os.getpid() if own is None else own
+    known: Known = {}
     found: list[DeskWindow] = []
     complete = True
-
-    def look(hwnd: int) -> DeskWindow | None:
-        thread, pid = api.thread(hwnd)
-        if pid == own or not is_app_window(hwnd, api, dwm):
-            return None
-        style, minimized = user32.GetWindowLongW(hwnd, GWL_EXSTYLE), bool(user32.IsIconic(hwnd))
-        kind = class_name(hwnd, api)
-        if kind in NOT_LISTED or (style & WS_EX_NOACTIVATE and not style & WS_EX_APPWINDOW):
-            return None
-        if not minimized and _is_empty(hwnd, api):
-            return None
-        if pid not in known:
-            path = api.image_path(pid)
-            known[pid] = path, STORE_NAME if is_frame(path) else programs.name(path), api.started(pid)
-        path, name, started = known[pid]
-        app_id: str | None = ""
-        if is_frame(path):
-            app_id = programs.app_id(hwnd)
-            name = programs.store_name(app_id)
-        state = ("minimized" if minimized else "fullscreen" if is_fullscreen(hwnd, api) is True
-                 else "maximized" if user32.IsZoomed(hwnd) else "normal")
-        return DeskWindow(hwnd, path, name, screen_of(hwnd, api), WindowId(hwnd, pid, thread, started, kind),
-                          api.title(hwnd), state, app_id)
 
     @api.callback_type  # type: ignore[untyped-decorator, unused-ignore]
     def inspect(hwnd: int, _lparam: int) -> bool:
@@ -125,7 +131,7 @@ def scan(api: Any, dwm: Any, programs: Programs, seconds: float, *,
             complete = False
             return False
         try:
-            window = look(hwnd)
+            window = look(hwnd, api, dwm, programs, known, own_pid)
         except Exception as exc:  # noqa: BLE001 - an error must not leave a callback of Windows
             log.debug("a window can't be read: %s", type(exc).__name__)
             complete, window = False, None
