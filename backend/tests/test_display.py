@@ -710,7 +710,7 @@ async def test_lock_follows_and_ends_with_its_display(make_server: ServerFactory
         await asyncio.sleep(0.15)
         assert desk.lists == before  # no lock: nothing is checked
         await ask(ws, type="focus_display", id="mock-tv", lock=True)
-        watcher = srv._lock_task
+        watcher = srv.in_control.lock_task
         assert watcher is not None
         warps = [e for e in mock(srv).events if e[0] == "warp"]
 
@@ -727,15 +727,15 @@ async def test_lock_follows_and_ends_with_its_display(make_server: ServerFactory
         assert [e for e in mock(srv).events if e[0] == "warp"] == warps  # the cursor isn't moved
         desk.desk = [d for d in desk.desk if d.id != "mock-tv"]
         assert (await pushed())["locked"] is None
-        assert mock(srv).lock is None and srv._lock_task is None
+        assert mock(srv).lock is None and srv.in_control.lock_task is None
         await asyncio.wait_for(watcher, 1)
 
         await ask(ws, type="focus_display", id="mock-main", lock=True)
-        watcher = srv._lock_task
+        watcher = srv.in_control.lock_task
         assert watcher is not None
     with pytest.raises(asyncio.CancelledError):  # disconnected
         await asyncio.wait_for(watcher, 5)
-    assert srv._lock_task is None
+    assert srv.in_control is None and mock(srv).lock is None
 
 
 async def test_flood_of_requests_is_bounded(make_server: ServerFactory) -> None:
@@ -758,7 +758,7 @@ async def test_flood_of_requests_is_bounded(make_server: ServerFactory) -> None:
                 assert reply["type"] == "error"
                 refused += 1
             assert refused == 100 - server_mod.MAX_BACKGROUND
-            assert len(srv._bg) <= server_mod.MAX_BACKGROUND
+            assert srv.in_control.waiting <= server_mod.MAX_BACKGROUND
             assert ("click", "left", 1) in mock(srv).events
     finally:
         release.set()

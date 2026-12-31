@@ -73,10 +73,12 @@ fun QuickControlsDock(
     val keyboard: @Composable (Modifier) -> Unit = { group ->
         val badge = connected && keyboardHint && !isKeyboardOpen
         Box(group) {
-            ButtonGroup(Modifier.fillMaxWidth(), height) {
-                GroupButton("Keyboard", Glyphs.Keyboard, Modifier.weight(1f).testTag("btn_keyboard")
-                    .semantics { if (badge) stateDescription = "PC text field focused" }, keyboardEnabled && !blocked,
-                    chosen = isKeyboardOpen) { onToggleKeyboard(); true }
+            OnThisPhone {
+                ButtonGroup(Modifier.fillMaxWidth(), height) {
+                    GroupButton("Keyboard", Glyphs.Keyboard, Modifier.weight(1f).testTag("btn_keyboard")
+                        .semantics { if (badge) stateDescription = "PC text field focused" }, keyboardEnabled && !blocked,
+                        chosen = isKeyboardOpen) { onToggleKeyboard(); true }
+                }
             }
             if (badge) Box(Modifier.align(Alignment.TopEnd).padding(10.dp).size(8.dp)
                 .background(HintDot, CircleShape).testTag("keyboard_hint_badge"))

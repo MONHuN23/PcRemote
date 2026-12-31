@@ -130,7 +130,7 @@ internal fun DisplaySheet(
 
             var expanded by rememberSaveable(short) { mutableStateOf(!short) }
             val map = expanded && several
-            if (setup.offered) ProfilesEntry(setup, onProfiles)
+            if (setup.offered) OnThisPhone { ProfilesEntry(setup, onProfiles) }
             Hint(if (map) "Tap a row to select. Tap the map to move the cursor." else "Tap a row to select. Jump moves the cursor.",
                 "display_helper_text")
             if (map) DisplayMap(
@@ -173,12 +173,14 @@ internal fun DisplaySheet(
             SetupActions(state, setup, state.displays.firstOrNull { it.id == selectedId }) { action, id ->
                 if (onSwitch(action, id)) tick()
             }
-            Grid(2, buildList {
-                if (several) add {
-                    LinkButton(if (expanded) "Hide layout" else "Show layout", it.testTag("display_layout_toggle")) { expanded = !expanded }
-                }
-                add { LinkButton("Window controls", it.testTag("display_windows"), click = onWindows) }
-            })
+            OnThisPhone {
+                Grid(2, buildList {
+                    if (several) add {
+                        LinkButton(if (expanded) "Hide layout" else "Show layout", it.testTag("display_layout_toggle")) { expanded = !expanded }
+                    }
+                    add { LinkButton("Window controls", it.testTag("display_windows"), click = onWindows) }
+                })
+            }
         }
     }
 

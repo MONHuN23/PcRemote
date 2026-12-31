@@ -18,7 +18,7 @@
 | [R8 · Remote access](../research/REMOTE_ACCESS_RESEARCH.md) | Tailscale, local and remote wake, sign-in limits and development sessions (Hungarian) | Both |
 | [R8 · Open issues and validation](../research/OPEN_QUESTIONS.md#r8) | Source findings and device checks for the [M8 candidates](../IMPLEMENTATION_PLAN.md#m8) | Both |
 | [R9 · Window management and TCL inputs](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md) | [Shared window actions](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#windows), [HDMI and Home](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#tv), power and timer feasibility (Hungarian). [M9 tasks](../IMPLEMENTATION_PLAN.md#m9) and [open findings and checks](../research/OPEN_QUESTIONS.md#r9) | Both |
-| [R9 · Connection controls](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#connections) | Forget PC (built in M9.6), three attempts with Cancel and [two phones taking turns](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#turns) (Hungarian). [M9.6–M9.8](../IMPLEMENTATION_PLAN.md#m96) and [R9-C checks](../research/OPEN_QUESTIONS.md#r9-c) | Both |
+| [R9 · Connection controls](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#connections) | Forget PC (built in M9.6), three attempts with Cancel (M9.7) and [two phones taking turns](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#turns) (Hungarian). [M9.6–M9.8](../IMPLEMENTATION_PLAN.md#m96) and [R9-C checks](../research/OPEN_QUESTIONS.md#r9-c) | Both |
 
 ---
 
@@ -30,6 +30,7 @@
 | [backend/protocol.md](backend/protocol.md) | `config.py`, `protocol.py` | Config file (`config.json`, **no database**), PIN generation, message dataclasses, validation rules, error codes |
 | [backend/input.md](backend/input.md) | `input_backend.py`, `win32_input.py`, `win32_keys.py`, `ballistics.py`, optional `precision_uia.py` | `InputBackend` protocol, `LoggingMockInputController`, Win32 `SendInput` structs, DPI & `absolute_delta`, Unicode/surrogates, atomic shortcuts, 3-zone velocity curve |
 | [backend/networking.md](backend/networking.md) | `server.py`, `auth_throttle.py`, `net_policy.py`, `discovery.py`, optional `tray.py` | WebSocket server (`TCP_NODELAY`, `/health`, `Origin` reject, PIN auth, takeover `4002`, `release_all()`), UDP `9877` discovery, optional `--tray` |
+| [backend/two-phones.md](backend/two-phones.md) | `turns.py`, `sessions.py`, `gui_phones.py` | M9.8 two phones connected, one in control at a time: who may stay, when a turn ends, late frames (`share_id`, `turns`, `control`, `turn_ack`, `4003`) |
 | [backend/desktop.md](backend/desktop.md) | `gui.py`, `gui_window.py`, `gui_page.py`, `gui_remote.py`, `gui_timer.py`, `gui_apps.py`, `gui_profiles.py`, `gui_profile_view.py`, `desktop.py`, `single_instance.py`, `autostart.py`, `app_icon.py`, `tray.py` | Desktop window (status, IP, PIN, settings switches), hide-to-tray, single instance, Start with Windows |
 | [backend/focus.md](backend/focus.md) | `focus_rules.py`, `focus.py`, `win32_focus.py` | Text-field focus detection (UI Automation + caret) and the M5.1 smart rules (click inside the field / address-bar shortcut = `"open"`, script focus = `"hint"`; Off / Manual / Smart modes) behind the `focus` message |
 | [backend/media.md](backend/media.md) | `media.py`, `win32_media.py`, `browser_tabs.py`, `win32_tab_list.py`, `fullscreen_button.py`, `fullscreen_flow.py`, `win32_page.py` | Browser/app video control (play/pause, ±15 s, next/previous) through Windows media sessions (`media_session` / `media_state`); Jump to a browser tab with sound (`media_tabs`) |
@@ -73,6 +74,7 @@ PcRemote is intentionally a **stateless, single-user home utility with no databa
 | Implement Win32 `SendInput`, scroll, Unicode, or shortcuts | [backend/input.md](backend/input.md) |
 | Tune the 3-zone adaptive pointer curve | [backend/input.md](backend/input.md) |
 | Implement WebSocket lifecycle, auth, takeover, or UDP discovery | [backend/networking.md](backend/networking.md) |
+| Change who may be connected or in control, or add a message a phone can send | [backend/two-phones.md](backend/two-phones.md) |
 | Change who may connect over Tailscale, or what they may do there | [backend/networking.md](backend/networking.md#remote-route-m83), [frontend/networking.md](frontend/networking.md#remote-route-m83) |
 | Build `PcRemote.exe` or publish a release | [backend/release.md](backend/release.md) |
 | Build Android WebSocket client or mock transport | [frontend/networking.md](frontend/networking.md) |

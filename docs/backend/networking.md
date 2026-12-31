@@ -10,7 +10,7 @@ Built on `websockets >= 14.0` using the modern `websockets.asyncio.server.serve`
 
 ### Class & Methods (`PcRemoteServer`)
 * `__init__(config: ServerConfig, input_backend: InputBackend, ballistics: PointerBallistics | None = None, *, hostname=None, auth_timeout=10.0, auth_fail_delay=0.5, max_auth_attempts=3, throttle=None)` — `ballistics` defaults to `PointerBallistics.from_config(config.ballistics)`; raises `ValueError` if auth is enabled with an empty PIN. The keyword-only knobs exist so tests run fast.
-* `port` property — the actually bound TCP port (tests use `ws_port=0`). `active` — the current authenticated `ServerConnection` or `None`. `sensitivity` — session gain multiplier set by `config` messages.
+* `port` property — the actually bound TCP port (tests use `ws_port=0`). `sessions` — the logged-in phones, one or two. `active` — the `ServerConnection` of the one in control (or that was it last) or `None`. `sensitivity` — its gain multiplier, set by `config` messages.
 * `async start() -> None` / `async stop() -> None`
 * `process_request(connection, request)` — Note: **modern `websockets` 14+ signature** `(connection, request)`:
   * `GET /health` → returns `200 OK` JSON (`{"status": "ok", "app": "pcremote", "version": 1, "hostname": ...}`).
@@ -21,9 +21,9 @@ Built on `websockets >= 14.0` using the modern `websockets.asyncio.server.serve`
   1. Immediately set `sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)` on the underlying TCP socket.
   2. Send `hello` (`version`, `hostname`, `auth_required`).
   3. If `auth_required` is `false`, immediately send `auth_ok`; otherwise wait up to `10s` for `auth` (max 3 attempts; wrong PIN waits `500 ms`, sends `error(AUTH_FAILED)`, and the third one closes with `4001`).
-  4. **Clean Session Takeover:** If another authenticated session is active, call `input_backend.release_all()`, close the old socket with code `4002` (`"REPLACED_BY_NEW_SESSION"`), and promote this connection.
+  4. **Clean Session Takeover** (unless [two phones take turns](two-phones.md)): If another authenticated session is active, call `input_backend.release_all()`, close the old socket with code `4002` (`"REPLACED_BY_NEW_SESSION"`), and promote this connection.
   5. Dispatch loop: parse JSON via `parse_client_message`, return `error` on `INVALID_JSON` / `UNKNOWN_TYPE` / `INVALID_PAYLOAD` **without** disconnecting authenticated clients.
-  6. `finally:` block (always runs on disconnect, error, or takeover): if this connection is still the active session, call `input_backend.release_all()` and `ballistics.reset()`.
+  6. `finally:` block (always runs on disconnect, error, or takeover): if this connection is still logged in, end its `Session`: release what it holds (`input_backend.release_all()` if it has the turn or had it last, so always with one phone) and `ballistics.reset()`.
 
 ### Implementation notes (M2.6)
 * `set_tcp_nodelay(connection)` (module function) is called first in the handler, before `hello`.

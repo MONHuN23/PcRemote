@@ -8,6 +8,7 @@ import com.pcremote.client.protocol.AppResultMessage
 import com.pcremote.client.protocol.AppsStateMessage
 import com.pcremote.client.protocol.AuthOkMessage
 import com.pcremote.client.protocol.ClientMessage
+import com.pcremote.client.protocol.ControlMessage
 import com.pcremote.client.protocol.DisplaySetupMessage
 import com.pcremote.client.protocol.DisplaysMessage
 import com.pcremote.client.protocol.ErrorMessage
@@ -28,8 +29,10 @@ import com.pcremote.client.protocol.ScrollMessage
 import com.pcremote.client.protocol.ServerMessage
 import com.pcremote.client.protocol.TimerAction
 import com.pcremote.client.protocol.TimerStateMessage
+import com.pcremote.client.protocol.TurnAckMessage
 import com.pcremote.client.protocol.WindowsStateMessage
 import com.pcremote.client.protocol.bounded
+import com.pcremote.client.protocol.isAction
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,6 +54,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.net.InetAddress
 import java.net.Proxy
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
 
@@ -67,6 +71,8 @@ class OkHttpWebSocketTransport(
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val vpn: VpnAccess = VpnAccess { null },
     private val remoteConnector: (VpnLink) -> WebSocketConnector = { defaultConnector(remoteOkHttpClient(it)) },
+    /** The same for all connections of this running app, so that the PC never takes it for two phones. */
+    private val shareId: String = SHARE_ID,
 ) : RemoteTransport {
 
     private val lock = Any()
@@ -104,6 +110,9 @@ class OkHttpWebSocketTransport(
     /** When the unanswered ping was sent; null = none outstanding. */
     private var pingSentAtMs: Long? = null
     private var pingJob: Job? = null
+
+    /** The number of the last turn, this phone's or the other's. */
+    private var lastTurn: Long = 0L
 
     override fun connect(host: String, port: Int, pin: String?, remote: RemoteTarget?) =
         dial(host, port, pin, remote, firstAttempt = 1)
@@ -158,7 +167,7 @@ class OkHttpWebSocketTransport(
             }
             jsonPayload = ProtocolJson.encodeToString(
                 ClientMessage.serializer(),
-                AuthMessage(pin = pin, clientName = clientName),
+                AuthMessage(pin, clientName, shareId),
             )
         }
 
@@ -276,19 +285,20 @@ class OkHttpWebSocketTransport(
     }
 
     override fun send(message: ClientMessage, expectedSession: String?): Boolean {
-        val socket = synchronized(lock) {
+        val encoded = ProtocolJson.encodeToString(ClientMessage.serializer(), message)
+        // Queued under the lock: an action can't slip in behind the answer to a turn that came in between.
+        synchronized(lock) {
             val state = _connectionState.value
             if (expectedSession != null && (state as? ConnectionState.Connected)?.sessionId != expectedSession) return false
             if (state !is ConnectionState.Connected) return false
+            if (state.turns?.busy == true && message.isAction) return false
             // The PC stopped answering. Old movement is worthless later, so don't queue it.
             // Everything else (releases, clicks, keys, text) still goes out.
             if ((message is MoveMessage || message is ScrollMessage) &&
                 pingSentAtMs?.let { clockMs() - it > STALE_AFTER_MS } == true
             ) return true
-            activeSocket ?: return false
+            return activeSocket?.send(encoded) == true
         }
-        val encoded = ProtocolJson.encodeToString(ClientMessage.serializer(), message)
-        return socket.send(encoded)
     }
 
     private fun open(host: String, port: Int, gen: Long) {
@@ -487,7 +497,7 @@ class OkHttpWebSocketTransport(
                             _connectionState.value = ConnectionState.Authenticating(msg.hostname, attempt)
                             authPayloadToSend = ProtocolJson.encodeToString(
                                 ClientMessage.serializer(),
-                                AuthMessage(pin = targetPin!!, clientName = clientName),
+                                AuthMessage(targetPin!!, clientName, shareId),
                             )
                         } else {
                             reconnectHalted = true
@@ -528,6 +538,7 @@ class OkHttpWebSocketTransport(
                         reconnectHalted = false
                         wasConnected = true
                         targetRemote = targetRemote?.copy(hostname = currentHostname)
+                        lastTurn = msg.turns?.turn ?: 0L
                         _connectionState.value = ConnectionState.Connected(
                             hostname = currentHostname,
                             sessionId = msg.sessionId,
@@ -540,11 +551,24 @@ class OkHttpWebSocketTransport(
                             displaySetup = msg.displaySetup,
                             windows = msg.windows,
                             cursor = msg.cursor,
+                            turns = msg.turns?.let { Turns(busy = it.state == TURN_BUSY) },
                         )
                         startPingLocked(webSocket)
                     }
 
                     is PongMessage -> pingSentAtMs = null
+
+                    is ControlMessage -> {
+                        val state = _connectionState.value as? ConnectionState.Connected ?: return
+                        val turns = state.turns ?: return
+                        webSocket.send(ProtocolJson.encodeToString(ClientMessage.serializer(), TurnAckMessage(msg.turn)))
+                        // A turn that isn't ours was the other phone's, even if it is over by now.
+                        val lost = msg.turn > lastTurn && msg.state != TURN_YOURS
+                        lastTurn = maxOf(lastTurn, msg.turn)
+                        _connectionState.value = state.copy(
+                            turns = Turns(busy = msg.state == TURN_BUSY, lost = turns.lost + if (lost) 1 else 0),
+                        )
+                    }
 
                     is ClipboardResultMessage, is FocusMessage, is MediaStateMessage,
                     is MediaTabsMessage, is DisplaysMessage, is PowerResultMessage, is LockStateMessage,
@@ -598,11 +622,12 @@ class OkHttpWebSocketTransport(
                         )
                     }
 
-                    ProtocolConstants.CLOSE_SESSION_REPLACED -> {
+                    ProtocolConstants.CLOSE_SESSION_REPLACED, ProtocolConstants.CLOSE_TWO_PHONES -> {
                         reconnectHalted = true
                         reconnectJob?.cancel()
                         reconnectJob = null
-                        _connectionState.value = ConnectionState.ReplacedElsewhere
+                        _connectionState.value = if (code == ProtocolConstants.CLOSE_TWO_PHONES) ConnectionState.TwoPhones
+                            else ConnectionState.ReplacedElsewhere
                     }
 
                     else -> {
@@ -647,6 +672,11 @@ class OkHttpWebSocketTransport(
 
         /** Far above anything a real PC sends. */
         const val MAX_MESSAGE_CHARS = 262_144
+
+        /** Made new with every start of the app, and never saved. */
+        private val SHARE_ID = UUID.randomUUID().toString()
+        private const val TURN_YOURS = "yours"
+        private const val TURN_BUSY = "busy"
 
         fun defaultClientName(): String {
             return try {

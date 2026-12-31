@@ -99,7 +99,7 @@ private fun PcStatus(
             is ConnectionState.Connected -> Icons.Default.CheckCircle
             is ConnectionState.PinRequired -> Icons.Default.Lock
             is ConnectionState.NoPinConfirmation -> Icons.Default.LockOpen
-            ConnectionState.ReplacedElsewhere -> Icons.Default.DevicesOther
+            ConnectionState.ReplacedElsewhere, ConnectionState.TwoPhones -> Icons.Default.DevicesOther
             ConnectionState.Disconnected, ConnectionState.Unreachable, is ConnectionState.RouteFailed -> Icons.Default.LinkOff
             else -> Icons.Default.Sync
         }, null, Modifier.size(20.dp), tint = TextPrimary)

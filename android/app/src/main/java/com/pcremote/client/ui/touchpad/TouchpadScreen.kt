@@ -42,6 +42,7 @@ import com.pcremote.client.ui.display.pointerPlace
 import com.pcremote.client.ui.display.rememberPointer
 import com.pcremote.client.ui.media.*
 import com.pcremote.client.ui.connection.AttemptCard
+import com.pcremote.client.ui.connection.BusyNotice
 import com.pcremote.client.ui.connection.ConnectionNotice
 import com.pcremote.client.ui.connection.hasNotice
 import com.pcremote.client.ui.power.*
@@ -98,12 +99,13 @@ fun TouchpadScreen(
     val stage = uiState.power.stage
     // A PC that is locked or going off counts as gone, even if the connection still lives.
     val session = (uiState.connectionState as? ConnectionState.Connected)?.sessionId.takeIf { stage == null }
+    val turns = LocalTurns.current
     val overlays = listOf(
         uiState.isKeyboardSheetOpen, uiState.isSettingsSheetOpen, uiState.isConnectionSheetOpen,
         uiState.isMediaSheetOpen, uiState.isDisplaySheetOpen, uiState.isControlsSheetOpen,
     )
     val gestureProcessor = remember(
-        displayMetrics.xdpi, displayMetrics.ydpi, uiState.dragLockEnabled, uiState.gestures, session, overlays,
+        displayMetrics.xdpi, displayMetrics.ydpi, uiState.dragLockEnabled, uiState.gestures, session, overlays, turns.lost,
     ) {
         GestureProcessor(displayMetrics.xdpi, displayMetrics.ydpi, uiState.dragLockEnabled, uiState.gestures)
     }
@@ -111,7 +113,7 @@ fun TouchpadScreen(
     val currentHapticsEnabled by rememberUpdatedState(uiState.hapticsEnabled)
     val keyboard by rememberUpdatedState(onToggleKeyboard)
     val mediaCommand by rememberUpdatedState(onMediaCommand)
-    var seekPending by remember(session, overlays) { mutableStateOf(false) }
+    var seekPending by remember(session, overlays, turns.lost) { mutableStateOf(false) }
     fun unavailable() {
         feedback("Seek unavailable for this player")
     }
@@ -351,7 +353,9 @@ fun TouchpadScreen(
 
                     // An open panel leaves the pad too little room.
                     val noticed = session == null && stage == null && !panelOpen && uiState.connectionState.hasNotice
+                    val busy = turns.busy && session != null
                     val hint = when {
+                        busy -> null
                         locked -> "Dragging · tap to drop"
                         isDraggingVisual -> "Dragging"
                         stage != null -> null
@@ -363,13 +367,14 @@ fun TouchpadScreen(
                     if (hint != null) Text(hint, Modifier.align(Alignment.Center).testTag("touchpad_hint")
                         .semantics { liveRegion = LiveRegionMode.Polite },
                         color = if (isDraggingVisual) TextPrimary else TextSecondary, style = Section)
-                    else if (panelOpen && cards.open == null && stage == null) Text("Touchpad", Modifier.align(Alignment.Center)
+                    else if (panelOpen && cards.open == null && stage == null && !busy) Text("Touchpad", Modifier.align(Alignment.Center)
                         .clearAndSetSemantics {}, color = PadLabel, style = Body)
 
                     if (stage != null) PowerNotice(stage, if (uiState.connectionState.attempt == null) null else ({
                         AttemptCard(uiState.connectionState, uiState.onRemote, onDisconnect)
                     }), onReconnect)
                     else if (noticed) ConnectionNotice(uiState, onReconnect, onDisconnect, onOpenConnectionSheet, onConnectToHost)
+                    else if (busy) BusyNotice(brief = panelOpen, atTop = single && !uiState.isMediaSheetOpen) // the others lie over the pad there
 
                     val inPad = Modifier.align(Alignment.BottomCenter).padding(8.dp)
                     if (session != null && !panelOpen) {
@@ -428,8 +433,10 @@ fun TouchpadScreen(
         if (uiState.power.menuOpen && power.isNotEmpty()) {
             val timer = uiState.timer
             PowerMenu(power, barHeight, onPower, onTogglePower, if (timer.actions.isNullOrEmpty()) null else ({
-                Entry("Sleep timer", if (timer.running == null || timer.stale) "" else timerDetail(timer, timerClock), Glyphs.Timer, "power_timer",
-                    flat = true, click = onOpenTimer)
+                OnThisPhone {
+                    Entry("Sleep timer", if (timer.running == null || timer.stale) "" else timerDetail(timer, timerClock), Glyphs.Timer,
+                        "power_timer", flat = true, click = onOpenTimer)
+                }
             }))
         }
     }

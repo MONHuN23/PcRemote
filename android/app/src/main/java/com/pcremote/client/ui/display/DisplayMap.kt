@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pcremote.client.protocol.CursorMessage
 import com.pcremote.client.protocol.DisplayInfo
+import com.pcremote.client.ui.canAct
 import com.pcremote.client.ui.theme.*
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -62,6 +63,7 @@ internal fun DisplayMap(
     val currentOnRename by rememberUpdatedState(onRename)
     val currentCursor by rememberUpdatedState(cursor)
     val canRename = displays.any { it.canRename }
+    val usable by rememberUpdatedState(canAct())
     val selectedIndex = displays.indexOfFirst { it.id == selectedId }
     val arrowOn by remember { derivedStateOf { pointerPlace(currentCursor(), currentDisplays)?.index } }
     val arrow = rememberPointer()
@@ -85,7 +87,7 @@ internal fun DisplayMap(
                 return currentDisplays.getOrNull(rects.indexOfFirst { it.contains(pos) })
             }
             detectTapGestures(
-                onTap = { pos -> displayAt(pos)?.let { currentOnTap(it.id) } },
+                onTap = { pos -> displayAt(pos)?.let { if (usable) currentOnTap(it.id) } },
                 onLongPress = if (canRename) {
                     { pos -> displayAt(pos)?.takeIf { it.canRename }?.let { currentOnRename(it.id) } }
                 } else {
@@ -101,6 +103,7 @@ internal fun DisplayMap(
                 selected = isSelected
                 role = Role.Button
                 if (isLocked) stateDescription = "Locked"
+                if (!usable) disabled()
                 onClick(label = "Select and jump to ${display.label}") {
                     onTap(display.id)
                     true

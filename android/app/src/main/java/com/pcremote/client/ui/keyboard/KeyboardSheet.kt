@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.pcremote.client.data.KeyboardShortcut
+import com.pcremote.client.data.transport.Turns
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.ProtocolConstants
@@ -91,6 +92,9 @@ const val LIVE_SENTINEL: String = "\u200B"
 // Release triggers a tap unless a hold already started.
 private const val KEY_REPEAT_INITIAL_DELAY_MS = 350L
 private const val KEY_REPEAT_INTERVAL_MS = 50L
+
+/** A turn lasts longer than this, so one that is lost sooner after Send was the other phone's already. */
+private const val SEND_MAY_BE_LOST_MS = 1000L
 
 // The repeat only stops when the finger lifts, or drifts this many touch slops away
 // from where it came down (a swipe to scroll the key strip). Merely leaving the
@@ -180,6 +184,26 @@ fun KeyboardSheet(
     var pendingTransfer by remember { mutableStateOf<Boolean?>(null) }
     var notice by remember(sessionId) { mutableStateOf<String?>(null) }
     var lifecycleEpoch by remember { mutableStateOf(0) }
+    val turns = LocalTurns.current
+    /** Sent a moment ago. If the other phone was faster, the PC never typed it, and it comes back. */
+    var justSent by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(justSent) {
+        delay(SEND_MAY_BE_LOST_MS)
+        justSent = null
+    }
+    LaunchedEffect(turns) {
+        val lost = justSent
+        justSent = null
+        pendingTransfer = null
+        preview = ""
+        live = LiveInput()
+        notice = null
+        if (lost != null && smartText.isEmpty()) {
+            smartText = lost
+            notice = "$OTHER_PHONE · draft kept"
+            onDraftChange(true)
+        }
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         preview = ""
         live = LiveInput()
@@ -228,7 +252,7 @@ fun KeyboardSheet(
 
     fun emitWithHaptic(message: ClientMessage, withHaptic: Boolean = true): Boolean {
         if (blocked || !currentOnSendMessage(message)) {
-            notice = "Disconnected · reconnect to send"
+            notice = if (turns.busy) "$OTHER_PHONE · not sent" else "Disconnected · reconnect to send"
             preview = ""
             live = LiveInput()
             return false
@@ -247,13 +271,14 @@ fun KeyboardSheet(
         for (chunk in chunkTextForWire(text)) {
             if (!emitWithHaptic(TextMessage(chunk), false)) {
                 smartText = text.drop(sent)
-                notice = if (sent == 0) "Disconnected · draft kept"
+                notice = if (sent == 0) "${if (turns.busy) OTHER_PHONE else "Disconnected"} · draft kept"
                     else "Part queued · unsent text kept"
                 return
             }
             sent += chunk.length
         }
         smartText = ""
+        justSent = text.ifEmpty { null }
         if (sendWithEnter && !emitWithHaptic(KeyMessage("enter"), false)) {
             notice = "Enter failed · tap Send for Enter only"
             onDraftChange(true)
@@ -285,7 +310,7 @@ fun KeyboardSheet(
         val cover = LocalPanelCover.current
         DisposableEffect(cover) { onDispose { cover(0) } }
         val option: @Composable () -> Unit = {
-            if (isLiveMode) {
+            if (isLiveMode) OnThisPhone {
                 ActionTile(
                     if (hidden) "Show" else "Hide",
                     Modifier.testTag("hide_preview"),
@@ -387,7 +412,7 @@ fun KeyboardSheet(
                         if (modes > width) {
                             var open by remember { mutableStateOf(false) }
                             Box(Modifier.weight(1f)) {
-                                ActionTile(if (isLiveMode) "Live" else "Smart") { open = true }
+                                OnThisPhone { ActionTile(if (isLiveMode) "Live" else "Smart") { open = true } }
                                 ChoiceMenu(open, { open = false }) {
                                     ChoiceRow("Smart", !isLiveMode) { isLiveMode = false; notice = null; open = false }
                                     ChoiceRow("Live", isLiveMode) { isLiveMode = true; notice = null; open = false }
@@ -413,13 +438,15 @@ fun KeyboardSheet(
                             Spacer(Modifier.weight(1f))
                         }
                         if (!overflow) option()
-                        ActionTile(
-                            name = "Close",
-                            modifier = Modifier.testTag("btn_close_keyboard"),
-                            icon = Glyphs.Close,
-                            flat = true,
-                            click = onClose,
-                        )
+                        OnThisPhone {
+                            ActionTile(
+                                name = "Close",
+                                modifier = Modifier.testTag("btn_close_keyboard"),
+                                icon = Glyphs.Close,
+                                flat = true,
+                                click = onClose,
+                            )
+                        }
                     }
                     if (overflow) {
                         Row(
@@ -725,10 +752,11 @@ private fun PcEditBarItem(
 
 internal fun Modifier.keyRepeatPointerInput(
     repeatable: Boolean,
+    turns: Turns,
     onPressedChange: State<(Boolean) -> Unit>,
     onTrigger: State<(isRepeat: Boolean) -> Boolean>,
-): Modifier = this.pointerInput(repeatable) {
-    coroutineScope {
+): Modifier = this.pointerInput(repeatable, turns) {
+    if (!turns.busy) coroutineScope {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             down.consume()
@@ -780,6 +808,7 @@ private fun ShortcutPill(
     onTrigger: (isRepeat: Boolean) -> Boolean,
 ) {
     val shape = RoundedCornerShape(10.dp)
+    val turns = LocalTurns.current
     val currentOnTrigger = rememberUpdatedState(onTrigger)
     var isPressed by remember { mutableStateOf(false) }
     val currentOnPressedChange = rememberUpdatedState<(Boolean) -> Unit> { isPressed = it }
@@ -787,16 +816,19 @@ private fun ShortcutPill(
     Column(
         modifier = modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .alpha(if (turns.busy) DISABLED_ALPHA else 1f)
             .clip(shape)
             .background(if (isPressed) Selected else Color.Transparent, shape)
             .testTag("key_${shortcut.name.lowercase()}")
             .clearAndSetSemantics {
                 role = Role.Button
                 contentDescription = shortcut.spokenLabel
+                if (turns.busy) disabled()
                 onClick { currentOnTrigger.value(false) }
             }
             .keyRepeatPointerInput(
                 repeatable = shortcut.repeatable,
+                turns = turns,
                 onPressedChange = currentOnPressedChange,
                 onTrigger = currentOnTrigger,
             )

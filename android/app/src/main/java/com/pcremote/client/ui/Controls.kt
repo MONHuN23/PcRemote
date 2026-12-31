@@ -50,6 +50,7 @@ internal fun ActionTile(
     iconTint: Color? = null, iconSize: Dp = 24.dp,
     click: () -> Unit,
 ) {
+    val usable = canAct(enabled)
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
@@ -64,14 +65,14 @@ internal fun ActionTile(
         chosen == true -> OnSelectedBlue
         else -> ink
     }
-    Row(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).alpha(if (enabled) 1f else DISABLED_ALPHA)
+    Row(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).alpha(if (usable) 1f else DISABLED_ALPHA)
         .background(color, shape)
         .then(if (outlined) Modifier.border(1.dp, CardEdge, shape) else Modifier)
         .then(if (focused) Modifier.border(2.dp, if (primary) OnAccent else AccentBlue, shape) else Modifier)
         .semantics {
             if (name != label) contentDescription = name
             if (chosen != null) selected = chosen
-        }.clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = click)
+        }.clickable(source, indication = null, enabled = usable, role = Role.Button, onClick = click)
         .padding(horizontal = if (label == null) 0.dp else padding),
         Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
         if (icon != null) Icon(icon, null, Modifier.size(iconSize),
@@ -108,6 +109,7 @@ internal val ConnectionState.status get() = when (this) {
     is ConnectionState.PinRequired -> "PIN required"
     is ConnectionState.NoPinConfirmation -> "PIN is off"
     ConnectionState.ReplacedElsewhere -> "Connected elsewhere"
+    ConnectionState.TwoPhones -> "Two phones connected"
     is ConnectionState.RouteFailed -> problem.title
     ConnectionState.Disconnected -> "Disconnected"
 }
@@ -132,7 +134,7 @@ internal fun ConnectionStatus(state: ConnectionState, label: String = state.stat
     color: Color? = null) {
     val ink = color ?: when (state) {
         is ConnectionState.Connected -> StatusConnectedColor
-        ConnectionState.ReplacedElsewhere, is ConnectionState.RouteFailed -> StatusErrorColor
+        ConnectionState.ReplacedElsewhere, ConnectionState.TwoPhones, is ConnectionState.RouteFailed -> StatusErrorColor
         ConnectionState.Disconnected, ConnectionState.Unreachable -> TextSecondary
         else -> StatusConnectingColor
     }

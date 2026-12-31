@@ -1,6 +1,6 @@
 package com.pcremote.client
 
-import com.pcremote.client.protocol.DisplaySetupMessage
+import com.pcremote.client.protocol.*
 import com.pcremote.client.protocol.SetDisplayConfigMessage
 import com.pcremote.client.protocol.DisplayProfileDeleteMessage
 import com.pcremote.client.protocol.DisplayProfileSaveMessage
@@ -324,6 +324,7 @@ class ProtocolTest {
         assertEquals(9877, ProtocolConstants.DEFAULT_DISCOVERY_PORT)
         assertEquals(4001, ProtocolConstants.CLOSE_AUTH_FAILED)
         assertEquals(4002, ProtocolConstants.CLOSE_SESSION_REPLACED)
+        assertEquals(4003, ProtocolConstants.CLOSE_TWO_PHONES)
         assertEquals(1024, ProtocolConstants.MAX_TEXT_LENGTH)
         assertTrue(ProtocolConstants.ALLOWED_KEYS.containsAll(listOf("enter", "escape", "browser_back", "f12", "plus", "minus", "a", "z", "0", "9")))
         assertEquals(67, ProtocolConstants.ALLOWED_KEYS.size)
@@ -387,5 +388,38 @@ class ProtocolTest {
         assertEquals(listOf(false, true), setup.profiles.map { it.ready })
         assertEquals(DisplaySetupMessage("d2", false, "unavailable"),
             read("""{"type":"display_setup","request_id":"d2","available":false,"result":"unavailable","revision":"","targets":[],"profiles":[]}"""))
+    }
+
+    @Test
+    fun turns_areSentAndReadAsTheContractSays() {
+        fun json(message: ClientMessage) = ProtocolJson.encodeToString(ClientMessage.serializer(), message)
+        fun read(json: String) = ProtocolJson.decodeFromString(ServerMessage.serializer(), json)
+        assertJsonEquals("""{"type":"auth","pin":"4829","client_name":"Pixel 9","share_id":"3f1c9a52-7d1e"}""",
+            json(AuthMessage("4829", "Pixel 9", "3f1c9a52-7d1e")))
+        assertJsonEquals("""{"type":"turn_ack","turn":7}""", json(TurnAckMessage(7)))
+        assertEquals(null, (read("""{"type":"auth_ok","session_id":"s"}""") as AuthOkMessage).turns)
+        assertEquals(TurnInfo("free", 7),
+            (read("""{"type":"auth_ok","session_id":"s","turns":{"state":"free","turn":7}}""") as AuthOkMessage).turns)
+        assertEquals(ControlMessage("busy", 8), read("""{"type":"control","state":"busy","turn":8}"""))
+    }
+
+    /** CONTEXT.md §6.4 item 22. */
+    @Test
+    fun turns_onlyWhatTouchesThePcIsAnAction() {
+        for (passive in listOf(AuthMessage("1"), TurnAckMessage(1), PingMessage(1), ConfigMessage(1f), CursorWatchMessage(true),
+            GetDisplaysMessage, DisplaySetupGetMessage("r"), TimerGetMessage("r"), AppsGetMessage("r"), WindowsGetMessage("r"),
+            IconGetMessage("r", "k"), ConfirmDisplayChangeMessage(true), MouseButtonMessage(MouseButton.LEFT, MouseAction.UP),
+            MediaSessionMessage(MediaSessionAction.QUERY), MediaSessionMessage(MediaSessionAction.LIST_TABS))) {
+            assertFalse("$passive", passive.isAction)
+        }
+        for (action in listOf(MoveMessage(1f, 0f, 8), ClickMessage(MouseButton.LEFT), ScrollMessage(0f, 1f), TextMessage("a"), KeyMessage("a"),
+            MouseButtonMessage(MouseButton.LEFT, MouseAction.DOWN), MediaMessage(MediaAction.VOLUME_UP),
+            MediaSessionMessage(MediaSessionAction.PLAY_PAUSE), FocusDisplayMessage("d"), SetDisplayConfigMessage("extend_all"),
+            DisplayProfileSaveMessage("r", "v", "Desk"), DisplayProfileDeleteMessage("r", "desk"), RenameDisplayMessage("d", "TV"),
+            SetBrightnessMessage("d", 50), SetAppVolumeMessage("d", 50), PowerMessage(PowerAction.LOCK), TimerSetMessage("r", TimerAction.SLEEP, 1800),
+            TimerCancelMessage("r", "t", 1), AppLaunchMessage("r", "a"), WindowMoveMessage("r", "d"), ClipboardSetMessage("r", "a"),
+            ClipboardGetMessage("r"))) {
+            assertTrue("$action", action.isAction)
+        }
     }
 }

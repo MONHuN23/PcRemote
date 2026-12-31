@@ -92,15 +92,20 @@ async def test_quick_button_puts_the_pointer_back_unless_it_was_moved(moved: boo
 
 async def test_locked_pointer_and_held_button_do_not_move() -> None:
     srv, desk, log = await start()
-    srv.media._find_video_window = lambda _s: FakeWindow(desk, 20)
+    lock: list[Any] = [(0, 0, 100, 100)]
+
+    def find(_session: Any) -> FakeWindow:
+        srv.in_control.lock_rect = lock[0]
+        return FakeWindow(desk, 20)
+
+    srv.media._find_video_window = find
     desk.area = AREA
     try:
-        srv._lock_rect = (0, 0, 100, 100)
         await _session_frames(srv, TOGGLE)
         assert "warp" not in steps(log) and F in log
-        srv._lock_rect = None
+        lock[0] = None
         log.clear()
-        desk.before_press = lambda: srv._holding.add("left")
+        desk.before_press = lambda: srv.in_control.holding.add("left")
         await _session_frames(srv, TOGGLE)
         assert "warp" not in steps(log) and F in log
     finally:

@@ -65,7 +65,7 @@ class DisplayTrial:
 class ServerStatus:
     state: str               # "starting" | "running" | "error" | "stopped"
     port: int | None = None
-    client: str | None = None  # address of the connected phone
+    client: str | None = None  # address of the connected phone (of two: the one in control)
     error: str | None = None
     discovery: bool = True   # False: phones can't find this PC by themselves
     trial: DisplayTrial | None = None
@@ -74,10 +74,13 @@ class ServerStatus:
     refused: str | None = None  # a phone on that route that was turned away
     timer: TimerStatus | None = None  # the running sleep timer
     timer_last: TimerOutcome | None = None  # how the one before ended
+    phones: int = 0  # connected ones: two can take turns (M9.8)
 
     @property
     def headline(self) -> str:
         if self.state == "running":
+            if self.phones > 1:
+                return f"{self.phones} phones connected"
             return "Phone connected" if self.client else "Ready - waiting for your phone"
         if self.state == "error":
             return self.error or "Server error"
@@ -269,7 +272,7 @@ class ServerThread:
         port = client = None
         discovery = True
         trial = note = refused = timer = last = None
-        remote = False
+        remote, phones = False, 0
         if server is not None and self._state == "running":
             try:
                 port = server.port
@@ -280,7 +283,7 @@ class ServerThread:
             if conn is not None:
                 addr = conn.remote_address
                 client = str(addr[0]) if addr else "phone"
-                remote = server.remote
+                remote, phones = server.remote, len(server.sessions)
             refused = server.refused_remote
             timer, last = timer_status(server.timer.info()), server.timer.last
             guard = server.display_guard
@@ -288,7 +291,7 @@ class ServerThread:
             if displays is not None:
                 trial = DisplayTrial(math.ceil(guard.remaining or 0), displays)
         return ServerStatus(self._state, port, client, self._error, discovery, trial, note,
-                            remote, refused, timer, last)
+                            remote, refused, timer, last, phones)
 
 
 def local_ipv4_addresses(hostname: str | None = None) -> list[str]:
@@ -359,6 +362,10 @@ class SettingsActions:
     def set_timer_enabled(self, enabled: bool) -> None:
         """Turning it off also ends a running timer."""
         self._set_switch("timer_enabled", enabled)
+
+    def set_two_phones_enabled(self, enabled: bool) -> None:
+        """Turning it off leaves only the phone that was in control last."""
+        self._set_switch("two_phones_enabled", enabled)
 
     def cancel_timer(self, timer_id: str, revision: int) -> None:
         self.server.cancel_timer(timer_id, revision)

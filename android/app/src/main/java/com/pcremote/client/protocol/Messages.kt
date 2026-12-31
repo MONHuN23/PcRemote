@@ -13,6 +13,7 @@ object ProtocolConstants {
     const val DEFAULT_DISCOVERY_PORT = 9877
     const val CLOSE_AUTH_FAILED = 4001
     const val CLOSE_SESSION_REPLACED = 4002
+    const val CLOSE_TWO_PHONES = 4003
     const val MAX_TEXT_LENGTH = 1024
     const val MAX_DISPLAY_NICKNAME_LENGTH = 32
     const val MIN_SENSITIVITY = 0.25f
@@ -188,13 +189,39 @@ data class AnnounceReply(
 @Serializable
 sealed interface ClientMessage
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 @SerialName("auth")
 data class AuthMessage(
     val pin: String,
     @SerialName("client_name")
     val clientName: String = "",
+    /** Says that this app can take turns with another phone. Random, and never the same after a restart. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("share_id")
+    val shareId: String? = null,
 ) : ClientMessage
+
+/** The echo of each [ControlMessage], sent before anything else. */
+@Serializable
+@SerialName("turn_ack")
+data class TurnAckMessage(val turn: Long) : ClientMessage
+
+/**
+ * Does something at the PC, or reads its clipboard: only the phone whose turn it is may send it (CONTEXT.md §6.4
+ * item 22). Whatever is added to the protocol later counts, too.
+ */
+val ClientMessage.isAction: Boolean
+    get() = when (this) {
+        is AuthMessage, is TurnAckMessage, is PingMessage, is ConfigMessage, is CursorWatchMessage, is GetDisplaysMessage,
+        is DisplaySetupGetMessage, is TimerGetMessage, is AppsGetMessage, is WindowsGetMessage, is IconGetMessage,
+        // The PC itself knows who may answer.
+        is ConfirmDisplayChangeMessage -> false
+        // A phone that holds a button has the turn.
+        is MouseButtonMessage -> action != MouseAction.UP
+        is MediaSessionMessage -> action != MediaSessionAction.QUERY && action != MediaSessionAction.LIST_TABS
+        else -> true
+    }
 
 @Serializable
 @SerialName("move")
@@ -519,7 +546,19 @@ data class AuthOkMessage(
     /** The PC tells where its cursor is while asked to. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val cursor: Boolean = false,
+    /** This phone takes turns with another one; null: the last one to log in has the PC for itself. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val turns: TurnInfo? = null,
 ) : ServerMessage
+
+/** Whose turn it is: "yours", "busy" (the other phone's) or "free". Each new [turn] has a higher number. */
+@Serializable
+data class TurnInfo(val state: String, val turn: Long)
+
+/** The same whenever a turn starts or ends. */
+@Serializable
+@SerialName("control")
+data class ControlMessage(val state: String, val turn: Long) : ServerMessage
 
 @Serializable
 @SerialName("clipboard_set")

@@ -23,7 +23,7 @@ class AppService:
         self._in_the_way = in_the_way  # something else is changing windows or displays
         self._icons = icons
         self._display_ids = display_ids  # which display covers each of these places
-        self._calls: dict[str, tuple[AppLaunchMessage, asyncio.Task[str]]] = {}
+        self._calls: dict[tuple[str, str], tuple[AppLaunchMessage, asyncio.Task[str]]] = {}
 
     def allowed(self) -> bool:
         """May the phone that is connected now open apps at all?"""
@@ -61,15 +61,16 @@ class AppService:
                     displays.get(place) if place is not None else None)
             for app in self.entries() for seen, place in [running.get(app.id, (None, None))]), request_id)
 
-    def launch(self, msg: AppLaunchMessage, still: Callable[[], bool]) -> asyncio.Task[str]:
-        """Carry out ``msg`` once, however often it comes, also over a new connection."""
-        known = self._calls.get(msg.request_id)
+    def launch(self, msg: AppLaunchMessage, still: Callable[[], bool], phone: str = "") -> asyncio.Task[str]:
+        """Carry out ``msg`` once, however often it comes, also over a new connection of ``phone``."""
+        key = phone, msg.request_id
+        known = self._calls.get(key)
         if known is not None:
             if known[0] != msg:
                 raise ProtocolError("INVALID_PAYLOAD", "Duplicate request ID")
             return known[1]
         task = asyncio.create_task(self._launch(msg.id, still))
-        self._calls[msg.request_id] = msg, task
+        self._calls[key] = msg, task
         if len(self._calls) > MAX_REMEMBERED_LAUNCHES:
             del self._calls[next(iter(self._calls))]
         return task

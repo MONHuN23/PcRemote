@@ -38,7 +38,7 @@ internal fun ButtonGroup(modifier: Modifier = Modifier, height: Dp = 52.dp, cont
         Arrangement.spacedBy(1.dp), content = content)
 }
 
-/** With [repeat], holding the button keeps sending until [press] fails or the finger lifts. */
+/** With [repeat], holding the button keeps sending until [press] fails, the finger lifts or the other phone takes over. */
 @Composable
 internal fun GroupButton(
     name: String,
@@ -49,18 +49,20 @@ internal fun GroupButton(
     repeat: Boolean = false,
     press: () -> Boolean,
 ) {
+    val usable = canAct(enabled)
+    val lost = LocalTurns.current.lost
     val latest by rememberUpdatedState(press)
     val source = remember { MutableInteractionSource() }
     val tapped by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
-    var held by remember(enabled) { mutableStateOf(false) }
+    var held by remember(usable, lost) { mutableStateOf(false) }
     val input = if (repeat) {
         Modifier.semantics(mergeDescendants = true) {
             role = Role.Button
-            if (!enabled) disabled()
+            if (!usable) disabled()
             onClick { latest() }
-        }.focusable(enabled, source).pointerInput(enabled) {
-            if (!enabled) return@pointerInput
+        }.focusable(usable, source).pointerInput(usable, lost) {
+            if (!usable) return@pointerInput
             coroutineScope {
                 awaitEachGesture {
                     awaitFirstDown().consume()
@@ -80,12 +82,12 @@ internal fun GroupButton(
             }
         }
     } else {
-        Modifier.clickable(source, indication = null, enabled = enabled, role = Role.Button) { latest() }
+        Modifier.clickable(source, indication = null, enabled = usable, role = Role.Button) { latest() }
     }
     val lit = held || tapped || chosen == true
     Box(
         modifier.fillMaxHeight()
-            .background(if (!enabled) PanelSurface else if (lit) Selected else ControlSurface)
+            .background(if (!usable) PanelSurface else if (lit) Selected else ControlSurface)
             .then(if (focused) Modifier.border(2.dp, AccentBlue) else Modifier)
             .semantics {
                 contentDescription = name
@@ -94,7 +96,7 @@ internal fun GroupButton(
             .then(input),
         Alignment.Center,
     ) {
-        Icon(icon, null, Modifier.size(24.dp), if (!enabled) DisabledInk else if (lit) OnSelectedBlue else TextPrimary)
+        Icon(icon, null, Modifier.size(24.dp), if (!usable) DisabledInk else if (lit) OnSelectedBlue else TextPrimary)
     }
 }
 

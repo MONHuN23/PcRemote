@@ -20,6 +20,7 @@ import com.pcremote.client.protocol.GetDisplaysMessage
 import com.pcremote.client.protocol.KeyboardPopupMode
 import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.ui.RemoteViewModel
+import com.pcremote.client.ui.connection.TAKEN_OVER
 import com.pcremote.client.ui.PhoneClipboard
 import com.pcremote.client.protocol.AuthOkMessage
 import com.pcremote.client.protocol.MouseButtonMessage
@@ -371,7 +372,7 @@ class RemoteViewModelTest {
         runPending()
 
         assertEquals(ConnectionState.ReplacedElsewhere, vm.uiState.value.connectionState)
-        assertEquals("Session replaced by another device", vm.uiState.value.errorMessage)
+        assertEquals(TAKEN_OVER, vm.uiState.value.errorMessage)
     }
 
     @Test

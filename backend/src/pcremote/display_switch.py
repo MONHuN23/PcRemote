@@ -86,6 +86,7 @@ class DisplayChangeGuard:
         self._trial: _Asked | None = None
         self._task: asyncio.Task[None] | None = None
         self._note: _Note | None = None
+        self.owner: object = None  # who made the last change, see ``_Asked.owner``
 
     @property
     def supported(self) -> bool:
@@ -120,6 +121,11 @@ class DisplayChangeGuard:
             return "unverified"
         return None if self._note is None or self.remaining is not None else self._note.detail
 
+    def held_by(self, owner: object) -> bool:
+        """Does this connection still have a change under way? (Not while Windows is stuck.)"""
+        trial = self._trial
+        return trial is not None and trial.owner is owner and not trial.abandoned and not trial.late
+
     # -- requests (event-loop thread) ----------------------------------------------
 
     def start(self, action: str, display_id: str | None, owner: object = None,
@@ -131,6 +137,7 @@ class DisplayChangeGuard:
             return False
         self._trial = trial = _Asked(self.provider, action, display_id, lambda: self.clock(),
                                      arrangement, owner=owner)
+        self.owner = owner
         self._task = asyncio.create_task(self._run(trial))
         return True
 

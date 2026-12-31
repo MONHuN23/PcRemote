@@ -218,7 +218,9 @@ async def test_the_cursor_is_reported_only_while_watched(serve: Factory) -> None
     async with ws(srv, HOME) as phone:
         assert (await login(phone))["cursor"] is True
         await sync(phone)
-        assert not srv.cursor_watch.on
+        assert srv.in_control is not None
+        watch = srv.in_control.watch
+        assert not watch.on
         await send_json(phone, type="cursor_watch", on=True)
         assert await recv_json(phone) == {"type": "cursor", "x": 10, "y": 20}
         await sync(phone)  # at rest: nothing more
@@ -230,14 +232,14 @@ async def test_the_cursor_is_reported_only_while_watched(serve: Factory) -> None
         await sync(phone)
         mock(srv).warp_cursor(1, 1)
         await sync(phone)
-        assert not srv.cursor_watch.on
+        assert not watch.on
         await send_json(phone, type="cursor_watch", on=True)
         await recv_json(phone)
     for _ in range(100):
-        if not srv.cursor_watch.on:
+        if not watch.on:
             break
         await __import__("asyncio").sleep(0.02)
-    assert not srv.cursor_watch.on  # ends with the session
+    assert not watch.on  # ends with the session
 
 
 # -- Win32, with fake DLLs --------------------------------------------------------------

@@ -73,6 +73,25 @@ The sheet follows [the M9 prototype](../mockups/pcremote-m9-interactive.html). F
 
 *Different from the prototype:* its "1 of 3" counts the steps of a demo ("Attempt 1", "Waiting for Wi-Fi", "Attempt 2") that always ends connected. The app counts real attempts and has the state after them. On the pad **Reconnect** connects at once instead of opening the sheet, which is what **Switch PC** is for.
 
+### Two phones (M9.8)
+
+The prototype has no screen for this, only "Connected elsewhere" for the old takeover. The new states use its components.
+
+| State | Pad | Everything else |
+|---|---|---|
+| The other phone is in control | **The other phone is in control** · You can use the PC again after a short pause. With an open panel only the first line | the same layout, and what acts on the PC is dimmed |
+| Taken over (`4002`) | **Not connected** · Another phone took control. **Reconnect** | the same sentence in **Connect to PC** |
+| Two others are connected (`4003`) | **Two phones connected**, **Reconnect**, **Switch PC** | the same in **Connect to PC** |
+
+* **The notice goes away by itself.** The header still says Connected. Panels, Back, Settings, favorites, the keyboard's draft, **Connect to PC** and **Disconnect** work all the time. A question that is open can only be cancelled.
+* **How a button knows** (`ui/Turns.kt`): the shared buttons, rows and sliders read `LocalTurns` themselves, so a new one rests without further work. `OnThisPhone { … }` marks what only opens something on the phone.
+* **A fresh touch is needed.** Whatever runs under a finger is keyed by `turns.lost`: pad gestures, Drag Lock, held keys and scroll buttons, sliders. It ends when the other phone takes control and does not go on afterwards.
+* **Text.** Smart keeps the draft. If control is lost within a second after Send, the PC did not type it, and it comes back with "draft kept". Live starts again with an empty line.
+* A text field that the other phone clicked opens no keyboard here.
+
+![App: the other phone is in control, on the pad and with open panels](img/two-phones-1.png)
+![App: landscape, small phone with large text, taken over, two others connected](img/two-phones-2.png)
+
 **Settings** (in [Controls](#controls-panel-m84)) applies touchpad, gesture, keyboard and fullscreen preferences immediately. Its parts are Touchpad, Gestures, Keyboard, Video and displays, Connection. **Keyboard shortcuts** and **Quick buttons** are pages of their own with a Back arrow. **Auto Enter**, **Live typing preview** and **Media volume** are the same choices as in the Keyboard and Media panels. The two sliders save once, on release. **Keyboard shortcuts** keeps a local draft until Save. Cancel and Back discard edits. **Displays** also works with a single monitor. **Switch PC** opens the connection sheet.
 
 ---

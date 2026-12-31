@@ -167,6 +167,8 @@ Az elfelejtett gép újra megjelenhet a felderítésben. Újbóli kiválasztásk
 
 ## 6. Két telefon, felváltva
 
+**Elkészült az M9.8-ban** (2026. december 31.), a leírás a [two-phones.md](../docs/backend/two-phones.md) és a [keyboard-and-ui.md](../docs/frontend/keyboard-and-ui.md#two-phones-m98) fájlban van. Az alábbi szöveg a tervezéskori állapot. Valódi telefonokkal még nem próbálta ki senki, az 1,5 másodperc ezért próbaérték maradt.
+
 **Példa.** Anna mozgatja az egeret. Bence telefonja csatlakozva marad, az érintőpadon megjelenik, hogy „Most a másik telefon irányít. A zárolás magától feloldódik.” Anna elengedi a padot. Az üzenet **1,5 másodperc tétlenség után** eltűnik. Bence első új mozdulata már mozgatja a kurzort. Újracsatlakozásra vagy külön átvételi gombra nincs szükség. Ha Anna előbb folytatja, ismét ő irányít. Ha Bence már várakozás közben hozzáért a padhoz, emelje fel az ujját, majd kezdjen új mozdulatot. Így nem ugrik meg a kurzor. Az 1,5 másodperc próbaérték, két telefonnal érdemes finomítani.
 
 **Miért kell ehhez a PC is?** A [szerver](../backend/src/pcremote/server.py) ma egy aktív kapcsolatot ismer. A második sikeres belépéskor az elsőt `4002` kóddal lezárja. Az [Android kliens](../android/app/src/main/java/com/pcremote/client/data/transport/OkHttpWebSocketTransport.kt) ilyenkor szándékosan nem próbál visszacsatlakozni. Az automatikus visszafoglalás két telefon között folyamatos bontást okozhatna. A megoldás két élő kapcsolat és egyetlen, a PC által kiosztott vezérlési jog.

@@ -17,6 +17,7 @@ from .config import ServerConfig
 from .desktop import ServerStatus, SettingsActions, split_addresses
 from .gui_apps import AppsPage
 from .gui_display import DisplayNote, DisplayQuestion
+from .gui_phones import PhonesSwitch, connected_from
 from .gui_profiles import ProfilesPage
 from .gui_remote import RemotePage
 from .gui_timer import TimerCard, TimerSwitch
@@ -415,6 +416,7 @@ class PcRemoteWindow:
             settings, "shield", "Require PIN",
             "Authenticate new phone connections.",
             self.cfg.auth_enabled, self._set_pin_required)
+        self.phones = PhonesSwitch(self, settings)
         self.sw_clipboard = self._switch_row(
             settings, "paste", "Allow text transfer",
             "Enable clipboard transfers between devices.",
@@ -771,6 +773,7 @@ class PcRemoteWindow:
         self.sw_clipboard.detail.configure(
             text="Enable clipboard transfers between devices." if on else
             "Require PIN is off. Transfers are unavailable.")
+        self.phones.render()
         self.timer.render()
         self.apps.render()
         self.remote.render()
@@ -841,8 +844,7 @@ class PcRemoteWindow:
         elif status.state == "starting":
             detail = "Starting the server…"
         elif status.client:
-            detail = (f"Connected from {status.client}, the approved remote phone address."
-                      if status.remote else f"Connected from {status.client}.")
+            detail = connected_from(status)
             if self.cfg.dry_run:
                 detail += " Input is simulated."
         elif not status.discovery:

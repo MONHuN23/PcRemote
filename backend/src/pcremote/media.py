@@ -62,6 +62,7 @@ SETTLE_DELAY_S = 0.35  # let the player apply a command before reading its new s
 VOLUME_TARGET_S = 1.0  # slider steps within this time go to the same app without a new look-up
 RETRY_UNAVAILABLE_S = 30.0  # how often to retry a provider that failed to start
 MAX_TAB_TITLE = 200
+MAX_TAB_LISTS = 4  # phones whose last list of tabs is remembered
 MAX_PENDING = 8  # requests queued behind a slow app; more are dropped
 
 # Actions and the capability each one needs.
@@ -305,7 +306,7 @@ class MediaController:
         self._preactivated_jump: tuple[str, int, str] | None = None  # session, hwnd, jump_detail
         self._tabs = tabs
         self._tab_scans = 0
-        self._listed: dict[str, RawTab] = {}  # ids of the last list only
+        self._listed: dict[str, dict[str, RawTab]] = {}  # ids of each phone's last list only
         self._list_busy = False
         self._provider: MediaProvider | None = None
         self._failed_at: float | None = None
@@ -640,7 +641,7 @@ class MediaController:
 
     # -- browser tabs with sound ------------------------------------------------
 
-    async def list_tabs(self) -> MediaTabsMessage | None:
+    async def list_tabs(self, phone: str = "") -> MediaTabsMessage | None:
         """Look for browser tabs with sound; None while an earlier request is still running."""
         if self._executor is None or self._tabs is None:
             return MediaTabsMessage(False)
@@ -648,16 +649,16 @@ class MediaController:
             return None
         self._list_busy = True
         try:
-            found = await self._run_tabs(self._list_tabs)
+            found = await self._run_tabs(self._list_tabs, phone)
         finally:
             self._list_busy = False
         return found if found is not None else MediaTabsMessage(True, complete=False)
 
-    async def select_tab(self, tab_id: str) -> TabJump | None:
-        """Show a listed tab in its window; None if it is gone, ambiguous or the call failed."""
+    async def select_tab(self, tab_id: str, phone: str = "") -> TabJump | None:
+        """Show a tab from ``phone``'s last list; None if it is gone, ambiguous or the call failed."""
         with self._seek_lock:
             self._seeks.clear()  # a seek after this belongs to the next video
-        return await self._run_tabs(self._select_tab, tab_id)
+        return await self._run_tabs(self._select_tab, tab_id, phone)
 
     async def activate_tab(self, jump: TabJump) -> str:
         """Bring the tab's window forward and focus the page; returns the ``jump_detail``."""
@@ -682,7 +683,7 @@ class MediaController:
         finally:
             self._pending -= 1
 
-    def _list_tabs(self, tabs: BrowserTabs) -> MediaTabsMessage:
+    def _list_tabs(self, tabs: BrowserTabs, phone: str) -> MediaTabsMessage:
         started = self._clock()
         scanned, searched, hidden = tabs.scan()
         complete = searched and not (hidden and self._sound_unseen(tabs, scanned))
@@ -700,7 +701,10 @@ class MediaController:
         self._tab_scans += 1
         named = [(raw, replace(tab, id=f"{self._tab_scans}-{n}"))
                  for n, (raw, tab) in enumerate(found, 1)]
-        self._listed = {tab.id: raw for raw, tab in named}
+        self._listed.pop(phone, None)
+        self._listed[phone] = {tab.id: raw for raw, tab in named}
+        if len(self._listed) > MAX_TAB_LISTS:
+            del self._listed[next(iter(self._listed))]
         log.debug("%d tabs, %d with sound, complete=%s, %.2f s",
                   len(scanned), len(named), complete, self._clock() - started)
         return MediaTabsMessage(True, tuple(tab for _, tab in named), complete)
@@ -712,9 +716,9 @@ class MediaController:
             s.app in tabs.apps and s.status == "playing" and tab_of_session(scanned, s.app, s.title) is None
             for s in provider.sessions())
 
-    def _select_tab(self, tabs: BrowserTabs, tab_id: str) -> TabJump | None:
+    def _select_tab(self, tabs: BrowserTabs, tab_id: str, phone: str) -> TabJump | None:
         self._volume_target = None  # the jump may change which player is meant
-        listed = self._listed.get(tab_id)
+        listed = self._listed.get(phone, {}).get(tab_id)
         tab = tabs.select(listed) if listed is not None else None
         place = tabs.monitor(tab.hwnd) if tab is not None else None  # after the select: it may be new
         if tab is None or place is None:

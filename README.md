@@ -105,6 +105,7 @@ The tab list works with Chromium browsers such as Brave, Chrome and Edge.
 ### Connection and security
 
 * **Finds your PC automatically.** You can also enter the address by hand.
+* **Two phones (optional, off by default).** Turn on **Two phones** in the PcRemote window. Two phones at home then stay connected and take turns: the first touch gets control, and the other phone can go on 1.5 seconds after the last one. Without it, a second phone replaces the first.
 * **4-digit PIN.** You enter it once per PC. Repeated wrong attempts have to wait, and you can create a new PIN at any time.
 * **Network access.** The PC rejects web page connections and filters client addresses. Devices on other private networks and some VPNs may also pass that filter. Keep the PIN on and limit Windows Firewall access to trusted devices and networks. Never forward the ports to the internet.
 * **Away from home (optional, off by default).** Connect through [Tailscale](https://tailscale.com) after you allow your phone on the PC. See [Use it over Tailscale](#use-it-over-tailscale).

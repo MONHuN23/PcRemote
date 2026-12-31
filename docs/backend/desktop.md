@@ -44,6 +44,7 @@ Tray and single-instance callbacks never touch Tk: they post `"show"` / `"quit"`
 | :--- | :--- | :--- |
 | New PIN | `pin` | live; the connected phone is disconnected (`4001`) and earlier wrong attempts are forgotten |
 | Require PIN | `auth_enabled` | live; switching it on disconnects a phone that connected without the PIN |
+| Two phones | `two_phones_enabled` | live; switching it on makes a phone that can take turns reconnect once, switching it off keeps the phone that had the last turn. Needs Require PIN ([two-phones.md](two-phones.md)) |
 | Auto keyboard | `keyboard_popup_mode` (`"smart"` / `"disabled"`) | live; `"disabled"` makes no UI Automation call |
 | Allow text transfer | `clipboard_enabled` | live; switching it on makes the phone reconnect, because the app learns about it at login |
 | Tailscale > Allow remote access | `remote_enabled` | live; switching it off cuts a remote phone (`1001`). Needs Require PIN |

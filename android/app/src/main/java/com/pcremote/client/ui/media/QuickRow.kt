@@ -102,14 +102,15 @@ private fun SeekButton(forward: Boolean, text: Boolean, width: Dp, enabled: Bool
 
 @Composable
 private fun PlayButton(target: MediaSessionInfo, click: () -> Unit) {
+    val usable = canAct(target.canPlayPause)
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     Box(Modifier.size(PLAY_WIDTH, 48.dp).semantics { contentDescription = if (target.isPlaying) "Pause" else "Play" }
-        .clickable(source, null, target.canPlayPause, role = Role.Button, onClick = click), Alignment.Center) {
+        .clickable(source, null, usable, role = Role.Button, onClick = click), Alignment.Center) {
         Box(Modifier.size(44.dp).background(
-            if (!target.canPlayPause) ControlSurface else if (pressed) PressBlue else AccentBlue, CircleShape), Alignment.Center) {
+            if (!usable) ControlSurface else if (pressed) PressBlue else AccentBlue, CircleShape), Alignment.Center) {
             Icon(if (target.isPlaying) Glyphs.Pause else Glyphs.Play, null, Modifier.size(24.dp),
-                if (target.canPlayPause) OnAccent else DisabledInk)
+                if (usable) OnAccent else DisabledInk)
         }
     }
 }
@@ -117,10 +118,11 @@ private fun PlayButton(target: MediaSessionInfo, click: () -> Unit) {
 @Composable
 private fun JumpChoice(width: Dp, countWidth: Dp, count: Int, open: Boolean, onJump: () -> Unit, onToggle: () -> Unit) {
     Row(Modifier.width(width).height(48.dp).clip(RoundedCornerShape(14.dp)).background(ControlDivider)) {
+        val usable = canAct()
         Box(Modifier.weight(1f).fillMaxHeight().background(ControlSurface)
             .semantics { contentDescription = "Jump to media" }
-            .clickable(role = Role.Button, onClick = onJump), Alignment.Center) {
-            Icon(Glyphs.Jump, null, Modifier.size(24.dp), StatusNoteBlue)
+            .clickable(usable, role = Role.Button, onClick = onJump), Alignment.Center) {
+            Icon(Glyphs.Jump, null, Modifier.size(24.dp), if (usable) StatusNoteBlue else DisabledInk)
         }
         Spacer(Modifier.width(1.dp))
         CountButton(count, open, Modifier.width(countWidth - 1.dp).fillMaxHeight()
@@ -172,6 +174,8 @@ internal fun LastButtonTile(
         LastButton.CONTROLS -> "Controls"
     }
     val lit = pressed || (zoom && zoomed)
+    // Controls only opens a panel.
+    val usable = kind == LastButton.CONTROLS || canAct()
     Box(
         modifier.size(48.dp, 56.dp).clip(controlShape).background(if (lit) Selected else ControlSurface)
             .testTag(when (kind) {
@@ -183,10 +187,10 @@ internal fun LastButtonTile(
                 contentDescription = name
                 if (zoom) selected = zoomed
             }
-            .clickable(source, null, role = Role.Button, onClick = click),
+            .clickable(source, null, usable, role = Role.Button, onClick = click),
         Alignment.Center,
     ) {
         Icon(kind.icon, null, Modifier.size(24.dp),
-            if (lit) OnSelectedBlue else TextPrimary)
+            if (!usable) DisabledInk else if (lit) OnSelectedBlue else TextPrimary)
     }
 }

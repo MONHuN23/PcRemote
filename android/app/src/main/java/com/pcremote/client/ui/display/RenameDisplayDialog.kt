@@ -30,8 +30,9 @@ internal fun RenameDisplayDialog(
 ) {
     var nickname by rememberSaveable(display.id) { mutableStateOf(display.nickname.orEmpty()) }
     var sent by remember { mutableStateOf(false) }
+    val usable = canAct()
     fun save(value: String = nickname) {
-        if (sent) return
+        if (sent || !usable) return
         sent = true
         onSave(value.trim().ifEmpty { null })
     }
@@ -58,7 +59,7 @@ internal fun RenameDisplayDialog(
                     keyboardActions = KeyboardActions(onDone = { save() }))
                 ActionTile("Use monitor name", flat = true) { save("") }
                 val actions: @Composable () -> Unit = {
-                    ActionTile("Cancel", flat = true, click = onDismiss)
+                    OnThisPhone { ActionTile("Cancel", flat = true, click = onDismiss) }
                     ActionTile("Save", primary = true) { save() }
                 }
                 if (stack) Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.End) { actions() }

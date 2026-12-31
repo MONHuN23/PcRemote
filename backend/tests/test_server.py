@@ -964,7 +964,7 @@ async def test_drag_is_released_when_the_phone_stops_answering(
         if srv.active is None:
             break
         await asyncio.sleep(0.02)
-    assert srv._hold_task is None and mock(srv).held_buttons == set()
+    assert srv.in_control is None and mock(srv).held_buttons == set()
 
 
 async def test_right_click_and_drag_end_do_not_open_the_keyboard(make_server: ServerFactory) -> None:

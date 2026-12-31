@@ -69,7 +69,7 @@ internal fun WorkPanel(
                     while (true) awaitPointerEvent()
                 } }.padding(horizontal = side).padding(bottom = 16.dp)) {
                 if (!keyboard) GrabBar(if (short) 4.dp else 7.dp)
-                PanelHeader(if (keyboard || short) 48.dp else 52.dp, header)
+                OnThisPhone { PanelHeader(if (keyboard || short) 48.dp else 52.dp, header) }
                 Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll),
                     verticalArrangement = Arrangement.spacedBy(if (keyboard) 4.dp else 9.dp)) {
                     if (short && notice != null) {

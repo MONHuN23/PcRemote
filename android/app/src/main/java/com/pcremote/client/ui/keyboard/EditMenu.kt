@@ -18,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -70,7 +71,7 @@ internal fun PcEditPanel(
     onTransfer: (Boolean) -> Unit,
 ) {
     val scroll = rememberScrollState()
-    val transferEnabled = available && !busy && !transferPending
+    val transferEnabled = canAct(available && !busy && !transferPending)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -116,14 +117,16 @@ internal fun PcEditPanel(
                         style = Detail.copy(fontSize = 12.sp, lineHeight = 16.sp),
                     )
                 }
-                ActionTile(
-                    name = "Close",
-                    modifier = Modifier.testTag("btn_close_pc_edit"),
-                    icon = Icons.Default.Close,
-                    flat = true,
-                    ink = TextSecondary,
-                    click = onClose,
-                )
+                OnThisPhone {
+                    ActionTile(
+                        name = "Close",
+                        modifier = Modifier.testTag("btn_close_pc_edit"),
+                        icon = Icons.Default.Close,
+                        flat = true,
+                        ink = TextSecondary,
+                        click = onClose,
+                    )
+                }
             }
             Column(
                 modifier = Modifier
@@ -315,6 +318,7 @@ private fun EditActionTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val usable = canAct()
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
@@ -326,10 +330,11 @@ private fun EditActionTile(
         modifier = modifier
             .testTag("menu_${spec.shortcut.name.lowercase()}")
             .heightIn(min = 58.dp)
+            .alpha(if (usable) 1f else DISABLED_ALPHA)
             .clip(shape)
             .background(bg, shape)
             .then(if (focused) Modifier.border(2.dp, AccentBlue, shape) else Modifier)
-            .clickable(source, indication = null, role = Role.Button, onClick = onClick)
+            .clickable(source, indication = null, enabled = usable, role = Role.Button, onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
@@ -442,6 +447,7 @@ private fun PcEditKeyButton(
     horizontalPadding: Dp = 6.dp,
     onSendKey: (message: KeyMessage, isRepeat: Boolean) -> Boolean,
 ) {
+    val turns = LocalTurns.current
     val currentOnSendKey by rememberUpdatedState(onSendKey)
     var isPressed by remember { mutableStateOf(false) }
     val currentOnPressedChange = rememberUpdatedState<(Boolean) -> Unit> { isPressed = it }
@@ -451,15 +457,18 @@ private fun PcEditKeyButton(
     val shape = RoundedCornerShape(12.dp)
     Surface(
         modifier = modifier
+            .alpha(if (turns.busy) DISABLED_ALPHA else 1f)
             .clip(shape)
             .testTag("menu_${shortcut.name.lowercase()}")
             .clearAndSetSemantics {
                 role = Role.Button
                 contentDescription = shortcut.spokenLabel
+                if (turns.busy) disabled()
                 onClick { currentOnSendKey(shortcut.message, false) }
             }
             .keyRepeatPointerInput(
                 repeatable = shortcut.repeatable,
+                turns = turns,
                 onPressedChange = currentOnPressedChange,
                 onTrigger = currentOnTrigger,
             ),

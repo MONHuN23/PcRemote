@@ -53,7 +53,7 @@ internal fun PercentSlider(
     valueOverride: String? = null,
     send: (Int) -> Unit,
 ) {
-    key(id) {
+    key(id, LocalTurns.current.lost) { // a drag ends with the turn
         val drag = remember { PercentDrag() }
         val value = drag.pending ?: percent
         val display = valueOverride ?: "$value%"
@@ -84,15 +84,16 @@ internal fun LineSlider(
     handle: Dp = 20.dp,
     says: String? = null,
 ) {
+    val usable = canAct(enabled)
     val source = remember { MutableInteractionSource() }
-    val color = if (enabled) ink else DisabledInk
+    val color = if (usable) ink else DisabledInk
     Slider(
         value, change,
         modifier.height(48.dp).semantics {
             contentDescription = label
             if (says != null) stateDescription = says
         },
-        enabled = enabled,
+        enabled = usable,
         valueRange = range, onValueChangeFinished = finish, interactionSource = source,
         thumb = { Box(Modifier.size(handle).background(color, CircleShape)) },
         track = {
@@ -102,7 +103,7 @@ internal fun LineSlider(
                 val over = handle.toPx() / 2
                 val round = CornerRadius(size.height / 2)
                 drawRoundRect(rest, Offset(-over, 0f), Size(size.width + 2 * over, size.height), round)
-                if (enabled && fraction > 0f) drawRoundRect(color, Offset(-over, 0f), Size(over + size.width * fraction, size.height), round)
+                if (usable && fraction > 0f) drawRoundRect(color, Offset(-over, 0f), Size(over + size.width * fraction, size.height), round)
             })
         },
     )

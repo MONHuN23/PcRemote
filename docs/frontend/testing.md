@@ -27,6 +27,8 @@
 | `ForgetPcTest.kt`, `ConnectionSheetTest.kt` and `TransportTest.kt` (`forget_*`), `MockupMatchTest.kt` (`connectToPcForgets…`) | `M9.6` | both stores with one or two addresses, equal names, an older install and a failed write; forgetting while offline, dialing, connected and dragging; a login still being saved; another PC in use; a new start; the question, Cancel, Back and rotation; pictures at 393 and 320 dp and 2× text (`*-connect-*.png`, `*-remote-*.png`) |
 | `TransportTest.kt`, `ConnectionCycleTest.kt`, `ConnectionNoticeTest.kt`, `FrontendAuditTest.kt` (`fe12_*`) | `M9.7` | virtual time: three sockets and never a fourth, after an outage and a second one, duplicate callbacks, a silent PC, Cancel at every stage with a late success, leaving the app, VPN that comes and goes; real loopback sockets counted; one cycle for several taps; the search for a moved PC and what ends it; a sleeping PC; the pad and the sheet, renders at 393 and 320 dp, landscape and double text (`pad-*.png`) |
 | `LiveForgetTest.kt` | `M9.6` | opt-in, against `--dry-run`: forget while connected, no redial, choose it again and enter the PIN again |
+| `ProtocolTest.kt` and `TransportTest.kt` (`turns_*`), `TwoPhonesTest.kt` | `M9.8` | what is an action; the answer before anything else; interruptions that were never seen; two minutes of waiting without an attempt; `4003`; an older PC. In the whole app: what rests and what works, a finger that stays down, Drag Lock, held keys, sliders, drafts, everything unanswered given up once, clipboard, rotation, coming back, lock, the old takeover; renders at 393 and 320 dp, landscape and double text (`two-*.png`) |
+| `LiveTwoPhonesTest.kt` | `M9.8` | opt-in, against `--dry-run`: two transports and two whole apps, A → B → A, both at once, a drag beyond the limit, a third phone, leaving during a drag. Prints the handoff time |
 | Compose UI Tests | `M3.4`, `M3.5` | Quick controls tap & hold auto-repeat via `LoopbackMockTransport`; Compose-mode batch send + Enter-after-send switch state; Backspace/arrow hold auto-repeat (stops on release or real drag, survives small drift); Live Keystroke sentinel diffing; shortcut pill `key`+`modifiers` payloads |
 
 ---
@@ -40,6 +42,8 @@ From `android/` run the unit tests and debug build.
 ```
 
 `LiveBackendIntegrationTest` has a remote case for a real `--dry-run` server. It needs `100.64.0.0/10` addresses on the machine, so run server and test inside a throwaway network namespace (`unshare -n`, addresses on `lo`) with `-Dpcremote.remoteHost`, `-Dpcremote.remotePhone`, `-Dpcremote.remoteStranger` and `-Dpcremote.testPin`. Never add such addresses to a real network.
+
+`LiveTwoPhonesTest` runs with `-Dpcremote.liveTwoPhones=true` and `-Dpcremote.testPin`. The server's config needs that PIN, `"two_phones_enabled": true` and `"auth_enabled": true`. No other phone may be connected to it.
 
 With `-Dpcremote.testPin` the main case also needs `"clipboard_enabled": true`, `"timer_enabled": true`, `"launcher_enabled": true` and one allowed program in `apps` in the server's config. The dry run accepts any well-formed path if the entry's `identity` is `"dry run"`.
 

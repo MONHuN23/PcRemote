@@ -83,7 +83,10 @@ internal class ClipboardTransfers(
             delay(3000)
             if (pending?.id == id) clear(if (toPc) "Transfer unconfirmed" else "Transfer timed out")
         }
-        if (!transport.send(message, session)) clear("Disconnected · tap connection badge")
+        if (!transport.send(message, session)) {
+            val busy = (transport.connectionState.value as? ConnectionState.Connected)?.turns?.busy == true
+            clear(if (busy) NOT_DONE else "Disconnected · tap connection badge")
+        }
     }
 
     fun finish(reply: ClipboardResultMessage): Boolean {

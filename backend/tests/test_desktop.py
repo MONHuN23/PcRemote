@@ -197,6 +197,25 @@ def test_server_thread_restart_applies_new_settings() -> None:
         st.stop()
 
 
+def test_server_thread_counts_two_phones() -> None:
+    from websockets.sync.client import connect
+
+    st = ServerThread(local_cfg(two_phones_enabled=True), LoggingMockInputController(), cli.run)
+    st.start()
+    try:
+        assert wait_for(lambda: st.status().state == "running")
+        url = f"ws://127.0.0.1:{st.status().port}/ws"
+        with connect(url, proxy=None) as one, connect(url, proxy=None) as two:
+            for ws, share_id in ((one, "phone-one"), (two, "phone-two")):
+                ws.recv()  # hello
+                ws.send(json.dumps({"type": "auth", "pin": "1234", "share_id": share_id}))
+                assert "turns" in json.loads(ws.recv())
+            assert st.status().phones == 2 and st.status().headline == "2 phones connected"
+        assert wait_for(lambda: st.status().phones == 0 and st.status().client is None)
+    finally:
+        st.stop()
+
+
 def test_server_thread_stop_right_after_start_does_not_hang() -> None:
     st = ServerThread(local_cfg(), LoggingMockInputController(), cli.run)
     st.start()
@@ -900,6 +919,13 @@ def test_timer_switch_and_cancel(tmp_path: Path) -> None:
     assert cfg.timer_enabled and json.loads(path.read_text("utf-8"))["timer_enabled"] is True
     actions.cancel_timer("a", 4)
     assert fake.calls == ["settings", "cancel a 4"]
+
+
+def test_two_phones_switch(tmp_path: Path) -> None:
+    cfg, path, fake, actions = make_actions(tmp_path)
+    actions.set_two_phones_enabled(True)
+    assert cfg.two_phones_enabled and json.loads(path.read_text("utf-8"))["two_phones_enabled"] is True
+    assert fake.calls == ["settings"]
 
 
 def test_every_way_a_timer_ends_has_its_words() -> None:

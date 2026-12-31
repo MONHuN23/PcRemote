@@ -125,8 +125,8 @@ private fun CurrentPc(
     Text(uiState.status + if (connected && !uiState.onRemote) " · Local" else "",
         Modifier.testTag("connection_state").semantics { liveRegion = LiveRegionMode.Polite },
         if (connected) StatusConnectedColor else StatusNoteBlue, style = Detail)
-    if (state == ConnectionState.ReplacedElsewhere) {
-        Text("Another phone took control. Reconnect to take control.", color = StatusErrorColor, style = Detail)
+    if (state == ConnectionState.ReplacedElsewhere || state == ConnectionState.TwoPhones) {
+        Text(if (state == ConnectionState.TwoPhones) TWO_PHONES else TAKEN_OVER, color = StatusErrorColor, style = Detail)
     } else if (state !is ConnectionState.PinRequired) uiState.errorMessage?.let {
         Text(it, Modifier.testTag("connection_error"), StatusErrorColor, style = Detail)
     }

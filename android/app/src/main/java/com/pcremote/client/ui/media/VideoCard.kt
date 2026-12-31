@@ -38,7 +38,7 @@ internal fun VideoCard(
     send: (KeyMessage) -> Unit,
 ) {
     PadCard("Video controls", modifier.testTag("video_controls_panel"), action = {
-        ActionTile("Close", Modifier.testTag("btn_close_video_controls"), Glyphs.Close, flat = true, click = onClose)
+        OnThisPhone { ActionTile("Close", Modifier.testTag("btn_close_video_controls"), Glyphs.Close, flat = true, click = onClose) }
     }) {
         Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
             for (keys in listOf(fullscreenKeys, magnifierKeys)) {

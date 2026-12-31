@@ -100,7 +100,7 @@ fun MediaSheet(
                         }
                     } else Text(line, Modifier.testTag("media_status"), TextSecondary, style = Detail)
                 }
-                ActionTile("Close", Modifier.testTag("btn_close_media"), Glyphs.Close, flat = true, click = onClose)
+                OnThisPhone { ActionTile("Close", Modifier.testTag("btn_close_media"), Glyphs.Close, flat = true, click = onClose) }
             }
             LocalNotice.current?.let { Notice(it, Modifier.padding(bottom = 8.dp).testTag("notice")) }
             Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState())) {
@@ -114,8 +114,10 @@ fun MediaSheet(
                         .semantics { liveRegion = LiveRegionMode.Polite }, TextSecondary, style = Detail)
                     Row(Modifier.fillMaxWidth().padding(top = 24.dp).height(IntrinsicSize.Min), Arrangement.spacedBy(8.dp)) {
                         JumpHere(target, media, Modifier.weight(1f)) { tick(onJumpMedia(target.id)) }
-                        CaptionTile("Video", Glyphs.Video, Modifier.width(72.dp).fillMaxHeight().testTag("btn_video_controls"),
-                            chosen = cards.open == PadCardKind.VIDEO) { tick(); cards.toggle(PadCardKind.VIDEO) }
+                        OnThisPhone {
+                            CaptionTile("Video", Glyphs.Video, Modifier.width(72.dp).fillMaxHeight().testTag("btn_video_controls"),
+                                chosen = cards.open == PadCardKind.VIDEO) { tick(); cards.toggle(PadCardKind.VIDEO) }
+                        }
                     }
                 }
                 Spacer(Modifier.height(24.dp))
@@ -145,7 +147,7 @@ private fun NowPlaying(target: MediaSessionInfo, receivedAtMs: Long, liveClock: 
         maxLines = 2, overflow = TextOverflow.Ellipsis)
     if (target.artist.isNotBlank()) Text(target.artist, Modifier.padding(top = 2.dp), TextSecondary,
         style = CardTitle.copy(fontWeight = FontWeight.Normal), maxLines = 1, overflow = TextOverflow.Ellipsis)
-    key(target.id) { MediaPosition(target, receivedAtMs, liveClock, seekTo) }
+    key(target.id, LocalTurns.current.lost) { MediaPosition(target, receivedAtMs, liveClock, seekTo) }
     Spacer(Modifier.height(12.dp))
 }
 
@@ -179,7 +181,7 @@ private fun Transport(target: MediaSessionInfo, send: (MediaSessionAction, Float
 
 @Composable
 private fun JumpHere(target: MediaSessionInfo, media: MediaUiState, modifier: Modifier, jump: () -> Unit) {
-    val enabled = target.isEligibleForJump
+    val enabled = canAct(target.isEligibleForJump)
     val place = when {
         !target.canJump -> "Window not located"
         else -> target.displayName ?: "Location unknown"

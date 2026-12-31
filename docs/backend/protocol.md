@@ -29,6 +29,7 @@ PcRemote intentionally has **no database** (no SQLite, no ORM, no `database/` fo
   * `remote_enabled: bool` (`false`), `remote_phone: str` (`""`), `remote_address: str` (`""`) — the remote route (M8.3): the one phone address that may connect, and this PC's own address on that network. Both must be IPv4 in `100.64.0.0/10`. See [networking.md](networking.md#remote-route-m83).
   * `remote_clipboard_enabled: bool` (`false`), `remote_rename_enabled: bool` (`false`) — what that phone may do besides pointer, keyboard, media and volume.
   * `timer_enabled: bool` (default `false`) — lets a phone with the PIN use the [sleep timer](sleep-timer.md). The key `sleep_timer` is the timer's own record, written by the server. `ServerConfig` doesn't load it.
+  * `two_phones_enabled: bool` (default `false`) — two phones with the PIN may stay connected and [take turns](two-phones.md).
   * `launcher_enabled: bool` (default `false`), `remote_launcher_enabled: bool` (default `false`), `apps: list` (default `[]`) — the [approved apps](apps.md) and whether a phone with the PIN may open them, at home and over the remote route. An invalid entry is dropped on load, never repaired.
 * **Planned Functions (`config.py`):**
   * `load_config(path: Path | None = None) -> ServerConfig` — Reads JSON, applies defaults for missing fields, generates & saves initial config if absent. A generated PIN is added without touching the file's other keys.
