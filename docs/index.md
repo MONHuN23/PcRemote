@@ -18,7 +18,7 @@
 | [R8 · Remote access](../research/REMOTE_ACCESS_RESEARCH.md) | Tailscale, local and remote wake, sign-in limits and development sessions (Hungarian) | Both |
 | [R8 · Open issues and validation](../research/OPEN_QUESTIONS.md#r8) | Source findings and device checks for the [M8 candidates](../IMPLEMENTATION_PLAN.md#m8) | Both |
 | [R9 · Window management and TCL inputs](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md) | [Shared window actions](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#windows), [HDMI and Home](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#tv), power and timer feasibility (Hungarian). [M9 tasks](../IMPLEMENTATION_PLAN.md#m9) and [open findings and checks](../research/OPEN_QUESTIONS.md#r9) | Both |
-| [R9 · Connection controls](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#connections) | Forget PC, three attempts with Cancel and [two phones taking turns](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#turns) (Hungarian). [M9.6–M9.8](../IMPLEMENTATION_PLAN.md#m96) and [R9-C checks](../research/OPEN_QUESTIONS.md#r9-c) | Both |
+| [R9 · Connection controls](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#connections) | Forget PC (built in M9.6), three attempts with Cancel and [two phones taking turns](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#turns) (Hungarian). [M9.6–M9.8](../IMPLEMENTATION_PLAN.md#m96) and [R9-C checks](../research/OPEN_QUESTIONS.md#r9-c) | Both |
 
 ---
 

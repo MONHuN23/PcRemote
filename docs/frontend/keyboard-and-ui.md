@@ -37,7 +37,21 @@ A pinned arrow or Backspace repeats after 350 ms and then every 50 ms. A quick t
 
 Tap the status in the header to open **Connect to PC**. Use **Reconnect** after another phone takes over. **Disconnect** stops automatic retries. A discovery lock reports the advertised PIN policy. Only a challenge from the PC opens the masked field. Enter four ASCII digits, including any leading zero, and tap **Verify PIN**. Rescan retains the last results. An empty port uses 9876. Invalid ports block Connect.
 
-**Remote access (`RemoteAccess.kt`, M8.3):** a collapsed section for the PC's Tailscale address and port, with **Connect via Tailscale**, **Forget remote address** and short help. Once both a home and a remote PC are saved, the card at the top shows **Local / Tailscale**. A tap switches at once; nothing switches by itself. The status says "Connected · Tailscale", and a name also shows the address behind it. A `RouteProblem` is shown as the status (`title`) with what to do (`help`). Manual connection keeps showing the home address. Over Tailscale the Displays card replaces the setup buttons with a note when the PC sends `can_switch: false`.
+### Connect to PC (M9.6)
+
+The sheet follows [the M9 prototype](../mockups/pcremote-m9-interactive.html). From top to bottom:
+
+* **The chosen PC's card:** name, address and status, **Disconnect** (only while connected) and **Reconnect**, and **Forget PC** when the address is saved. Once a home and a remote address are saved it also shows **Local / Tailscale**. A tap switches at once; nothing switches by itself. The PIN is entered in this card. The status says "Connected · Tailscale", and a name also shows the address behind it. A `RouteProblem` is shown as the status (`title`) with what to do (`help`).
+* **Remote access** opens its own page (`RemoteAccess.kt`) with a Back arrow: the PC's Tailscale address and port, **Use IP** / **Use MagicDNS**, **Connect via Tailscale** and **Forget remote address**. Over Tailscale the Displays card replaces the setup buttons with a note when the PC sends `can_switch: false`.
+* **Saved PCs:** only the saved addresses that are not in the card, each with its own **Forget PC**.
+* **Nearby PCs** with Rescan, then **Manual connection** (the home address) and **Troubleshooting**, both closed at first.
+
+**Forget PC (`ForgetPc.kt`)** asks first, also offline. The question names the PC, the route and `address:port`, so two PCs with the same name can't be mixed up. It says which other address stays saved and whether favorites go too. Cancel and Back change nothing. A failed delete puts the entry back and says so. What happens underneath: [networking.md](networking.md#forget-pc-m96).
+
+![Prototype and app: Connect to PC connected, with both routes, offline](img/forget-pc-1.png)
+![Prototype and app: the Forget question and Remote access](img/forget-pc-2.png)
+
+*Different from the prototype:* Forget PC and Saved PCs are new, in the style of its Forget TV. There is no **Auto** route, **Wake-on-LAN** or **Open TCL TV**, because the app has no such feature. Local / Tailscale appears only when both are saved. The Remote access page also has a port field. The lists stay visible while connecting and entering a PIN, so another PC can be chosen. "No PIN" is part of the nearby PC's text.
 
 **Settings** (in [Controls](#controls-panel-m84)) applies touchpad, gesture, keyboard and fullscreen preferences immediately. Its parts are Touchpad, Gestures, Keyboard, Video and displays, Connection. **Keyboard shortcuts** and **Quick buttons** are pages of their own with a Back arrow. **Auto Enter**, **Live typing preview** and **Media volume** are the same choices as in the Keyboard and Media panels. The two sliders save once, on release. **Keyboard shortcuts** keeps a local draft until Save. Cancel and Back discard edits. **Displays** also works with a single monitor. **Switch PC** opens the connection sheet.
 

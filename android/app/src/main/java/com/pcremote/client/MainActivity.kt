@@ -320,7 +320,7 @@ class MainActivity : ComponentActivity() {
                             onDisconnect = viewModel::disconnect,
                             onDismiss = viewModel::dismissConnectionSheet,
                             onSelectRoute = viewModel::selectRoute,
-                            onForgetRemote = viewModel::forgetRemote,
+                            onForget = { viewModel.forgetPc(it.host, it.port) },
                         )
                     }
 

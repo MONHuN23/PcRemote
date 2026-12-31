@@ -311,7 +311,7 @@ Nothing here was tried on a real tailnet. Needs the official Tailscale app on th
 
 5. Turn Tailscale on. Before allowing anything, enter the PC's `100.x.y.z` in **Connect to PC > Remote access**. The phone must say **Refused by the PC**, and the PC window under **Settings > Tailscale** must name the phone's address.
 6. On that page enter the phone's address, tap **Approve** and turn on **Allow remote access**. Connect again. The phone asks for the PIN once, although it is saved for home. Then it shows **Connected · Tailscale**.
-7. **Forget remote address**, then pair with the full `….ts.net` name instead. The sheet also shows the `100.x.y.z` it leads to: compare it with step 1.
+7. **Forget remote address** (it asks first since M9.6), then pair with the full `….ts.net` name instead. The sheet also shows the `100.x.y.z` it leads to: compare it with step 1.
 
 **Away from home**
 
@@ -393,9 +393,21 @@ For every trial record date, build, controller, starting state, requested action
 
 | Finding | Current evidence | Regression or device check |
 |---|---|---|
-| **N2 · Missing local Forget PC** | [SettingsStore](../android/app/src/main/java/com/pcremote/client/data/SettingsStore.kt) stores one local endpoint and one remote endpoint. Only the latter has a forget operation. Legacy Drag Lock defaults depend on the presence of the saved host. [RemoteViewModel](../android/app/src/main/java/com/pcremote/client/ui/RemoteViewModel.kt) saves endpoint details asynchronously on login. | G. Forget while offline, dialing and connected. Race a pending save against deletion. Restart with one or both routes, including identical hostnames. Check no forgotten PIN or target is restored, no fallback dial, no changed gestures and no deletion of unrelated favorites. |
+| **N2 · Missing local Forget PC** · fixed in M9.6, [device check](#r9-c-g) open | Before M9.6: [SettingsStore](../android/app/src/main/java/com/pcremote/client/data/SettingsStore.kt) stores one local endpoint and one remote endpoint. Only the latter has a forget operation. Legacy Drag Lock defaults depend on the presence of the saved host. [RemoteViewModel](../android/app/src/main/java/com/pcremote/client/ui/RemoteViewModel.kt) saves endpoint details asynchronously on login. | G. Forget while offline, dialing and connected. Race a pending save against deletion. Restart with one or both routes, including identical hostnames. Check no forgotten PIN or target is restored, no fallback dial, no changed gestures and no deletion of unrelated favorites. |
 | **N3 · Retry delay is capped, attempts are not** | [OkHttpWebSocketTransport](../android/app/src/main/java/com/pcremote/client/data/transport/OkHttpWebSocketTransport.kt) keeps scheduling after reaching 5 s waits. Network callbacks can reset the counter. [ConnectionSheet](../android/app/src/main/java/com/pcremote/client/ui/connection/ConnectionSheet.kt) shows Disconnect only when connected. The no-PIN Cancel is specific to that prompt. Moved-PC lookup currently starts on retry 4. | H. Count actual connection attempts to an offline test target. Confirm three, then zero more across at least 30 s, Wi-Fi callbacks and resume. Cancel during each attempt and wait. Verify one optional LAN scan, no automatic address change, no stale result and immediate manual retry. Check sleep and shutdown notices too. |
 | **N4 · Connecting can interrupt another person's drag** | [Server promotion and cleanup](../backend/src/pcremote/server.py) replace the active connection even if it is dragging. [test_clean_session_takeover](../backend/tests/test_server.py) checks exactly this. Android stops on `4002`. This is intended in the current single-session contract. | I. Keep that test for single mode. Add a separate two-client suite for shared mode. Check that the second login and an observer's disconnect cannot end the owner's drag or trigger cleanup of the wrong connection. |
+
+<a id="r9-c-g"></a>
+
+**Forget PC (M9.6), hands-on, open.** Needs the new APK. The PC program does not change. The PIN of the PC is needed again afterwards.
+
+1. Connect at home, open **Connect to PC**. **Forget PC** is in the card. Tap it, then **Cancel**, then again and Back: nothing changes and the connection stays.
+2. **Forget PC > Forget** while connected. The phone disconnects and stays so for at least 30 seconds, also after the screen was off. The PC keeps running, a running sleep timer too.
+3. The PC shows up in **Nearby PCs**. Choose it: the phone asks for the PIN, the wrong one is refused, the right one connects.
+4. Close PcRemote on the PC. While the phone is trying to reconnect, forget the PC. The attempts stop. Close and open the phone app: it doesn't dial. Start PcRemote again and pair.
+5. With Tailscale also saved: forget only **Local**. The Tailscale address and PIN stay, nothing connects by itself, **Reconnect** works over Tailscale. Then the other way around.
+6. With Tailscale in use, open **Remote access > Forget remote address**. The same question comes up. The home address connects as before, without asking for the PIN.
+7. Before and after: Drag Lock, the gestures and the pinned keys are the same. Favorite apps stay while one address of that PC is saved. When the question says that they go, they are gone.
 
 **Existing baseline only.** Five selected `test_server.py` cases passed with mock input and loopback sockets. They cover clean takeover, abrupt loss mid-drag, an unauthenticated second connection, server stop and a silent phone holding a button. No new behavior or physical handoff was tested.
 

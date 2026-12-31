@@ -195,7 +195,11 @@ class OkHttpWebSocketTransport(
         open(host, port, gen)
     }
 
-    override fun disconnect(expectedSession: String?) {
+    override fun disconnect(expectedSession: String?) = disconnect(expectedSession, forget = false)
+
+    override fun forget() = disconnect(null, forget = true)
+
+    private fun disconnect(expectedSession: String?, forget: Boolean) {
         val socketToClose: WebSocket?
         synchronized(lock) {
             if (expectedSession != null &&
@@ -210,6 +214,13 @@ class OkHttpWebSocketTransport(
             activeGen += 1L
             socketToClose = activeSocket
             activeSocket = null
+            if (forget) {
+                targetHost = null
+                targetPin = null
+                targetRemote = null
+                currentHostname = null
+                lastAuthErrorMessage = null
+            }
             _connectionState.value = ConnectionState.Disconnected
         }
         socketToClose?.close(1000, "Client disconnect")

@@ -2,7 +2,7 @@
 
 **Single roadmap · v0.2.0 baseline.** Read [AGENTS.md](AGENTS.md) for engineering constraints and [CONTEXT.md](CONTEXT.md) §6 for the v1 protocol. Update this plan and §10 after each milestone. Earlier plans and audit details remain in Git at `423727b`.
 
-**Next work** — Physical phone, PC and TV acceptance, now including [M7.10](#m710--fullscreen-in-any-web-player), fullscreen in any web player, [M7.11](#m711--media-controls-v2), the new media controls, and [M7.12](#m712--power-button), the Power button.
+**Next work** — Physical phone, PC and TV acceptance, now including [M7.10](#m710--fullscreen-in-any-web-player), fullscreen in any web player, [M7.11](#m711--media-controls-v2), the new media controls, [M7.12](#m712--power-button), the Power button, and [M9.6](#m96), Forget PC. Next in the connection work: M9.7 (Bundle H).
 
 The [M8 work and remaining device checks](#m8) include the Controls, Apps and Windows panels. [M9](#m9) proposes individual window actions, a separate TCL input trial and [connection controls for one or two phones](#m96). Keep experiments separate from release checks.
 
@@ -487,12 +487,15 @@ The demo simulates devices. Use real permissions, capabilities and §6. Keep unv
 
 #### M9.6 — Forget a saved PC from Connect to PC
 
-**Bundle G · Android, 31 December 2026.** [Connection UX and design](research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#connections) · [R9-C findings and checks](research/OPEN_QUESTIONS.md#r9-c). G → H → I is independent of the window and TV work. Apply the M9 gates above. G and H need no wire change. All tasks below are proposals.
+**Bundle G · Android, 31 December 2026.** [Connection UX and design](research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#connections) · [R9-C findings and checks](research/OPEN_QUESTIONS.md#r9-c). G → H → I is independent of the window and TV work. Apply the M9 gates above. G and H need no wire change. **G1–G2 are implemented and tested with fakes and a dry-run PC. The [hands-on check](research/OPEN_QUESTIONS.md#r9-c-g) on a real phone, PC and tailnet is open.** H and I are proposals. Details: [keyboard-and-ui.md](docs/frontend/keyboard-and-ui.md#connect-to-pc-m96) and [networking.md](docs/frontend/networking.md#forget-pc-m96).
 
 | Task and scope | Needs · size | Acceptance | Tests |
 |---|---|---|---|
-| [ ] G1 · Forget the selected saved endpoint | M8.3, M8.6 · S | Extend both SettingsStore implementations. Remove the selected local host, port, name and PIN or the separate Tailscale record atomically. Preserve the other route, shared favorites still in use, Drag Lock and unrelated preferences. Never match credentials by hostname. | DataStore and memory fixtures for local only, remote only, both, equal names, legacy preferences, failed write and delayed login save. |
-| [ ] G2 · Put Forget PC beside each saved entry | G1 · M | In Connect to PC show the route, name and address in a confirmation, even offline. Keep Disconnect separate. Stop matching work before removal. Clear the forgotten target and credentials from memory. Forgetting the active endpoint leaves the phone disconnected without fallback. Removing an unused entry leaves the current session alone. | ConnectionSheetTest and RemoteViewModelTest with cancel, active drag, pending login, another selected host, late callbacks, restart and rediscovery as an unsaved PC. No server reset or timer cancellation. |
+| [x] G1 · Forget the selected saved endpoint | M8.3, M8.6 · S | Extend both SettingsStore implementations. Remove the selected local host, port, name and PIN or the separate Tailscale record atomically. Preserve the other route, shared favorites still in use, Drag Lock and unrelated preferences. Never match credentials by hostname. | DataStore and memory fixtures for local only, remote only, both, equal names, legacy preferences, failed write and delayed login save. |
+| [x] G2 · Put Forget PC beside each saved entry | G1 · M | In Connect to PC show the route, name and address in a confirmation, even offline. Keep Disconnect separate. Stop matching work before removal. Clear the forgotten target and credentials from memory. Forgetting the active endpoint leaves the phone disconnected without fallback. Removing an unused entry leaves the current session alone. | ConnectionSheetTest and RemoteViewModelTest with cancel, active drag, pending login, another selected host, late callbacks, restart and rediscovery as an unsaved PC. No server reset or timer cancellation. |
+| [ ] G3 · Hands-on check | G2 · S | The [seven steps](research/OPEN_QUESTIONS.md#r9-c-g) on the real phone, PC and tailnet. | By the owner. |
+
+**Automated gate, 31 December 2026.** Android 435 tests, 0 failed, 3 opt-in live tests skipped. Lint without errors, debug APK built. The live session test and `LiveForgetTest` passed against `--dry-run` with and without a PIN. Screens rendered at 393 and 320 dp and at double text size and compared with the prototype.
 
 #### M9.7 — Three attempts and a visible Cancel
 

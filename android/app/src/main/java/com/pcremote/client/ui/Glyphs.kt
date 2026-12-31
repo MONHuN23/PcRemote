@@ -83,6 +83,9 @@ internal object Glyphs {
         "M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17")
     val Wifi = glyph("Wi-Fi", "M12 20h.01M2 8.82a15 15 0 0 1 20 0M5 12.859a10 10 0 0 1 14 0M8.5 16.429a5 5 0 0 1 7 0")
 
+    val Route = glyph("Route", circle(6f, 19f, 3f) + "M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15" + circle(18f, 5f, 3f))
+    val Help = glyph("Help", circle(12f, 12f, 10f) + "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3m.08 4h.01")
+
     /** The PC's cursor: filled for the display map, an outline on the touchpad. */
     const val POINTER = "M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435" +
         "l-1.579 6.126a.5.5 0 0 1-.947.063z"

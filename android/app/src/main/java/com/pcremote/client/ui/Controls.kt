@@ -123,7 +123,7 @@ internal val UiState.hostname get() = when (val c = connectionState) {
     is ConnectionState.PinRequired -> c.hostname
     is ConnectionState.NoPinConfirmation -> c.hostname
     else -> null
-} ?: remote?.takeIf { onRemote && it.host == currentHost && it.port == currentPort }?.hostname ?: power.hostname ?: currentHost
+} ?: saved.find { it.isAt(currentHost, currentPort) }?.hostname ?: power.hostname ?: currentHost
 
 @Composable
 internal fun ConnectionStatus(state: ConnectionState, label: String = state.status, singleLine: Boolean = false,

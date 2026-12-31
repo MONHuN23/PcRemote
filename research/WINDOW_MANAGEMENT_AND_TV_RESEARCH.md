@@ -147,6 +147,8 @@ Ha a próbák indokolják, egyetlen **TCL TV** sor fér el a Controls alatt, kü
 
 ### Mit felejtsen el?
 
+**Elkészült az M9.6-ban** (2026. december 31.), a leírás a [networking.md](../docs/frontend/networking.md#forget-pc-m96) fájlban van. Az alábbi szöveg a tervezéskori állapot.
+
 A [SettingsStore](../android/app/src/main/java/com/pcremote/client/data/SettingsStore.kt) egy helyi és egy Tailscale-címet tárol. A hálózaton felfedezett többi PC nem mentett bejegyzés. A [Connect to PC](../android/app/src/main/java/com/pcremote/client/ui/connection/ConnectionSheet.kt) a mentett helyi cím mellett kínáljon **Forget PC** gombot. A [Remote access](../android/app/src/main/java/com/pcremote/client/ui/connection/RemoteAccess.kt) meglévő törlése ugyanezt a megerősítést használja. Azonos névnél is szerepeljen az útvonal, a cím és a port. A kérdésből derüljön ki, melyik másik cím marad meg. Ne vezessünk be külön címtárat.
 
 A [RemoteViewModel](../android/app/src/main/java/com/pcremote/client/ui/RemoteViewModel.kt) a kiválasztott kapcsolatot az útvonal és a pontos végpont alapján bontsa. Törölje a hozzá tartozó PIN-t, a kézi mezőben maradt adatot, a tárban és a kapcsolatkezelőben lévő másolatokat, a függő kéréseket és az esetleges új címre vonatkozó javaslatot. A korábbi sikeres belépés későn befejeződő mentése ne írhassa vissza az adatokat. Sikertelen törlést jelezzen. Maradjon meg a Drag Lock tényleges beállítása a régi, még külön érték nélküli telepítéseknél is. A névhez tartozó kedvencek maradjanak meg, ha a másik mentett útvonal is használja őket. Az utolsó egyértelműen hozzájuk tartozó cím törlésekor a PC-hez tartozó kedvencek is törölhetők, ezt jelezze a kérdés.

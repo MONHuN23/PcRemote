@@ -835,7 +835,9 @@ PcRemote/
 
 ## 10. Current Project Status
 
-**31 December 2026 — Connection planning only.** [M9.6–M9.8](IMPLEMENTATION_PLAN.md#m96) propose Forget PC, a cancellable three-attempt cycle and optional [two-phone control](research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#turns). [R9-C](research/OPEN_QUESTIONS.md#r9-c) records current behavior and pending checks. The current §5.5 and §6 single-session takeover with `4002` remains in effect. No contract or runtime change.
+**M9.6 — Forget PC (31 December 2026).** Every address the phone has saved can be forgotten in **Connect to PC**, also offline, after a question that names the PC, route and address. A connection or a dial to it ends first and nothing else is dialed instead. The other route, its PIN, Drag Lock and the preferences stay; favorites go only with the last address of that PC. The sheet was redrawn after the M9 prototype, with **Remote access** as its own page. Android only: no wire, config or PC change, and the PC is not told. Automated tests, rendered screens and a live dry run with and without PIN only; the [hands-on steps](research/OPEN_QUESTIONS.md#r9-c-g) are open.
+
+**31 December 2026 — Connection planning only.** [M9.7–M9.8](IMPLEMENTATION_PLAN.md#m96) propose a cancellable three-attempt cycle and optional [two-phone control](research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#turns). [R9-C](research/OPEN_QUESTIONS.md#r9-c) records current behavior and pending checks. The current §5.5 and §6 single-session takeover with `4002` remains in effect. No contract or runtime change.
 
 **30 December 2026 — R9 research checkpoint only.** [Individual windows and TCL inputs](research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md) reviews the M8.9 stack at `7c7e130`. [M9](IMPLEMENTATION_PLAN.md#m9) proposes one shared selection for Apps and Windows, with separate TV qualification under X5/X6. [W1–W6 and device checks](research/OPEN_QUESTIONS.md#r9) distinguish mock observations from open hardware questions. No feature, §6 contract, permission, dependency or implementation milestone changed. The actual PC HDMI port, direct input selection and safe standby on the 55C6K are unverified.
 

@@ -132,6 +132,14 @@ class LoopbackMockTransport(
         _connectionState.value = ConnectionState.Disconnected
     }
 
+    override fun forget() {
+        disconnect()
+        lastConnectedHost = null
+        lastConnectedPort = null
+        lastConnectedPin = null
+        lastRemote = null
+    }
+
     override fun send(message: ClientMessage, expectedSession: String?): Boolean {
         val state = _connectionState.value
         if (expectedSession != null && (state as? ConnectionState.Connected)?.sessionId != expectedSession) return false

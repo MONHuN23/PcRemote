@@ -124,6 +124,8 @@ You need a **Windows 10 or 11** PC and a phone with **Android 8.0 or newer**, bo
 
 **The phone cannot find the PC?** Check that both are on the same Wi-Fi and that the router's *AP isolation* or *client isolation* is off. The PC must accept TCP port `9876` and UDP port `9877`. You can also type in the address shown in the PC window.
 
+**Remove a PC from the phone:** open **Connect to PC** and choose **Forget PC**. It works while the PC is off, too. The phone removes that address and its PIN. The PC itself does not change.
+
 ### Use it over Tailscale
 
 Not yet tried on a real network by the developers. The [checklist](research/OPEN_QUESTIONS.md#r8-n-m83) also explains the limits.

@@ -44,7 +44,7 @@ class GestureSettingsTest {
         assertEquals(home.copy(remote = remote, useRemote = true), DataStoreSettingsStore(context).settings.first())
         store.saveLastHost("192.168.1.5", 9876, "1111", "TV-PC")
         assertEquals(home.copy(remote = remote), store.settings.first())
-        store.forgetRemote()
+        store.forget(remote.host, remote.port)
         assertEquals(home, store.settings.first())
 
         // An address from before the two were kept apart moves over.

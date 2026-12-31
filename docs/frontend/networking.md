@@ -47,7 +47,18 @@
 * **PIN:** never sent when the PC asks for none (`PIN_OFF`; `NoPinConfirmation` does not exist here), or when it gives another name than the paired one (asks again). The address is bound from the first answer on, so it can't change between showing the PC and entering the PIN.
 * **`RouteFailed(problem)`** stops the retries: `VPN_OFF`, `NAME_NOT_FOUND`, `ADDRESS_CHANGED`, `REFUSED` (`403`), `PIN_OFF`, `FULL_NAME_NEEDED`. The first two are `retryable`: the VPN callback in `MainActivity` and coming back to the app try again. A DNS gap during a session is waited out like a lost link. `4001`, `4002` and Disconnect work as at home.
 * **Limits:** the phone can't tell which VPN app is on and doesn't verify the PC cryptographically. There is no automatic choice between the routes.
-* **`RemoteViewModel`:** `connectToHost` picks the route from the address. `candidatePin` belongs to one endpoint only. A remote PC is saved after a successful PIN login, never searched with discovery (`findMovedPc`), and discovery results in that range are dropped. `selectRoute` switches, `forgetRemote` deletes.
+* **`RemoteViewModel`:** `connectToHost` picks the route from the address. `candidatePin` belongs to one endpoint only. A remote PC is saved after a successful PIN login, never searched with discovery (`findMovedPc`), and discovery results in that range are dropped. `selectRoute` switches, `forgetPc` deletes.
+
+### Forget PC (M9.6)
+
+The phone has at most two saved addresses, one at home and one over Tailscale. `AppSettings.savedPcs()` (`data/SavedPc.kt`) lists them, and `UiState.saved` shows them, also offline. A nearby PC is not a saved one.
+
+* **By exact address.** `SettingsStore.forget(host, port)` removes one address with its PIN and name in a single write. It never looks at the name. The other route, its PIN and all preferences stay. **Drag Lock** gets its effective value written first, because an older install without a value derives it from the saved PC. The PC's favorites go only when no other saved address may belong to that PC (same name, or an unknown name).
+* **`RemoteViewModel.forgetPc`** ends the connection or dial to that address first: held buttons are released, retries, the search for a moved PC and late callbacks stop, and `RemoteTransport.forget()` drops the address and PIN from memory. Then it writes. Forgetting an address that is not in use leaves the session alone.
+* **A login that is still being saved** is cancelled and can't bring the address back. A login after the Forget waits for it, then is saved as new.
+* **Afterwards** the phone stays disconnected. The other saved address is shown but only **Reconnect** dials it. A fresh start of the app connects to it as to any saved PC. The forgotten PC may show up in Nearby PCs again and starts from zero, with its PIN.
+* **If the write fails** the entry comes back and `UiState.forgetError` says so. The connection stays closed.
+* **The PC is not told.** Its settings, its timer and its approval of this phone over Tailscale stay.
 
 ### Lifecycle and a changed PC address
 * Leaving the app disconnects; returning reconnects. Rotation, theme and fold changes recreate the activity but keep the session.
@@ -74,7 +85,7 @@ Runs on `Dispatchers.IO` using `java.net.DatagramSocket`:
 
 Uses Jetpack DataStore Preferences (or `SharedPreferences`) — **no Room/SQLite database**:
 * `lastHost: String?`, `lastPort: Int` (default `9876`), `savedPin: String?`, `lastHostname: String?`
-* `remote: RemoteEndpoint?` (address, port, its own PIN, the IP it led to, the PC's name) and `useRemote: Boolean` (last used route), in their own keys. `saveLastHost` never touches `remote`. A Tailscale address that an older version saved as `lastHost` is paired again with the PIN and then moves over.
+* `remote: RemoteEndpoint?` (address, port, its own PIN, the IP it led to, the PC's name) and `useRemote: Boolean` (last used route), in their own keys. `saveLastHost` never touches `remote`. `forget(host, port)` removes one of the two addresses, see [Forget PC](#forget-pc-m96). A Tailscale address that an older version saved as `lastHost` is paired again with the PIN and then moves over.
 * `favorites: Map<String, List<String>>`: the IDs of the pinned [apps](keyboard-and-ui.md#apps-and-favorites-m86) for each PC name, as JSON in one key. The eight PCs changed last are kept.
 * `sensitivity: Float` (default `1.0f`, range `0.5f..2.5f`)
 * `scrollSpeed: Float` (default `1.0f`, range `0.5f..2.5f`)

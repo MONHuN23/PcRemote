@@ -160,6 +160,28 @@ class MockupMatchTest {
     }
 
     @Test
+    fun connectToPcForgetsAfterAskingAndSurvivesRotation() {
+        press("connection_status_badge")
+        shootDialog("connect")
+        tap("remote_access")
+        shootDialog("remote")
+        rule.runOnIdle { (ShadowDialog.getLatestDialog() as androidx.activity.ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+        rule.onNodeWithTag("btn_forget").performScrollTo() // Back leaves the page, not the panel
+        press("btn_forget")
+        shootDialog("forget")
+        controller.recreate()
+        rule.waitForIdle()
+        assertTrue(model.uiState.value.connectionState is com.pcremote.client.data.transport.ConnectionState.Connected)
+        press("forget_confirm")
+        rule.onNodeWithTag("btn_forget").assertDoesNotExist()
+        rule.onNodeWithTag("connection_state").assertTextEquals("Disconnected")
+        rule.onNodeWithText("No saved PC").assertExists()
+        press("close_connection")
+        rule.onNodeWithTag("connection_status_badge").assertExists()
+        assertTrue(model.uiState.value.saved.isEmpty())
+    }
+
+    @Test
     fun anAppGoesToTheChosenDisplayOnlyWhenItIsInFront() {
         press("btn_controls")
         tap("controls_apps")

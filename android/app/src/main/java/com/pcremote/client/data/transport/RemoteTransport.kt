@@ -56,5 +56,7 @@ interface RemoteTransport {
     /** The VPN is (back) on: like [retryNow] for a remote route, also after it failed without one. */
     fun retryRemote() {}
     fun disconnect(expectedSession: String? = null)
+    /** Disconnects and drops the address and its PIN: nothing can dial it again but a new [connect]. */
+    fun forget()
     fun send(message: ClientMessage, expectedSession: String? = null): Boolean
 }
