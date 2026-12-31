@@ -115,9 +115,10 @@ Android soft keyboards (Gboard, Samsung Keyboard) use `InputConnection` composin
 2. **Live Keystroke Toggle:** Switches to an auto-correct-disabled sentinel buffer that immediately streams single typed characters (`text`) and `Backspace` (`key: "backspace"`) as pressed.
 3. **Shortcut & Special Keys Strip:** Direct one-tap pills above the IME for `Esc`, `Tab`, `Backspace` (hold-repeat), `Enter`, Arrows, `Space`, `F` (fullscreen), `Ctrl+T`, `Ctrl+W`, and `Ctrl+L`.
 
-### 5.5 Clean Session Takeover & Mandatory Disconnect Cleanup
+### 5.5 Clean Session Takeover, Two Phones & Mandatory Disconnect Cleanup
 * **Clean Takeover:** Because a phone waking from sleep or switching 2.4/5 GHz Wi-Fi bands often reconnects before the prior TCP socket times out, a newly authenticated WebSocket connection **replaces** any existing active session (closing the old socket with WebSocket close code `4002` `"REPLACED_BY_NEW_SESSION"`).
 * **Mandatory Input Reset:** Whenever a session ends or is replaced (`finally:` block), the backend **must** release any currently depressed mouse buttons (`left`, `right`, `middle`) and reset ballistics state so Windows never suffers a stuck drag or stuck key.
+* **Two phones, one at a time** *(M9.8, off by default)*: with `two_phones_enabled` and the PIN on, two phones on the home network that both know how to take turns stay connected together. Only one of them controls the PC at any moment (§6.4 item 22). Everything else keeps the takeover above.
 
 ---
 
@@ -187,6 +188,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
      "client_name": "Pixel 9"
    }
    ```
+   Optional `share_id` *(M9.8)*, `[A-Za-z0-9-]{8,64}`: the phone knows how to take turns with another one (§6.4 item 22). It is random, made new with every start of the app and never saved. It only says which connections belong to the same running app. It is not a login: the PIN is still checked first. Older PCs ignore it. A malformed one is `INVALID_PAYLOAD`.
 
 3. **`auth_ok` (Server -> Client):**
    ```json
@@ -200,6 +202,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    Optional `apps` *(M8.6, boolean)*: `true`: this phone may open the apps that the owner approved (§6.4 item 19). `false`: the PC can do it, but doesn't allow it now. Missing on older PCs, and over the remote route unless it is allowed there; clients then show no apps.
    Optional `display_setup` *(M8.7, only `true`)*: the PC lists connected displays that are off and keeps display profiles (§6.4 item 20). Missing on older PCs, over the remote route and when the PC can't do it; clients then show neither.
    Optional `windows` *(M8.9, only `true`)*: the PC says which window is in front and can move it to a display (§6.4 item 21). Optional `cursor` *(M8.9, only `true`)*: it can say where the cursor is. Both are missing on older PCs and over the remote route; clients then show neither.
+   Optional `turns` *(M9.8)*, e.g. `{"state":"free","turn":7}`: this connection takes turns with another phone. Same fields as `control` (§6.5 item 13). Missing whenever the old takeover applies: older PCs, the switch or the PIN off, the remote route, no `share_id`.
    *(On wrong PIN: server delays 500 ms, sends `error` with `"code": "AUTH_FAILED"`, and closes with WebSocket code `4001` after 3 failed attempts or auth timeout. Wrong PINs are also counted across connections: an address that must wait gets the same code, a `message` with the remaining seconds, and `4001`, even for the right PIN.)*
 
 ### 6.4 Client -> Server Input & Control Messages
@@ -492,6 +495,32 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * `request_id` is only echoed. After a lost answer send `windows_get`, never the move again.
    * Answers: `windows_state`, `icon` and `cursor` (§6.5 item 12).
 
+22. **Taking turns (`turn_ack`)** *(M9.8; optional, backward compatible)*
+
+   `{"type":"turn_ack","turn":7}`
+
+   **Who may stay.** Two connections stay open together only if the PC has `two_phones_enabled` (default false) and the PIN on, and both are on the home network, logged in with the PIN and sent a `share_id`. Every other combination keeps the takeover with `4002`:
+
+   | Connected | Arrives (right PIN) | What happens |
+   | :--- | :--- | :--- |
+   | nobody | anyone | It gets in. |
+   | one phone that takes turns | a second one that takes turns | Both stay. |
+   | one phone that takes turns | an older app, or the remote route | Takeover: the first one gets `4002`. |
+   | an older app, or the remote route | anyone | Takeover: the first one gets `4002`. |
+   | two phones | the same `share_id` as one of them, on the home network | It replaces only its own old connection (`4002`). |
+   | two phones | anyone else, or one of the two over the remote route | The newcomer is refused: `4003` with a `share_id`, else `4002`. Both phones stay. |
+
+   A wrong PIN never gets this far, so it can't disturb anyone. A phone that vanished without a goodbye keeps its place until the keepalive notices it (at most 25 s). Turning the switch or the PIN off leaves only the phone that had the last turn; the other one gets `4002`. A new PIN ends both with `4001`. Turning the switch on ends an older connection of a phone that could take turns with `1001` (`SETTINGS_CHANGED`), and it reconnects.
+
+   **Whose turn it is.** Being connected is not controlling. While the turn is free, the first action takes it and is carried out once. The other phone's actions are then dropped: not queued, not answered, no error.
+   * *Actions*: every message that does something at the PC or reads its clipboard. *Not actions*: `ping`, `turn_ack`, `config`, `cursor_watch`, `get_displays`, `display_setup_get`, `timer_get`, `apps_get`, `windows_get`, `icon_get`, `media_session` with `query` or `list_tabs`, a `move` or `scroll` by zero, and the `up` of a button that this phone does not hold. These work for both phones at any time, and never take or prolong a turn.
+   * The turn ends 1.5 s after the last action, by the PC's clock. It lasts longer while the phone holds a mouse button, while the PC still works on one of its actions, and while its display change waits for an answer. A phone that holds a button and stops answering loses it after 3 s, as before.
+   * If the phone disconnects, the PC first releases what it held and forgets its cursor lock, then the turn is free. The other phone leaving changes nothing.
+   * Every new turn has a higher number. **`turn_ack`** is the phone's echo of each `control`, sent before anything else. An action counts only if the phone has acknowledged the last turn (or had it itself). So a message that was on its way while the other phone had the turn is dropped, also when the turn is free again.
+   * `confirm_display_change` needs no turn. Only the phone that made the change may answer it (or the PC); one made in the PC's own window can be answered by both.
+   * Sensitivity, keyboard mode, cursor lock, text fields (`focus`), answers and `request_id`s belong to one phone. `display_change_pending` and its result go to the phone that asked; the other one gets the new list. The sleep timer and its news belong to the PC and go to both.
+   * The PC's own mouse and keyboard are never locked.
+
 ### 6.5 Server -> Client Status & Error Messages
 
 **Clipboard results.** Only a successful get includes text. Other results are disabled, empty, not_text, too_large, busy or failed with no payload. Use generic validation errors for malformed frames. UNKNOWN_TYPE disables transfers for this session. Ignore unmatched or late replies. Timeout cannot establish whether a write happened.
@@ -525,6 +554,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
 3. **Custom WebSocket Close Codes**
    * `4001`: Authentication failed, timed out or must wait, or the PIN was changed on the PC (Android client must **not** auto-retry blindly; prompt user to check PIN).
    * `4002`: Session replaced by a newer authenticated connection (Android client stops auto-reconnecting and shows `"Connected elsewhere / Disconnected"`).
+   * `4003` with reason `TWO_PHONES` *(M9.8)*: two phones are already taking turns on this PC (§6.4 item 22). Nobody was replaced. Sent only to clients with a `share_id`, right after the PIN. The client says so and does **not** retry by itself.
    * `1001` with reason `REMOTE_ACCESS_OFF` *(M8.3)*: the owner withdrew the remote permission or turned the PIN off. The next attempt gets `403`.
    * The standard codes `1001` (server closing, or a PC setting changed that the phone must notice) and `1013` (too many connections that have not logged in) are normal drops: the client may reconnect.
 
@@ -749,6 +779,15 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * `cursor` is in the same virtual desktop pixels as `displays`. At most 30 a second, only when it changed, the first one at once.
    * `apps_state` entries can have `icon_key` and, for a running app, `display_id`: the display of its window.
 
+13. **`control`** *(M9.8; optional, only after `auth_ok.turns`)*:
+
+   `{"type":"control","state":"busy","turn":8}`
+
+   * Sent to both phones whenever a turn starts or ends, never per input message. `state`: `"yours"`, `"busy"` (the other phone controls the PC) or `"free"`. Treat an unknown one as `free`.
+   * Answer each one with `turn_ack` at once. From `busy` on, send no actions, and give up everything that still waits for an answer: it was not carried out. After it, only a new touch or tap counts, never the rest of an old one.
+   * If `turn` went up and the state isn't `yours`, the other phone was in control in between, even if this one never saw `busy`.
+   * `busy` is a connected state. It is no reason to reconnect.
+
 ### 6.6 Mock Backend & Independent Testing Strategy
 * **Backend `--dry-run` Mode:** `python -m pcremote --dry-run` runs the full UDP discovery + WebSocket server using `LoggingMockInputController` instead of `Win32InputController`, allowing automated integration tests and Android emulator testing on the developer's PC without hijacking the physical cursor.
 * **Android `LoopbackMockTransport`:** Implements the `RemoteTransport` Kotlin interface entirely in-memory so Compose UI tests and offline UI development can exercise discovery, PIN pairing, gesture dispatch, and reconnection flows before connecting to a live Windows host.
@@ -835,11 +874,13 @@ PcRemote/
 
 ## 10. Current Project Status
 
+**M9.8 — Two phones taking turns (31 December 2026).** With **Two phones** on in the PC window (off by default; needs the PIN), two phones on the home network stay connected and the first action takes control. The other phone shows "The other phone is in control", keeps its own panels and **Disconnect**, and may act 1.5 s after the last action, with a fresh touch. A held button, a request still under way or a display trial keeps the turn. Late frames are dropped, a third phone is turned away, and each phone has its own sensitivity, cursor lock and answers. Additive wire changes: `auth.share_id`, `auth_ok.turns`, `control`, `turn_ack`, close code `4003` (§5.5, §6.4 item 22, §6.5 item 13); `PROTOCOL_VERSION` stays 1. With the switch off, an older app or the remote route everything works as before, with `4002`. Needs the new exe and the new APK. Details: [two-phones.md](docs/backend/two-phones.md). Automated tests, rendered screens and a live dry run with two clients only; the [hands-on steps](research/OPEN_QUESTIONS.md#r9-c-i) are open and 1.5 s is a trial value.
+
 **M9.7 — Three attempts and Cancel (31 December 2026).** The phone no longer dials an unavailable PC forever. A cycle has three attempts of at most 8 s, shown as "Attempt n of 3" with **Cancel** on the pad and in **Connect to PC**, then **PC unavailable** with **Retry** and **Switch PC**. Wi-Fi, VPN, rotation and coming back to the app give no extra attempts. After the third the phone looks once for a PC with the same name at a new home address and only offers it. After a restart of the PC, **Reconnect** has to be tapped. `4001`, `4002` and the remote stops are unchanged. Android only: no wire, config or PC change. Automated tests, rendered screens and a live dry run only; the [hands-on steps](research/OPEN_QUESTIONS.md#r9-c-h) are open.
 
 **M9.6 — Forget PC (31 December 2026).** Every address the phone has saved can be forgotten in **Connect to PC**, also offline, after a question that names the PC, route and address. A connection or a dial to it ends first and nothing else is dialed instead. The other route, its PIN, Drag Lock and the preferences stay; favorites go only with the last address of that PC. The sheet was redrawn after the M9 prototype, with **Remote access** as its own page. Android only: no wire, config or PC change, and the PC is not told. Automated tests, rendered screens and a live dry run with and without PIN only; the [hands-on steps](research/OPEN_QUESTIONS.md#r9-c-g) are open.
 
-**31 December 2026 — Connection planning only.** [M9.7–M9.8](IMPLEMENTATION_PLAN.md#m96) propose a cancellable three-attempt cycle (since implemented, see above) and optional [two-phone control](research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#turns). [R9-C](research/OPEN_QUESTIONS.md#r9-c) records current behavior and pending checks. The current §5.5 and §6 single-session takeover with `4002` remains in effect. No contract or runtime change.
+**31 December 2026 — Connection planning only.** [M9.7–M9.8](IMPLEMENTATION_PLAN.md#m96) propose a cancellable three-attempt cycle and optional [two-phone control](research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#turns) (both since implemented, see above). [R9-C](research/OPEN_QUESTIONS.md#r9-c) records the findings and pending checks. No contract or runtime change at that time.
 
 **30 December 2026 — R9 research checkpoint only.** [Individual windows and TCL inputs](research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md) reviews the M8.9 stack at `7c7e130`. [M9](IMPLEMENTATION_PLAN.md#m9) proposes one shared selection for Apps and Windows, with separate TV qualification under X5/X6. [W1–W6 and device checks](research/OPEN_QUESTIONS.md#r9) distinguish mock observations from open hardware questions. No feature, §6 contract, permission, dependency or implementation milestone changed. The actual PC HDMI port, direct input selection and safe standby on the 55C6K are unverified.
 

@@ -10,6 +10,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
@@ -75,8 +76,10 @@ internal fun JumpList(
 ) {
     val rows = media.jumpRows()
     PadCard("Jump to media", modifier.testTag("jump_list"), action = {
-        if (media.pinnedSession != null) ActionTile("Auto", Modifier.testTag("jump_auto"), flat = true,
-            ink = StatusNoteBlue, style = Control, padding = 12.dp, click = onAuto)
+        if (media.pinnedSession != null) OnThisPhone {
+            ActionTile("Auto", Modifier.testTag("jump_auto"), flat = true, ink = StatusNoteBlue, style = Control, padding = 12.dp,
+                click = onAuto)
+        }
     }) {
         Column(Modifier.heightIn(max = 286.dp).verticalScroll(rememberScrollState()),
             Arrangement.spacedBy(4.dp)) {
@@ -101,14 +104,15 @@ private fun Line(text: String, busy: Boolean = false) {
 
 @Composable
 private fun Place(row: JumpRow, jump: (Boolean) -> Unit) {
+    val usable = canAct()
     Row(
-        Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(RoundedCornerShape(14.dp))
+        Modifier.fillMaxWidth().alpha(if (usable) 1f else DISABLED_ALPHA).height(IntrinsicSize.Min).clip(RoundedCornerShape(14.dp))
             .background(if (row.current) Selected else ControlSurface),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(
             Modifier.weight(1f).fillMaxHeight().heightIn(min = 60.dp)
-                .clickable(role = Role.Button) { jump(false) }
+                .clickable(usable, role = Role.Button) { jump(false) }
                 .semantics { selected = row.current }
                 .testTag("jump_${row.tag}_${row.id}")
                 .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
@@ -123,7 +127,7 @@ private fun Place(row: JumpRow, jump: (Boolean) -> Unit) {
         }
         if (row.canFullscreen) Box(
             Modifier.width(52.dp).fillMaxHeight()
-                .clickable(role = Role.Button) { jump(true) }
+                .clickable(usable, role = Role.Button) { jump(true) }
                 .testTag("jump_${row.tag}_fullscreen_${row.id}"),
             Alignment.Center,
         ) {

@@ -67,7 +67,7 @@ internal fun VolumeSection(
     val level = target.appVolume?.takeIf { it in 0..100 }
     if (level == null) Text("${target.app} has no sound on the PC's output now, so its volume can't be set.",
         Modifier.heightIn(min = 52.dp).testTag("app_volume_message"), TextSecondary, style = Detail)
-    else key(target.id) { AppVolume(target, level, onAppVolume) }
+    else key(target.id, LocalTurns.current.lost) { AppVolume(target, level, onAppVolume) }
 }
 
 @Composable

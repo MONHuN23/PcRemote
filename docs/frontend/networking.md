@@ -17,7 +17,7 @@
 ## 2. Transport Seam (`data/transport/`)
 
 ### `RemoteTransport` Interface
-* `val connectionState: StateFlow<ConnectionState>` (`Disconnected`, `Connecting`, `Authenticating`, `Connected`, `PinRequired`, `NoPinConfirmation`, `ReplacedElsewhere`, `Reconnecting`, `Unreachable`, `RouteFailed`). `ConnectionState.attempt` is 1–3 while the phone is on its way by itself, else null
+* `val connectionState: StateFlow<ConnectionState>` (`Disconnected`, `Connecting`, `Authenticating`, `Connected`, `PinRequired`, `NoPinConfirmation`, `ReplacedElsewhere`, `TwoPhones`, `Reconnecting`, `Unreachable`, `RouteFailed`). `ConnectionState.attempt` is 1–3 while the phone is on its way by itself, else null
 * `fun connect(host: String, port: Int, pin: String?, remote: RemoteTarget? = null)`: with `remote` only the VPN may be used
 * `fun submitPin(pin: String)`, `fun acceptNoPin()` (answer to `NoPinConfirmation`)
 * `fun retryNow()`: ends a reconnect wait early, does nothing in other states. `fun retryRemote()`: the VPN came up; also leaves `RouteFailed` when the problem is `retryable`
@@ -35,6 +35,7 @@
 * **Close-code rules:**
   * `4001` (auth failed/timeout) → transition to `PinRequired`, **stop** auto-retry.
   * `4002` (session replaced) → transition to `ReplacedElsewhere`, **stop** auto-retry.
+  * `4003` (two phones are connected) → transition to `TwoPhones`, **stop** auto-retry.
   * Anything else → the next of [three attempts](#three-attempts-m97).
 * On reconnect success, pushes saved `sensitivity` via `ConfigMessage`.
 
@@ -49,6 +50,18 @@ A cycle has `MAX_ATTEMPTS = 3` attempts, then the state is `Unreachable` and not
 * **Leaving the app:** `pause()` disconnects and remembers what is left. An attempt under way counts as used. `resume()` goes on from there, or says `Unreachable`. A session that worked gets a new cycle. A given-up or cancelled one stays so.
 * **Cancel** is `disconnect()`: it bumps the generation, so an answer that comes too late changes nothing. Address and PIN stay.
 * `4001`, `4002`, `403` over Tailscale and the other `RouteProblem`s stop at once, as before.
+
+### Two phones (M9.8)
+
+Wire: [CONTEXT.md](../../CONTEXT.md) §6.4 item 22. PC: [two-phones.md](../backend/two-phones.md).
+
+* **`share_id`** goes with every login. It is random, made once per run of the app and never saved, so all connections of one running app have the same.
+* **`Connected.turns`** is null on a PC that doesn't share. Else `Turns(busy, lost)`: `busy` while the other phone is in control, `lost` counts how often it took control since this connection began. A turn that came and went before this phone heard of it counts too.
+* **`turn_ack`** is sent in the same step in which the state changes, under the transport's lock. `send` checks and queues under that lock too, so no action can get in between or slip out before the answer.
+* **While `busy`** `send` refuses every `isAction` message and returns `false`. Releases, `ping` and questions still go out. The state stays `Connected`: no attempts, no error text.
+* **`isAction`** (`Messages.kt`) lists what is **not** an action, like the PC does.
+* **`RemoteViewModel.onTurnLost`** runs when `lost` goes up. It lets go of the pad and gives up what the PC hasn't answered: clipboard, app, window, timer, display change, power command. It says "The other phone took control, so this wasn’t done." and asks the PC what is true. Nothing is sent again.
+* **`sendTransportMessage(…, lost)`** also refuses an action from a screen that was drawn before the interruption.
 
 ### Remote route (M8.3)
 

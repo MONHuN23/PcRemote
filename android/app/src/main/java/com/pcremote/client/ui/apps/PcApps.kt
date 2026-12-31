@@ -2,6 +2,7 @@ package com.pcremote.client.ui.apps
 
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.protocol.*
+import com.pcremote.client.ui.NOT_DONE
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -97,6 +98,14 @@ internal class AppsLink(
             delay(ANSWER_WAIT_MS)
             finish("unverified")
         }
+    }
+
+    /** The other phone took control: an app that is still waited for was not opened. */
+    fun giveUp(): Boolean {
+        if (pending == null) return false
+        settle()
+        update(state().copy(opening = null, problem = NOT_DONE))
+        return true
     }
 
     fun onState(msg: AppsStateMessage) {

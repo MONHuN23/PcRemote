@@ -19,6 +19,7 @@ import com.pcremote.client.data.without
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.RemoteTransport
 import com.pcremote.client.data.transport.RemoteTarget
+import com.pcremote.client.data.transport.Turns
 import com.pcremote.client.data.transport.isRemoteAddress
 import com.pcremote.client.data.transport.remoteHostOrNull
 import com.pcremote.client.data.transport.wsUrlOrNull
@@ -66,6 +67,9 @@ import com.pcremote.client.protocol.AppResultMessage
 import com.pcremote.client.protocol.AppsStateMessage
 import com.pcremote.client.protocol.TimerAction
 import com.pcremote.client.protocol.TimerStateMessage
+import com.pcremote.client.protocol.isAction
+import com.pcremote.client.ui.connection.TAKEN_OVER
+import com.pcremote.client.ui.connection.TWO_PHONES
 import com.pcremote.client.ui.media.autoJumpPreview
 import com.pcremote.client.ui.media.jumpRows
 import com.pcremote.client.ui.controls.ControlsPage
@@ -373,7 +377,7 @@ class RemoteViewModel(
         transfers.start(toPc, session, clipboard)
     }
 
-    fun cancelTransfer() = transfers.clear()
+    fun cancelTransfer(why: String? = null) = transfers.clear(why)
 
     private fun leaveContext() {
         resetPad?.invoke(false)
@@ -449,6 +453,9 @@ class RemoteViewModel(
 
     /** Ends the wait for a PC that never locks, sleeps or turns off. */
     private var powerWait: Job? = null
+
+    /** A power command that the PC hasn't answered yet. */
+    private var powerAsked: PowerAction? = null
 
     /** The PC's last word, kept while another power command is under way. */
     private var pcLocked = false
@@ -544,6 +551,7 @@ class RemoteViewModel(
                 val old = previousConnectionState as? ConnectionState.Connected
                 val connected = newState as? ConnectionState.Connected
                 val changed = old?.sessionId != connected?.sessionId
+                val lostTurn = !changed && old?.turns?.lost != connected?.turns?.lost
                 if (changed) {
                     leaveContext()
                     locked = false
@@ -573,6 +581,7 @@ class RemoteViewModel(
                     switchTimeout?.cancel()
                     lateAnswer = false
                     powerWait?.cancel()
+                    powerAsked = null
                     pcLocked = false
                     _uiState.update {
                         val stage = it.power.stage?.afterConnectionLost().takeIf { connected == null }
@@ -617,7 +626,7 @@ class RemoteViewModel(
                             power = PowerUiState(),
                         )
 
-                        is ConnectionState.Connected -> state.copy(
+                        is ConnectionState.Connected -> if (!changed) state.copy(connectionState = newState) else state.copy(
                             connectionState = newState,
                             isConnectionSheetOpen = false,
                             errorMessage = null,
@@ -633,9 +642,11 @@ class RemoteViewModel(
                             displays = state.displays.copy(locked = null, displays = reportedDisplays),
                         )
 
-                        is ConnectionState.ReplacedElsewhere -> state.copy(
+                        is ConnectionState.ReplacedElsewhere,
+                        is ConnectionState.TwoPhones,
+                        -> state.copy(
                             connectionState = newState,
-                            errorMessage = "Session replaced by another device",
+                            errorMessage = if (newState == ConnectionState.TwoPhones) TWO_PHONES else TAKEN_OVER,
                             power = PowerUiState(),
                         )
 
@@ -685,10 +696,32 @@ class RemoteViewModel(
                     displaySetupLink.sessionChanged(connected, _uiState.value.isDisplaySheetOpen)
                     showPins()
                 }
+                if (lostTurn) onTurnLost()
                 updateMediaPolling()
                 if (newState == ConnectionState.Unreachable) findMovedPc()
             }
         }
+    }
+
+    /**
+     * The other phone took control. What this one had begun is over and is not sent again: the PC dropped whatever it
+     * hasn't answered by now. Then the PC is asked what is true, because this phone may show what it hoped for.
+     */
+    private fun onTurnLost() {
+        resetPad?.invoke(false)
+        cancelTransfer(NOT_DONE.takeIf { transfers.busy })
+        droppedAt = null
+        val inControls = listOf(appsLink.giveUp(), timerLink.giveUp(), deskLink.giveUp()).any { it }
+        val gaveUp = displaySetupLink.giveUp() || _uiState.value.displays.switching != null || powerAsked != null ||
+            inControls && !_uiState.value.isControlsSheetOpen // there it says so by itself
+        switchTimeout?.cancel()
+        jumpingTo = null
+        tabJumpPending = false
+        if (powerAsked != null) endPower(null)
+        _uiState.update { it.copy(pcTextFieldFocused = false, displays = it.displays.copy(switching = null)) }
+        if (gaveUp) _videoFeedback.tryEmit(NOT_DONE)
+        sendTransportMessage(GetDisplaysMessage)
+        mediaPollJob?.cancel()
     }
 
     /**
@@ -830,7 +863,7 @@ class RemoteViewModel(
         }
         _uiState.update { it.copy(pcTextFieldFocused = true, previewEpoch = it.previewEpoch + 1) }
         if (state.keyboardPopupMode != KeyboardPopupMode.SMART || msg.intent != FocusIntent.OPEN) return
-        if (state.connectionState !is ConnectionState.Connected ||
+        if (state.connectionState !is ConnectionState.Connected || turns.busy ||
             state.isConnectionSheetOpen || state.isSettingsSheetOpen ||
             state.isDisplaySheetOpen || state.isControlsSheetOpen || state.power != PowerUiState()
         ) {
@@ -1031,8 +1064,9 @@ class RemoteViewModel(
         transport.submitPin(cleanPin)
     }
 
-    fun releaseFailed(session: String?) {
-        if (session != null) transport.disconnect(session)
+    /** The PC may still hold a button for this phone. It doesn't if the other one was in control since. */
+    fun releaseFailed(session: String?, lost: Int = turns.lost) {
+        if (session != null && !turns.busy && lost == turns.lost) transport.disconnect(session)
     }
 
     /** Disconnect, and Cancel on the way to a PC. The pairing stays. */
@@ -1945,6 +1979,7 @@ class RemoteViewModel(
         _uiState.update { it.copy(power = it.power.closed()) }
         if (!sendTransportMessage(PowerMessage(action))) return
         _uiState.update { it.copy(power = PowerUiState(stage = action.stage, hostname = it.hostname)) }
+        powerAsked = action
         waitForPower(if (action == PowerAction.LOCK) LOCK_WAIT_MS else POWER_WAIT_MS) {
             when (action) {
                 PowerAction.LOCK, PowerAction.SLEEP -> action.failure
@@ -1964,6 +1999,7 @@ class RemoteViewModel(
     private fun onPowerResult(msg: PowerResultMessage) {
         val action = PowerAction.of(msg.action) ?: return
         if (_uiState.value.power.stage != action.stage) return
+        powerAsked = null
         when (msg.result) {
             // A locked PC stays connected; the others are done when the connection ends.
             "ok" -> if (action == PowerAction.LOCK) powerWait?.cancel()
@@ -1993,6 +2029,7 @@ class RemoteViewModel(
         _uiState.update { it.copy(power = PowerUiState(stage = PowerStage.LOCKED.takeIf { pcLocked })) }
         if (message != null) _videoFeedback.tryEmit(message)
         powerWait?.cancel()
+        powerAsked = null
     }
 
     private val PowerAction.stage: PowerStage get() = when (this) {
@@ -2118,13 +2155,20 @@ class RemoteViewModel(
         viewModelScope.launch { settingsStore.saveFocusVideoForFullscreen(enabled) }
     }
 
+    /** What the connection knows by now, which may be more than the screen shows. */
+    private val turns: Turns get() = (transport.connectionState.value as? ConnectionState.Connected)?.turns ?: Turns()
+
+    /** [lost]: [Turns.lost] as the screen knows it. A touch from before the other phone took control is over. */
     fun sendTransportMessage(
         message: ClientMessage,
         session: String? = (_uiState.value.connectionState as? ConnectionState.Connected)?.sessionId,
+        lost: Int = turns.lost,
     ): Boolean {
         if (session != (_uiState.value.connectionState as? ConnectionState.Connected)?.sessionId) return false
+        if (message.isAction && lost != turns.lost) return false
         if (session == null || !transport.send(message, session)) {
-            _uiState.update { it.copy(errorMessage = "Disconnected · tap connection status") }
+            // Waiting for one's turn is no error, and the pad says it.
+            if (!turns.busy) _uiState.update { it.copy(errorMessage = "Disconnected · tap connection status") }
             return false
         }
         if (message is ClickMessage || message is KeyMessage) droppedAt = null

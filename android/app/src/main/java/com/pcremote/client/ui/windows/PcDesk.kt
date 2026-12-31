@@ -2,6 +2,7 @@ package com.pcremote.client.ui.windows
 
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.protocol.*
+import com.pcremote.client.ui.NOT_DONE
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -118,6 +119,17 @@ internal class DeskLink(
         if (!state().offered) return
         bound = app to to
         refresh()
+    }
+
+    /** The other phone took control: nothing is moved for this one any more. */
+    fun giveUp(): Boolean {
+        val waited = pending != null || bound != null
+        bound = null
+        if (pending != null) {
+            settle()
+            update(state().copy(moving = false, problem = NOT_DONE))
+        }
+        return waited
     }
 
     fun onState(msg: WindowsStateMessage) {

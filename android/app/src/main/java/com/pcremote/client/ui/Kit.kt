@@ -77,15 +77,16 @@ internal fun TileButton(
     label: String, modifier: Modifier, enabled: Boolean = true, name: String = label,
     icon: @Composable () -> Unit, click: () -> Unit,
 ) {
+    val usable = canAct(enabled)
     val source = remember { MutableInteractionSource() }
     val lit = source.collectIsPressedAsState().value
     val focused by source.collectIsFocusedAsState()
     Column(
-        modifier.heightIn(min = 62.dp).alpha(if (enabled) 1f else DISABLED_ALPHA)
+        modifier.heightIn(min = 62.dp).alpha(if (usable) 1f else DISABLED_ALPHA)
             .background(if (lit) Selected else ControlSurface, buttonShape)
             .then(if (focused) Modifier.border(2.dp, AccentBlue, buttonShape) else Modifier)
             .semantics(mergeDescendants = true) { if (name != label) contentDescription = name }
-            .clickable(source, null, enabled, role = Role.Button, onClick = click)
+            .clickable(source, null, usable, role = Role.Button, onClick = click)
             .padding(horizontal = 4.dp, vertical = 10.dp),
         Arrangement.spacedBy(5.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
     ) {
@@ -127,15 +128,16 @@ internal fun Entry(
     enabled: Boolean = true, clickLabel: String? = null, icon: @Composable () -> Unit = {},
     end: @Composable () -> Unit = {}, click: () -> Unit,
 ) {
+    val usable = canAct(enabled)
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
     Row(
-        modifier.fillMaxWidth().heightIn(min = 56.dp).alpha(if (enabled) 1f else DISABLED_ALPHA)
+        modifier.fillMaxWidth().heightIn(min = 56.dp).alpha(if (usable) 1f else DISABLED_ALPHA)
             .background(if (chosen == true || pressed) Selected else if (flat) Color.Transparent else ControlSurface, buttonShape)
             .then(if (focused) Modifier.border(2.dp, AccentBlue, buttonShape) else Modifier)
             .then(if (chosen != null) Modifier.semantics { selected = chosen } else Modifier)
-            .clickable(source, null, enabled, clickLabel, Role.Button, onClick = click).testTag(tag)
+            .clickable(source, null, usable, clickLabel, Role.Button, onClick = click).testTag(tag)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         Arrangement.spacedBy(13.dp), Alignment.CenterVertically,
     ) {

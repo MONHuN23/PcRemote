@@ -37,7 +37,7 @@ internal fun ConfirmDialog(
                 if (caution != null) Caution(caution)
                 val buttons: @Composable (Modifier) -> Unit = { place ->
                     val button = place
-                    ActionTile(no, button.testTag("${tag}_cancel"), click = onCancel)
+                    OnThisPhone { ActionTile(no, button.testTag("${tag}_cancel"), click = onCancel) }
                     ActionTile(yes, button.testTag("${tag}_confirm"), primary = !danger, fill = StatusErrorColor,
                         ink = OnDanger, style = strong, click = onConfirm)
                 }

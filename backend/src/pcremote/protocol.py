@@ -112,6 +112,7 @@ class ProtocolError(Exception):
 class AuthMessage:
     pin: str
     client_name: str = ""
+    share_id: str | None = None  # knows how to take turns; the same for all connections of one app run
 
 
 @dataclass(frozen=True)
@@ -341,6 +342,13 @@ class CursorWatchMessage:
 
 
 @dataclass(frozen=True)
+class TurnAckMessage:
+    """The phone knows of this turn; whatever it sends from here on belongs to it or a later one."""
+
+    turn: int
+
+
+@dataclass(frozen=True)
 class WindowsGetMessage:
     request_id: str
 
@@ -364,7 +372,7 @@ class IconGetMessage:
 DeskMessage = Union[WindowsGetMessage, WindowMoveMessage, IconGetMessage]
 
 ClientMessage = Union[
-    CursorWatchMessage, WindowsGetMessage, WindowMoveMessage, IconGetMessage,
+    TurnAckMessage, CursorWatchMessage, WindowsGetMessage, WindowMoveMessage, IconGetMessage,
     ClipboardGetMessage, ClipboardSetMessage,
     AuthMessage, MoveMessage, ClickMessage, MouseButtonMessage, ScrollMessage,
     TextMessage, KeyMessage, MediaMessage, ConfigMessage, PingMessage,
@@ -394,6 +402,7 @@ class AuthOkMessage:
     display_setup: bool = False  # displays that are off and profiles are offered (M8.7)
     windows: bool = False  # the foreground window can be shown and moved
     cursor: bool = False  # the cursor's position can be watched
+    turns: ControlMessage | None = None  # this connection takes turns with another phone (M9.8)
 
 
 @dataclass(frozen=True)
@@ -658,6 +667,14 @@ class AppResultMessage:
 
 
 @dataclass(frozen=True)
+class ControlMessage:
+    """Whose turn it is, as one of the two phones sees it."""
+
+    state: str  # free | yours | busy
+    turn: int
+
+
+@dataclass(frozen=True)
 class CursorMessage:
     """Physical pixels of the virtual desktop, like the places in ``displays``."""
 
@@ -689,7 +706,7 @@ class IconMessage:
 
 
 ServerMessage = Union[
-    CursorMessage, WindowsStateMessage, IconMessage,
+    ControlMessage, CursorMessage, WindowsStateMessage, IconMessage,
     AppsStateMessage, AppResultMessage, DisplaySetupMessage,
     DisplayChangePendingMessage, PowerResultMessage, LockStateMessage, TimerStateMessage,
     ClipboardResultMessage,
@@ -772,7 +789,18 @@ def _p_auth(d: dict[str, Any]) -> AuthMessage:
     name = _str(d, "client_name", required=False)
     if len(pin) > MAX_PIN_LEN or len(name) > MAX_CLIENT_NAME_LEN:
         raise _invalid("auth field too long")
-    return AuthMessage(pin=pin, client_name=name)
+    share_id = d.get("share_id")
+    if share_id is not None and (not isinstance(share_id, str)
+                                 or not re.fullmatch(r"[A-Za-z0-9-]{8,64}", share_id)):
+        raise _invalid("Invalid share ID")
+    return AuthMessage(pin=pin, client_name=name, share_id=share_id)
+
+
+def _p_turn_ack(d: dict[str, Any]) -> TurnAckMessage:
+    turn = _int(d, "turn")
+    if turn < 0:
+        raise _invalid("Field 'turn' must not be negative")
+    return TurnAckMessage(turn)
 
 
 def _p_move(d: dict[str, Any]) -> MoveMessage:
@@ -1082,6 +1110,7 @@ _PARSERS: dict[str, Callable[[dict[str, Any]], ClientMessage]] = {
     "auth": _p_auth, "move": _p_move, "click": _p_click,
     "mouse_button": _p_mouse_button, "scroll": _p_scroll, "text": _p_text,
     "key": _p_key, "media": _p_media, "config": _p_config, "ping": _p_ping,
+    "turn_ack": _p_turn_ack,
     "media_session": _p_media_session, "get_displays": _p_get_displays,
     "set_app_volume": _p_app_volume,
     "set_brightness": lambda d: SetBrightnessMessage(_display_id(d), _percent(d, "brightness")),
@@ -1186,7 +1215,10 @@ def serialize_server_message(msg: ServerMessage) -> str:
                        **({"apps": msg.apps} if msg.apps is not None else {}),
                        **({"display_setup": True} if msg.display_setup else {}),
                        **({"windows": True} if msg.windows else {}),
-                       **({"cursor": True} if msg.cursor else {})})
+                       **({"cursor": True} if msg.cursor else {}),
+                       **({"turns": asdict(msg.turns)} if msg.turns is not None else {})})
+    if isinstance(msg, ControlMessage):
+        return _dumps({"type": "control", **asdict(msg)})
     if isinstance(msg, CursorMessage):
         return _dumps({"type": "cursor", "x": msg.x, "y": msg.y})
     if isinstance(msg, WindowsStateMessage):
@@ -1284,7 +1316,10 @@ def serialize_client_message(msg: ClientMessage) -> str:
         return _dumps({"type": "clipboard_set", "request_id": msg.request_id,
                        "text": clipboard_text(msg.text)})
     if isinstance(msg, AuthMessage):
-        return _dumps({"type": "auth", "pin": msg.pin, "client_name": msg.client_name})
+        return _dumps({"type": "auth", "pin": msg.pin, "client_name": msg.client_name,
+                       **({"share_id": msg.share_id} if msg.share_id is not None else {})})
+    if isinstance(msg, TurnAckMessage):
+        return _dumps({"type": "turn_ack", "turn": msg.turn})
     if isinstance(msg, MoveMessage):
         return _dumps({"type": "move", "dx": msg.dx, "dy": msg.dy, "dt": msg.dt})
     if isinstance(msg, ClickMessage):
@@ -1390,7 +1425,10 @@ def parse_server_message(raw: str) -> ServerMessage:
             return AuthOkMessage(d["session_id"], d.get("clipboard_text") is True, tuple(d.get("power", ())),
                                  tuple(d["timer"]) if "timer" in d else None, d.get("apps"),
                                  d.get("display_setup") is True, d.get("windows") is True,
-                                 d.get("cursor") is True)
+                                 d.get("cursor") is True,
+                                 ControlMessage(**d["turns"]) if "turns" in d else None)
+        if t == "control":
+            return ControlMessage(d["state"], d["turn"])
         if t == "cursor":
             return CursorMessage(d["x"], d["y"])
         if t == "windows_state":

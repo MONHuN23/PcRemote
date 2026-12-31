@@ -97,6 +97,16 @@ internal class DisplaySetupLink(
         return true
     }
 
+    /** The other phone took control: nothing was saved. */
+    fun giveUp(): Boolean {
+        if (!state().saving) return false
+        timeout?.cancel()
+        askedId = null
+        update(state().copy(saving = false))
+        refresh()
+        return true
+    }
+
     fun onSetup(msg: DisplaySetupMessage) {
         if (msg.requestId != askedId) return // a newer question is on its way
         timeout?.cancel()

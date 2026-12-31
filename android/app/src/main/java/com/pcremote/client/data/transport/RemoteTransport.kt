@@ -10,6 +10,14 @@ import kotlinx.coroutines.flow.StateFlow
 /** A PC that doesn't answer is dialed this often, then only the user starts again. */
 const val MAX_ATTEMPTS = 3
 
+/** Two phones share one PC: only one of them controls it at a time, and waiting is not a lost connection. */
+data class Turns(
+    /** The other phone is in control. What this one sends to the PC now is refused. */
+    val busy: Boolean = false,
+    /** How often the other phone took control. When it goes up, what was going on before is over: only a new touch counts. */
+    val lost: Int = 0,
+)
+
 sealed interface ConnectionState {
     /** On the way to the PC by itself: the attempt under way or waited for, 1..[MAX_ATTEMPTS]. Null in all other states. */
     val attempt: Int? get() = null
@@ -36,6 +44,8 @@ sealed interface ConnectionState {
         val windows: Boolean = false,
         /** The PC tells where its cursor is while asked to. */
         val cursor: Boolean = false,
+        /** Two phones can share this PC; null = the last one to log in has it for itself. */
+        val turns: Turns? = null,
     ) : ConnectionState
     data class PinRequired(
         val hostname: String? = null,
@@ -45,6 +55,8 @@ sealed interface ConnectionState {
     /** A PC we have a PIN for says it needs none: nothing is sent until the user agrees. */
     data class NoPinConfirmation(val hostname: String? = null) : ConnectionState
     data object ReplacedElsewhere : ConnectionState
+    /** Two other phones share the PC already. Nothing goes on by itself. */
+    data object TwoPhones : ConnectionState
     /** Waits before [attempt]. */
     data class Reconnecting(override val attempt: Int) : ConnectionState
     /** All attempts failed. Nothing goes on by itself. */
@@ -75,5 +87,6 @@ interface RemoteTransport {
     fun disconnect(expectedSession: String? = null)
     /** Disconnects and drops the address and its PIN: nothing can dial it again but a new [connect]. */
     fun forget()
+    /** False if it wasn't sent, such as an action while the other phone is in control. */
     fun send(message: ClientMessage, expectedSession: String? = null): Boolean
 }

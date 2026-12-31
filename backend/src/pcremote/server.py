@@ -1,5 +1,8 @@
 """WebSocket server: /health, Origin rejection, PIN auth, session takeover, dispatch.
 
+One phone controls the PC at a time. Two may be connected if the owner allows it (M9.8): who
+gets in is decided in ``sessions.py``, whose turn it is in ``turns.py``.
+
 Built on the modern ``websockets.asyncio.server`` API (handler takes one
 ``connection`` argument; ``process_request(connection, request)``).
 """
@@ -53,8 +56,10 @@ from .launcher import AppLauncher
 from .media import MediaController, VideoWindow, fullscreen_reply
 from .net_policy import Route, client_route, is_shared_address
 from .power import PowerControl, PowerProvider
+from .sessions import Session, admit
 from .sleep_clock import Clock
 from .sleep_timer import SleepTimer
+from .turns import Turns, is_action
 from .window_desk import WindowDesk, WindowService
 from .protocol import (
     DISPLAY_SETUP_ACTIONS,
@@ -110,6 +115,7 @@ from .protocol import (
     TimerMessage,
     TimerSetMessage,
     TimerStateMessage,
+    TurnAckMessage,
     WindowMoveMessage,
     WindowsGetMessage,
     parse_client_message,
@@ -124,6 +130,7 @@ CLOSE_GOING_AWAY = 1001  # the app reconnects by itself
 CLOSE_TRY_LATER = 1013
 CLOSE_AUTH_FAILED = 4001
 CLOSE_REPLACED = 4002
+CLOSE_TWO_PHONES = 4003  # turned away: two phones already take turns
 AUTH_TIMEOUT_S = 10.0
 AUTH_FAIL_DELAY_S = 0.5
 MAX_AUTH_ATTEMPTS = 3
@@ -207,7 +214,7 @@ class _PageSteps:
         self._pointer: tuple[tuple[int, int], tuple[int, int] | None] | None = None  # before, after
 
     def alive(self) -> bool:
-        return self._server.active is self._conn
+        return self._server.connected(self._conn)
 
     async def on_page(self, step: str, *args: Any) -> Any:
         result = await self._server.media.on_page(step, self._hwnd, *args)
@@ -215,8 +222,11 @@ class _PageSteps:
         return result
 
     def hover(self, area: Rect) -> bool:
-        inp, lock, (x, y) = self._server.input, self._server._lock_rect, center(area)
-        if self._server._holding or (lock is not None and not contains(lock, x, y)):
+        phone = self._server.sessions.get(self._conn)
+        if phone is None:
+            return False
+        inp, lock, (x, y) = self._server.input, phone.lock_rect, center(area)
+        if phone.holding or (lock is not None and not contains(lock, x, y)):
             return False
         before = inp.cursor_position()
         inp.warp_cursor(x, y)
@@ -240,7 +250,7 @@ class _PageSteps:
 
 
 class PcRemoteServer:
-    """Single-active-session remote control server."""
+    """Remote control server with one phone in control at a time."""
 
     def __init__(
         self,
@@ -277,21 +287,15 @@ class PcRemoteServer:
         self.discovery_error: str | None = None  # set when phones can't find this PC
         self._pending: dict[str, int] = {}  # connections before login, per address
         self._warn_at: dict[str, float] = {}
-        self.sensitivity = 1.0
-        self.client_popup_mode: str | None = None  # the phone's choice (config message)
-        self.active: ServerConnection | None = None
-        self._pin_verified = False  # the active phone logged in with the PIN
-        self.remote = False  # the active phone uses the remote route
+        self.sessions: dict[ServerConnection, Session] = {}  # one phone, or two that take turns
+        self._current: Session | None = None  # whose pointer settings apply: it had the last turn
+        self.turns: Turns[Session] = Turns(self._keeps_turn, self._turn_changed)
         self.refused_remote: str | None = None  # shared-range address turned away last
-        self._holding: set[str] = set()  # mouse buttons the phone holds down
-        self._hold_task: asyncio.Task[None] | None = None
-        self._drag_px = 0  # distance moved since a button went down
         self._entering_fullscreen = False
         self._server: Server | None = None
         self._bg: set[asyncio.Task[Any]] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
         self.clipboard = ClipboardWorker(clipboard) if clipboard is not None else None
-        self._clipboard_owner: ServerConnection | None = None
         # No controller = media control not offered: requests answer "available": false.
         self.media = media or MediaController(None)
         # No provider = multi-monitor control not offered ("available": false).
@@ -303,33 +307,27 @@ class PcRemoteServer:
             skip=lambda: "display_trial" if self.display_guard.pending else None,
             on_change=self._timer_changed)
         self.power.timer_active = lambda: self.timer.active
-        self._timer_listener: ServerConnection | None = None  # knows the timer messages
-        self._levels: dict[type, dict[str, SetBrightnessMessage | SetAppVolumeMessage]] = {}
-        self.locked_display: str | None = None  # id the cursor is locked to (this session)
         self.display_guard = DisplayChangeGuard(displays, on_outcome=self._display_outcome)
         self.display_setup = DisplaySetup(displays, config, self.display_guard)
         self._trying: Change | None = None  # the profile or display that is being tried
         self._pc_waits: asyncio.Future[str] | None = None  # the PC's window, for the first news
         self.apps = AppService(
             launcher, config,
-            route=lambda: None if not self._pin_verified else "remote" if self.remote else "lan",
+            route=lambda: None if self._current is None else self._current.route,  # two: both "lan"
             in_the_way=lambda: self.display_guard.pending or self._entering_fullscreen,
             icons=icons, display_ids=self._display_ids)
         self.windows = WindowService(
             windows, icons, self._list_displays,
             names=lambda: {app.target.casefold(): app.name for app in self.apps.entries()},
             in_the_way=lambda: self.display_guard.pending or self._entering_fullscreen)
-        self.cursor_watch = CursorWatch(self._cursor_position)
-        self._apps_listener: ServerConnection | None = None  # knows the app messages
-        self._apps_told: ServerConnection | None = None  # heard about them in auth_ok
-        self._lock_rect: tuple[int, int, int, int] | None = None
-        self._lock_task: asyncio.Task[None] | None = None
+        self._listing_tabs = asyncio.Lock()
         self._display_busy = asyncio.Lock()  # requests apply in arrival order (lock, unlock...)
         self._display_label_cache: dict[tuple[int, int, int, int], tuple[str, str]] = {}
         self._display_labels_at = 0.0
         # Own threads: a call stuck in a driver must not use up asyncio's shared ones.
         self._display_pool = ThreadPoolExecutor(3, thread_name_prefix="pcremote-display")
         self._panel_call: Future[list[DisplayInfo]] | None = None  # latest brightness access
+        self._focus_phone: ServerConnection | None = None  # its action made us look at the focus
         self.focus: FocusWatcher | None = None
         if focus_probe_factory is not None:  # the probe is created only when first needed
             self.focus = FocusWatcher(focus_probe_factory, self._focus_changed,
@@ -340,9 +338,45 @@ class PcRemoteServer:
         return self.config.auth_enabled
 
     @property
+    def active(self) -> ServerConnection | None:
+        """The phone in control, or the one that was it last (any thread)."""
+        phone = self._current
+        return None if phone is None else phone.conn
+
+    def connected(self, conn: ServerConnection) -> bool:
+        """Is this phone still logged in? What it started must end when it isn't."""
+        return conn in self.sessions
+
+    # Of the phone in control; there is usually only this one.
+
+    @property
+    def remote(self) -> bool:
+        return self._current is not None and self._current.remote
+
+    @property
+    def sensitivity(self) -> float:
+        return 1.0 if self._current is None else self._current.sensitivity
+
+    @property
+    def client_popup_mode(self) -> str | None:
+        return None if self._current is None else self._current.popup_mode
+
+    @property
     def keyboard_popup_mode(self) -> str:
-        """Effective mode for this session: the stricter of PC config and phone."""
+        """The stricter of PC config and phone."""
         return effective_popup_mode(self.config.keyboard_popup_mode, self.client_popup_mode)
+
+    @property
+    def locked_display(self) -> str | None:
+        return None if self._current is None else self._current.locked_display
+
+    @property
+    def in_control(self) -> Session | None:
+        """The same phone, with all that belongs to it (event-loop thread)."""
+        return self._current
+
+    def _popup_mode(self, phone: Session) -> str:
+        return effective_popup_mode(self.config.keyboard_popup_mode, phone.popup_mode)
 
     @property
     def port(self) -> int:
@@ -379,7 +413,8 @@ class PcRemoteServer:
         self.media.warm_up()
 
     async def stop(self) -> None:
-        self._clipboard_owner = None
+        for phone in self.sessions.values():
+            phone.clipboard = False
         await self.timer.close()
         if self.focus is not None:
             await asyncio.to_thread(self.focus.stop)
@@ -397,7 +432,9 @@ class PcRemoteServer:
             task.cancel()
         self.apps.close()
         self.media.close()
-        self._end_session()
+        for phone in list(self.sessions.values()):
+            self._end_session(phone)
+        self._let_go()
         self.display_setup.close()
         self._display_pool.shutdown(wait=False, cancel_futures=True)
 
@@ -463,32 +500,32 @@ class PcRemoteServer:
             log.debug("client disconnected before login: %s", peer)
             return
         try:
-            await self._promote(conn, *login)
-            await self._serve_session(conn)
+            if await self._promote(conn, *login):
+                await self._serve_session(conn)
         except ConnectionClosed:
             pass
         finally:
-            if self.active is conn:
-                self.active = None
-                self._end_session(conn)
+            phone = self.sessions.get(conn)
+            if phone is not None:
+                self._end_session(phone)
                 log.info("session ended: %s", peer)
             else:
                 log.info("client disconnected: %s", peer)
 
-    async def _login(self, conn: ServerConnection, ip: str) -> tuple[str, bool] | None:
-        """Greet the client: (name, PIN verified), or None when it was turned away."""
+    async def _login(self, conn: ServerConnection, ip: str) -> tuple[str, bool, str | None] | None:
+        """Greet the client: (name, PIN verified, share ID), or None when it was turned away."""
         require_pin = self.auth_required
         await self._send(conn, HelloMessage(self.hostname, require_pin))
         if require_pin:
-            name = await self._authenticate(conn, ip)
-            return None if name is None else (name, True)
+            auth = await self._authenticate(conn, ip)
+            return None if auth is None else (auth.client_name, True, auth.share_id)
         if self.auth_required:  # switched on while we were saying hello
             await conn.close(CLOSE_GOING_AWAY, "PIN_REQUIRED")
             return None
-        return "", False
+        return "", False, None
 
-    async def _authenticate(self, conn: ServerConnection, ip: str) -> str | None:
-        """Run the PIN exchange: client name on success, None after closing with 4001."""
+    async def _authenticate(self, conn: ServerConnection, ip: str) -> AuthMessage | None:
+        """Run the PIN exchange: the right login, or None after closing with 4001."""
         failures = noise = 0
         try:
             async with asyncio.timeout(self.auth_timeout):
@@ -515,7 +552,7 @@ class PcRemoteServer:
                     if secrets.compare_digest(msg.pin.encode("utf-8", "replace"),
                                               self.config.pin.encode()):
                         self.throttle.success(ip)
-                        return msg.client_name
+                        return msg
                     self.throttle.failure(ip)
                     failures += 1
                     log.warning("wrong PIN from %s (%d/%d)", ip, failures, self.max_auth_attempts)
@@ -547,7 +584,8 @@ class PcRemoteServer:
         self.throttle.reset()
         self.timer.revoke()
         self._spawn(self.timer.check())
-        self._disconnect(CLOSE_AUTH_FAILED, "PIN_CHANGED")
+        for phone in list(self.sessions.values()):
+            self._disconnect(phone, CLOSE_AUTH_FAILED, "PIN_CHANGED")
 
     def settings_changed(self) -> None:
         """A switch changed ``config`` (event-loop thread); most settings are read live."""
@@ -555,85 +593,138 @@ class PcRemoteServer:
         self._spawn(self.timer.check())  # its permission may be gone
         if self.focus is not None and self.keyboard_popup_mode == "disabled":
             self.focus.reset()  # drop pending samples: no UI Automation from here on
-        if self.active is not None and self._route(self.active) is None:
-            self._disconnect(CLOSE_GOING_AWAY, "REMOTE_ACCESS_OFF")
-        elif self.auth_required and not self._pin_verified:
-            self._disconnect(CLOSE_GOING_AWAY, "PIN_REQUIRED")
-        elif (self.clipboard and self._clipboard_allowed()
-              and self._clipboard_owner is not self.active) or (
-                  self.active is not None and self.apps.offered() is not None
-                  and self._apps_told is not self.active):
-            # The app learns about text transfer, and away from home about apps, only while it connects.
-            self._disconnect(CLOSE_GOING_AWAY, "SETTINGS_CHANGED")
-        self._timer_changed()  # what the phone may do with it, too
-        if self._apps_listener is not None and self._apps_listener is self.active:
-            self._spawn(self._send_apps_state(self._apps_listener))
+        for phone in list(self.sessions.values()):
+            reason = self._outdated(phone)
+            if reason is not None:
+                self._disconnect(phone, CLOSE_GOING_AWAY, reason)
+        if not self._sharing:
+            self._end_sharing()
+        self._timer_changed()  # what the phones may do with it, too
+        for conn, phone in self.sessions.items():
+            if phone.apps_listens:
+                self._spawn(self._send_apps_state(conn))
 
-    def _disconnect(self, code: int, reason: str) -> None:
-        """End the active session now; its connection closes in the background."""
-        conn = self.active
-        if conn is None:
+    def _outdated(self, phone: Session) -> str | None:
+        """Why this phone has to connect again after a setting was changed."""
+        if self._route(phone.conn) is None:
+            return "REMOTE_ACCESS_OFF"
+        if self.auth_required and not phone.verified:
+            return "PIN_REQUIRED"
+        # The app learns about text transfer and turns, and away from home about apps, only
+        # while it connects.
+        if ((self.clipboard and self._clipboard_allowed(phone) and not phone.clipboard)
+                or (self.apps.offered() is not None and not phone.apps_told)
+                or (self._can_take_turns(phone) and not phone.takes_turns)):
+            return "SETTINGS_CHANGED"
+        return None
+
+    def _disconnect(self, phone: Session, code: int, reason: str) -> None:
+        """End this session now; its connection closes in the background."""
+        log.info("disconnecting %s: %s", phone.conn.remote_address, reason)
+        self._end_session(phone)  # frames still buffered are dropped
+        # Don't await: a dead old socket could stall the new client for close_timeout.
+        self._spawn(phone.conn.close(code, reason))
+
+    async def _promote(self, conn: ServerConnection, client_name: str, verified: bool,
+                       share_id: str | None = None) -> bool:
+        """Log ``conn`` in. The phones that have to go for it get 4002. False: turned away."""
+        new = Session(conn, CursorWatch(self._cursor_position), client_name, verified,
+                      remote=self._route(conn) == "remote", share_id=share_id,
+                      known_turn=self.turns.number)
+        new.takes_turns = self._can_take_turns(new)
+        leaving = admit(new, list(self.sessions.values()))
+        if leaving is None:
+            log.info("turned away %s: two phones are connected", conn.remote_address)
+            # An older app knows only 4002; both codes keep it from trying again by itself.
+            await conn.close(CLOSE_REPLACED if share_id is None else CLOSE_TWO_PHONES, "TWO_PHONES")
+            return False
+        for old in leaving:
+            log.info("session %s replaced by %s", old.conn.remote_address, conn.remote_address)
+            self._disconnect(old, CLOSE_REPLACED, "REPLACED_BY_NEW_SESSION")
+        self.sessions[conn] = new
+        if len(self.sessions) == 1:
+            self._hand_over(new)
+            # A previous teardown may have encountered a partial SendInput batch.
+            self.input.release_all()
+        new.clipboard = verified and self.clipboard is not None and self._clipboard_allowed(new)
+        session_id = secrets.token_hex(4)
+        log.info("authenticated %s (%r) session=%s%s%s", conn.remote_address,
+                 client_name or "unnamed", session_id, " (remote route)" if new.remote else "",
+                 f" (takes turns, {len(self.sessions)} connected)" if new.takes_turns else "")
+        apps = self.apps.offered()
+        new.apps_told = apps is not None
+        # No Power menu, timer or display setup over the remote route: it doesn't hear of them.
+        await self._send(conn, AuthOkMessage(session_id, new.clipboard,
+                                             () if new.remote else self.power.actions,
+                                             None if new.remote or not self.timer.supported
+                                             else self._timer_actions(new),
+                                             apps, self.display_setup.offered and not new.remote,
+                                             self.windows.desk is not None and not new.remote,
+                                             self.displays is not None and not new.remote,
+                                             self.turns.view(new) if new.takes_turns else None))
+        if not new.remote:
+            self._spawn(self.power.watch(lambda: self.connected(conn), partial(self._send_if_here, conn)))
+        return True
+
+    # -- two phones, one at a time (M9.8) ----------------------------------------------
+
+    @property
+    def _sharing(self) -> bool:
+        return self.config.two_phones_enabled and self.config.auth_enabled
+
+    def _can_take_turns(self, phone: Session) -> bool:
+        return self._sharing and phone.verified and not phone.remote and phone.share_id is not None
+
+    def _keeps_turn(self, phone: Session) -> bool:
+        """However long it takes: a held button, work of the PC for it, its display trial."""
+        return bool(phone.holding or phone.working or self.display_guard.held_by(phone.conn))
+
+    def _turn_changed(self) -> None:
+        if self.turns.owner is not None:
+            self._hand_over(self.turns.owner)
+        for conn, phone in self.sessions.items():
+            if phone.takes_turns:  # in this order on the wire, too: sends are first come, first served
+                self._spawn(self._send_if_here(conn, self.turns.view(phone)))
+
+    def _hand_over(self, phone: Session | None) -> None:
+        """From here on ``phone``'s cursor lock and speed apply, and nothing left of the other's."""
+        before, self._current = self._current, phone
+        if before is phone:
             return
-        log.info("disconnecting %s: %s", conn.remote_address, reason)
-        self.active = None  # frames still buffered are dropped
-        self._end_session(conn)
-        self._spawn(conn.close(code, reason))
-
-    async def _promote(self, conn: ServerConnection, client_name: str, verified: bool) -> None:
-        """Make ``conn`` the active session, replacing (4002) any previous one."""
-        old = self.active
-        self.active = conn
-        if old is not None and old is not conn:
-            log.info("session %s replaced by %s", old.remote_address, conn.remote_address)
-            self._end_session(old)
-            # Don't await: a dead old socket could stall the new client for close_timeout.
-            self._spawn(old.close(CLOSE_REPLACED, "REPLACED_BY_NEW_SESSION"))
-        self._pin_verified = verified
-        self.remote = self._route(conn) == "remote"
-        self.sensitivity = 1.0
-        self.client_popup_mode = None
+        self.ballistics.reset()
         if self.focus is not None:
             self.focus.reset()
-        # A previous teardown may have encountered a partial SendInput batch.
-        self.input.release_all()
-        if verified and self.clipboard and self._clipboard_allowed():
-            self._clipboard_owner = conn
-        session_id = secrets.token_hex(4)
-        log.info("authenticated %s (%r) session=%s%s", conn.remote_address,
-                 client_name or "unnamed", session_id, " (remote route)" if self.remote else "")
-        apps = self.apps.offered()
-        if apps is not None:
-            self._apps_told = conn
-        # No Power menu, timer or display setup over the remote route: it doesn't hear of them.
-        await self._send(conn, AuthOkMessage(session_id, self._clipboard_owner is conn,
-                                             () if self.remote else self.power.actions,
-                                             None if self.remote or not self.timer.supported
-                                             else self._timer_actions(),
-                                             apps, self.display_setup.offered and not self.remote,
-                                             self.windows.desk is not None and not self.remote,
-                                             self.displays is not None and not self.remote))
-        if not self.remote:
-            self._spawn(self.power.watch(lambda: self.active is conn, partial(self._send_to_active, conn)))
+        lock = None if phone is None else phone.lock_rect
+        if lock != (None if before is None else before.lock_rect):
+            self.input.set_cursor_lock(lock)
 
-    def _clipboard_allowed(self) -> bool:
-        """May the phone that is connected now transfer text? (It also needs the PIN.)"""
+    def _end_sharing(self) -> None:
+        """The switch or the PIN was turned off: the phone that had the last turn stays."""
+        phones = [p for p in self.sessions.values() if p.takes_turns]
+        for phone in phones:
+            phone.takes_turns = False
+            if phone is not self._current:
+                self._disconnect(phone, CLOSE_REPLACED, "TWO_PHONES_OFF")
+
+    def _clipboard_allowed(self, phone: Session) -> bool:
+        """May this phone transfer text? (It also needs the PIN.)"""
         cfg = self.config
         return (cfg.auth_enabled and cfg.clipboard_enabled
-                and (not self.remote or cfg.remote_clipboard_enabled))
+                and (not phone.remote or cfg.remote_clipboard_enabled))
 
     async def _clipboard_request(
         self, conn: ServerConnection, msg: ClipboardGetMessage | ClipboardSetMessage
     ) -> None:
         def allowed() -> bool:
-            return (self.active is conn and self._clipboard_owner is conn
-                    and self._clipboard_allowed())
+            phone = self.sessions.get(conn)
+            return phone is not None and phone.clipboard and self._clipboard_allowed(phone)
 
         reply = ClipboardResultMessage(msg.request_id, "disabled")
         if self.clipboard and allowed():
             result = await self.clipboard.execute(msg, allowed)
             if allowed():
                 reply = result
-        if self.active is conn:
+        if self.connected(conn):
             await self._send_quietly(conn, reply)
 
     # -- sleep timer -------------------------------------------------------------------
@@ -642,30 +733,31 @@ class PcRemoteServer:
         """From the PC's own window or tray (event-loop thread)."""
         self._spawn(self.timer.cancel(timer_id, revision))
 
-    def _timer_allowed(self) -> bool:
-        """May the phone that is connected now use the timer?"""
-        return (self._pin_verified and not self.remote
+    def _timer_allowed(self, phone: Session | None) -> bool:
+        """May this phone use the timer?"""
+        return (phone is not None and phone.verified and not phone.remote
                 and self.config.timer_enabled and self.config.auth_enabled)
 
-    def _timer_actions(self) -> tuple[str, ...]:
-        return self.timer.actions if self._timer_allowed() else ()
+    def _timer_actions(self, phone: Session | None) -> tuple[str, ...]:
+        return self.timer.actions if self._timer_allowed(phone) else ()
 
-    def _timer_state(self, request_id: str | None = None, result: str | None = None) -> TimerStateMessage:
-        actions = self._timer_actions()
+    def _timer_state(self, conn: ServerConnection, request_id: str | None = None,
+                     result: str | None = None) -> TimerStateMessage:
+        actions = self._timer_actions(self.sessions.get(conn))
         if not actions:
             return TimerStateMessage((), request_id=request_id, result=result)
         return TimerStateMessage(actions, self.timer.info(), self.timer.last, request_id, result)
 
     def _timer_changed(self) -> None:
-        conn = self._timer_listener
-        if conn is not None and conn is self.active:
-            self._spawn(self._send_timer_state(conn))
+        for conn, phone in self.sessions.items():
+            if phone.timer_told:
+                self._spawn(self._send_timer_state(conn))
 
     async def _send_timer_state(self, conn: ServerConnection) -> None:
-        if self.active is conn:  # the state is read now, so the latest news always comes last
-            await self._send_quietly(conn, self._timer_state())
+        if self.connected(conn):  # the state is read now, so the latest news always comes last
+            await self._send_quietly(conn, self._timer_state(conn))
 
-    def _timer_call(self, conn: ServerConnection, msg: TimerMessage,
+    def _timer_call(self, phone: Session, msg: TimerMessage,
                     seen: dict[str, tuple[TimerMessage, asyncio.Task[str | None]]]) -> asyncio.Task[str | None]:
         """Carry out ``msg`` once, however often the phone repeats it."""
         known = seen.get(msg.request_id)
@@ -673,8 +765,8 @@ class PcRemoteServer:
             if known[0] != msg:
                 raise ProtocolError("INVALID_PAYLOAD", "Duplicate request ID")
             return known[1]
-        self._timer_listener = conn
-        task = self._spawn(self._timer_command(conn, msg))
+        phone.timer_told = True
+        task = self._spawn(self._timer_command(phone.conn, msg))
         seen[msg.request_id] = msg, task
         if len(seen) > MAX_REMEMBERED_REQUESTS:
             del seen[next(iter(seen))]
@@ -682,7 +774,7 @@ class PcRemoteServer:
 
     async def _timer_command(self, conn: ServerConnection, msg: TimerMessage) -> str | None:
         def still() -> bool:
-            return self.active is conn and self._timer_allowed()
+            return self._timer_allowed(self.sessions.get(conn))
 
         if isinstance(msg, TimerGetMessage):
             return None
@@ -695,27 +787,27 @@ class PcRemoteServer:
     async def _timer_request(self, conn: ServerConnection, request_id: str,
                              call: asyncio.Task[str | None]) -> None:
         result = await asyncio.shield(call)
-        if self.active is conn:
-            await self._send_quietly(conn, self._timer_state(request_id, result))
+        if self.connected(conn):
+            await self._send_quietly(conn, self._timer_state(conn, request_id, result))
 
     # -- approved apps -----------------------------------------------------------------
 
     async def _send_apps_state(self, conn: ServerConnection, request_id: str | None = None) -> None:
         reply = await self.apps.state(request_id)
-        if self.active is conn:
+        if self.connected(conn):
             await self._send_quietly(conn, reply)
 
     async def _app_request(self, conn: ServerConnection, msg: AppLaunchMessage,
                            call: asyncio.Task[str]) -> None:
         result = await asyncio.shield(call)
-        if self.active is conn:
+        if self.connected(conn):
             await self._send_quietly(conn, AppResultMessage(msg.request_id, msg.id, result))
 
     # -- windows, icons ----------------------------------------------------------------
 
     async def _window_request(self, conn: ServerConnection, msg: DeskMessage) -> None:
-        reply = await self.windows.answer(msg, lambda: self.active is conn)
-        if self.active is conn:
+        reply = await self.windows.answer(msg, lambda: self.connected(conn))
+        if self.connected(conn):
             await self._send_quietly(conn, reply)
 
     async def _list_displays(self) -> list[DisplayInfo]:
@@ -737,22 +829,25 @@ class PcRemoteServer:
         timer_calls: dict[str, tuple[TimerMessage, asyncio.Task[str | None]]] = {}
         while True:
             raw = await conn.recv()
-            if self.active is not conn:
+            phone = self.sessions.get(conn)
+            if phone is None:
                 continue  # replaced: drop buffered frames until our 4002 close lands
             try:
                 msg = parse_client_message(raw)
-                if self.remote and not isinstance(msg, REMOTE_MESSAGES):
+                if phone.takes_turns and not self._its_turn(phone, msg):
+                    continue
+                if phone.remote and not isinstance(msg, REMOTE_MESSAGES):
                     raise ProtocolError("UNAUTHORIZED", "Not allowed over the remote route")
-                if len(self._bg) >= MAX_BACKGROUND and isinstance(msg, BACKGROUND_MESSAGES):
+                if phone.waiting >= MAX_BACKGROUND and isinstance(msg, BACKGROUND_MESSAGES):
                     raise ProtocolError("INVALID_PAYLOAD", "Too many requests are waiting")
                 if isinstance(msg, (ClipboardGetMessage, ClipboardSetMessage)):
                     if msg.request_id in requests:
                         raise ProtocolError("INVALID_PAYLOAD", "Duplicate request ID")
-                    if self._clipboard_owner is conn:
+                    if phone.clipboard:
                         requests[msg.request_id] = None
                         if len(requests) > MAX_REMEMBERED_REQUESTS:
                             del requests[next(iter(requests))]
-                    self._spawn(self._clipboard_request(conn, msg))
+                    self._serve(phone, msg, self._clipboard_request(conn, msg))
                     continue
                 if isinstance(msg, (DisplaySetupGetMessage, DisplayProfileSaveMessage,
                                     DisplayProfileDeleteMessage)):
@@ -761,47 +856,47 @@ class PcRemoteServer:
                     setup_requests[msg.request_id] = None
                     if len(setup_requests) > MAX_REMEMBERED_REQUESTS:
                         del setup_requests[next(iter(setup_requests))]
-                    self._spawn(self._display_setup_request(conn, msg))
+                    self._serve(phone, msg, self._display_setup_request(conn, msg))
                     continue
                 if isinstance(msg, (SetBrightnessMessage, SetAppVolumeMessage)):
-                    self._queue_level(conn, msg)
+                    self._queue_level(phone, msg)
                     continue
                 if isinstance(msg, MediaSessionMessage):
                     # Cross-process calls (up to seconds for a hung app): never block input.
-                    self._spawn(self._media_request(conn, msg))
+                    self._serve(phone, msg, self._media_request(conn, msg))
                     continue
                 if isinstance(msg, PowerMessage):
-                    self._spawn(self.power.run(msg.action, partial(self._send_to_active, conn)))
+                    self._serve(phone, msg, self.power.run(msg.action, partial(self._send_if_here, conn)))
                     continue
                 if isinstance(msg, (TimerGetMessage, TimerSetMessage, TimerCancelMessage)):
-                    call = self._timer_call(conn, msg, timer_calls)
-                    self._spawn(self._timer_request(conn, msg.request_id, call))
+                    call = self._timer_call(phone, msg, timer_calls)
+                    self._serve(phone, msg, self._timer_request(conn, msg.request_id, call))
                     continue
                 if isinstance(msg, AppsGetMessage):
-                    self._apps_listener = conn
-                    self._spawn(self._send_apps_state(conn, msg.request_id))
+                    phone.apps_listens = True
+                    self._serve(phone, msg, self._send_apps_state(conn, msg.request_id))
                     continue
                 if isinstance(msg, AppLaunchMessage):
-                    self._apps_listener = conn
-                    launch = self.apps.launch(msg, lambda: self.active is conn)
-                    self._spawn(self._app_request(conn, msg, launch))
+                    phone.apps_listens = True
+                    launch = self.apps.launch(msg, lambda: self.connected(conn), phone.key)
+                    self._serve(phone, msg, self._app_request(conn, msg, launch))
                     continue
                 if isinstance(msg, (WindowsGetMessage, WindowMoveMessage, IconGetMessage)):
-                    self._spawn(self._window_request(conn, msg))
+                    self._serve(phone, msg, self._window_request(conn, msg))
                     continue
                 if isinstance(msg, CursorWatchMessage):
                     if msg.on:
-                        self.cursor_watch.start(partial(self._send_to_active, conn))
+                        phone.watch.start(partial(self._send_if_here, conn))
                     else:
-                        self.cursor_watch.stop()
+                        phone.watch.stop()
                     continue
                 if isinstance(msg, (SetDisplayConfigMessage, ConfirmDisplayChangeMessage)):
-                    self._spawn(self._display_change_request(conn, msg))
+                    self._serve(phone, msg, self._display_change_request(conn, msg))
                     continue
                 if isinstance(msg, (GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage)):
-                    self._spawn(self._display_request(conn, msg))
+                    self._serve(phone, msg, self._display_request(conn, msg))
                     continue
-                reply = self._dispatch(msg)
+                reply = self._dispatch(phone, msg)
             except ProtocolError as exc:
                 await self._send(conn, ErrorMessage(exc.code, exc.message))
                 continue
@@ -814,65 +909,88 @@ class PcRemoteServer:
             if reply is not None:
                 await self._send(conn, reply)
 
-    def _dispatch(self, msg: ClientMessage) -> ServerMessage | None:
+    def _its_turn(self, phone: Session, msg: ClientMessage) -> bool:
+        """May ``msg`` be carried out? What another phone's turn forbids is dropped, never kept."""
+        if isinstance(msg, TurnAckMessage):
+            self.turns.acknowledge(phone, msg.turn)
+            return False
+        if isinstance(msg, MouseButtonMessage) and msg.action == "up" and msg.button not in phone.holding:
+            return False  # we let go of it already; it must not touch the other phone's button
+        return not is_action(msg) or self.turns.claim(phone)
+
+    def _serve(self, phone: Session, msg: ClientMessage, coro: Coroutine[Any, Any, None]) -> None:
+        """Answer ``msg`` in the background. An action keeps the turn until it is done."""
+        action = is_action(msg)
+        phone.waiting += 1
+        phone.working += action
+
+        def done(_: asyncio.Task[None]) -> None:
+            phone.waiting -= 1
+            if action:
+                phone.working -= 1
+                self.turns.touch(phone)
+
+        self._spawn(coro).add_done_callback(done)
+
+    def _dispatch(self, phone: Session, msg: ClientMessage) -> ServerMessage | None:
         inp = self.input
         if isinstance(msg, MoveMessage):
             sx, sy = self.ballistics.process(msg.dx, msg.dy, msg.dt,
                                              dpi_scale=inp.get_dpi_scale(),
-                                             sensitivity=self.sensitivity)
-            if self._holding:
-                self._drag_px += abs(sx) + abs(sy)
+                                             sensitivity=phone.sensitivity)
+            if phone.holding:
+                phone.drag_px += abs(sx) + abs(sy)
             if sx or sy:
                 inp.move_cursor_pixels(sx, sy)
         elif isinstance(msg, ScrollMessage):
             inp.scroll(msg.dx, msg.dy)
         elif isinstance(msg, ClickMessage):
             inp.mouse_click(msg.button, msg.count)
-            self._focus_trigger(click=msg.button == "left")
+            self._focus_trigger(phone, click=msg.button == "left")
         elif isinstance(msg, MouseButtonMessage):
             if msg.action == "down":
-                self._hold(msg.button)
+                self._hold(phone, msg.button)
             else:
-                self._holding.discard(msg.button)
+                phone.holding.discard(msg.button)
             inp.mouse_button(msg.button, msg.action)
             if msg.action == "up":
-                self._focus_trigger(click=msg.button == "left" and self._drag_px <= CLICK_SLOP_PX)
+                self._focus_trigger(phone, click=msg.button == "left" and phone.drag_px <= CLICK_SLOP_PX)
         elif isinstance(msg, TextMessage):
             inp.send_text(msg.text)
         elif isinstance(msg, KeyMessage):
             inp.send_key(msg.key, list(msg.modifiers))
-            self._focus_trigger(shortcut=is_popup_shortcut(msg.key, msg.modifiers))
+            self._focus_trigger(phone, shortcut=is_popup_shortcut(msg.key, msg.modifiers))
         elif isinstance(msg, MediaMessage):
             inp.media_action(msg.action)
         elif isinstance(msg, ConfigMessage):
-            self._apply_config(msg)
+            self._apply_config(phone, msg)
         elif isinstance(msg, PingMessage):
             return PongMessage(msg.ts)
         elif isinstance(msg, AuthMessage):
             log.debug("ignoring auth on an authenticated session")
         return None
 
-    def _hold(self, button: str) -> None:
-        self._holding.add(button)
-        self._drag_px = 0
-        if self.active is not None and (self._hold_task is None or self._hold_task.done()):
-            self._hold_task = asyncio.create_task(self._watch_hold(self.active))
+    def _hold(self, phone: Session, button: str) -> None:
+        phone.holding.add(button)
+        phone.drag_px = 0
+        if phone.hold_task is None or phone.hold_task.done():
+            phone.hold_task = asyncio.create_task(self._watch_hold(phone))
 
-    async def _watch_hold(self, conn: ServerConnection) -> None:
+    async def _watch_hold(self, phone: Session) -> None:
         """While the phone holds a button: release it if the phone stops answering.
 
         The normal keepalive needs up to 25 s, and the button is down for the whole PC.
         Silence alone means nothing (a finger may rest), so the phone is pinged.
         """
-        while self._holding:
+        while phone.holding:
             try:
                 async with asyncio.timeout(HOLD_PONG_S):
-                    await asyncio.shield(await conn.ping())
+                    await asyncio.shield(await phone.conn.ping())
             except ConnectionClosed:
                 return  # the session's own cleanup releases everything
             except TimeoutError:
-                buttons = sorted(self._holding)
-                self._holding.clear()
+                buttons = sorted(phone.holding)
+                phone.holding.clear()
                 if buttons:
                     log.warning("the phone stopped answering: releasing %s", ", ".join(buttons))
                 for button in buttons:  # not release_all(): that would drop the cursor lock too
@@ -880,53 +998,55 @@ class PcRemoteServer:
                         self.input.mouse_button(button, "up")
                     except Exception:
                         log.exception("could not release the %s button", button)
+                self.turns.recheck()
                 return
             await asyncio.sleep(HOLD_PING_S)
 
-    def _apply_config(self, msg: ConfigMessage) -> None:
+    def _apply_config(self, phone: Session, msg: ConfigMessage) -> None:
         if msg.sensitivity is not None:
-            self.sensitivity = msg.sensitivity
+            phone.sensitivity = msg.sensitivity
             log.info("session sensitivity set to %.2f", msg.sensitivity)
         if msg.keyboard_popup_mode is not None:
-            self.client_popup_mode = msg.keyboard_popup_mode
+            phone.popup_mode = msg.keyboard_popup_mode
             log.info("phone keyboard popup mode: %s (effective %s)",
-                     msg.keyboard_popup_mode, self.keyboard_popup_mode)
+                     msg.keyboard_popup_mode, self._popup_mode(phone))
             if self.focus is not None and self.keyboard_popup_mode == "disabled":
                 self.focus.reset()  # drop pending samples: no UI Automation from here on
 
-    def _end_session(self, conn: ServerConnection | None = None) -> None:
-        """Release held input, clear pointer state and undo a display change that nobody can
-        confirm any more (in the background, it can take seconds). Never raises.
+    def _end_session(self, phone: Session) -> None:
+        """This phone is gone. Release what it holds, clear pointer state and undo its display
+        change, which nobody can confirm any more (in the background, it can take seconds).
+        The phone that shares the PC with it keeps everything of its own. Never raises."""
+        self.sessions.pop(phone.conn, None)
+        self.display_guard.abort(phone.conn)
+        phone.watch.stop()
+        phone.levels.clear()
+        phone.holding.clear()
+        if phone.hold_task is not None:
+            phone.hold_task.cancel()
+        self._stop_lock_watch(phone)
+        phone.locked_display = None
+        if phone is self._current:
+            self._let_go()  # also drops the input layer's lock
+            phone.lock_rect = None
+            self._hand_over(next(iter(self.sessions.values()), None))
+        self.turns.drop(phone)  # only now: the other phone may act from here on
 
-        ``conn`` is the phone that is gone; None: everyone is."""
-        self.display_guard.abort(conn)
-        self.cursor_watch.stop()
-        self._clipboard_owner = self._timer_listener = None
-        self._apps_listener = self._apps_told = None
-        self._levels.clear()
+    def _let_go(self) -> None:
         try:
             self.input.release_all()
         except Exception:
             log.exception("release_all failed")
         self.ballistics.reset()
-        self.sensitivity = 1.0
-        self.client_popup_mode = None
-        self._pin_verified = self.remote = False
-        self._holding.clear()
-        if self._hold_task is not None:
-            self._hold_task.cancel()
-            self._hold_task = None
-        self.locked_display = self._lock_rect = None  # release_all() dropped the input layer's lock
-        self._stop_lock_watch()
         if self.focus is not None:
             self.focus.reset()
 
     # -- text-field focus -> phone keyboard -------------------------------------
 
-    def _focus_trigger(self, *, click: bool = False, shortcut: bool = False) -> None:
+    def _focus_trigger(self, phone: Session, *, click: bool = False, shortcut: bool = False) -> None:
         if self.focus is None:
             return
-        mode = self.keyboard_popup_mode
+        mode = self._popup_mode(phone)
         if mode == "disabled":
             return  # zero UI Automation queries
         smart = mode == "smart"
@@ -936,6 +1056,7 @@ class PcRemoteServer:
                 point = self.input.cursor_position()
             except Exception:
                 log.debug("cursor_position failed", exc_info=True)
+        self._focus_phone = phone.conn
         self.focus.trigger(click=click, shortcut=shortcut, point=point, smart=smart)
 
     def _focus_changed(self, text_input: bool, intent: str | None = None) -> None:
@@ -944,92 +1065,100 @@ class PcRemoteServer:
         if loop is None or loop.is_closed():
             return
         try:
-            loop.call_soon_threadsafe(self._send_focus, text_input, intent)
+            loop.call_soon_threadsafe(self._send_focus, self._focus_phone, text_input, intent)
         except RuntimeError:  # loop shutting down
             pass
 
-    def _send_focus(self, text_input: bool, intent: str | None) -> None:
-        conn = self.active
-        if conn is None or self.keyboard_popup_mode == "disabled":
+    def _send_focus(self, conn: ServerConnection | None, text_input: bool, intent: str | None) -> None:
+        # Only to the phone whose action moved the focus, and only while it has the last word.
+        if conn is None or conn is not self.active or self.keyboard_popup_mode == "disabled":
             return
         self._spawn(self._send_quietly(conn, FocusMessage(text_input, intent)))
 
-    def _queue_level(self, conn: ServerConnection, msg: SetBrightnessMessage | SetAppVolumeMessage) -> None:
+    def _queue_level(self, phone: Session, msg: SetBrightnessMessage | SetAppVolumeMessage) -> None:
         # One drain per control, with one pending value per target. Bound bogus IDs too.
         kind = type(msg)
         key = msg.id if isinstance(msg, SetBrightnessMessage) else msg.session
-        pending = self._levels.get(kind)
+        pending = phone.levels.get(kind)
         if pending is None:
-            pending = self._levels[kind] = {}
-            self._spawn(self._drain_levels(conn, kind, pending))
+            pending = phone.levels[kind] = {}
+            self._serve(phone, msg, self._drain_levels(phone, kind, pending))
         if key in pending or len(pending) < 32:
             pending[key] = msg
 
     async def _drain_levels(
-        self, conn: ServerConnection, kind: type,
+        self, phone: Session, kind: type,
         pending: dict[str, SetBrightnessMessage | SetAppVolumeMessage],
     ) -> None:
-        while pending and self.active is conn:
+        while pending and self.connected(phone.conn):
             msg = pending.pop(next(iter(pending)))
             try:
                 if isinstance(msg, SetBrightnessMessage):
-                    await self._display_request(conn, msg)
+                    await self._display_request(phone.conn, msg)
                 else:
                     await self.media.set_app_volume(msg.session, msg.app_volume, msg.follow_cursor, msg.muted)
             except Exception:
                 log.debug("Slider write unavailable", exc_info=True)
-        if self._levels.get(kind) is pending:
-            del self._levels[kind]
+        if phone.levels.get(kind) is pending:
+            del phone.levels[kind]
 
     # -- media sessions (browser video etc.) -------------------------------------
 
     async def _media_request(self, conn: ServerConnection, msg: MediaSessionMessage) -> None:
-        if self.active is not conn:
+        phone = self.sessions.get(conn)
+        if phone is None:
             return
 
         if msg.action == "list_tabs":
-            tabs = await self.media.list_tabs()
-            if tabs is not None and self.active is conn:
+            if phone.listing_tabs:
+                return
+            phone.listing_tabs = True
+            try:
+                async with self._listing_tabs:  # the other phone may be asking, too
+                    tabs = await self.media.list_tabs(phone.key)
+            finally:
+                phone.listing_tabs = False
+            if tabs is not None and self.connected(conn):
                 cursor = self._cursor_position()
                 here = [t.monitor_rect is not None and cursor is not None
                         and contains(t.monitor_rect, *cursor) for t in tabs.tabs]
                 tabs = replace(tabs, tabs=await self._with_display_names(tuple(
                     replace(t, under_cursor=h) for t, h in zip(tabs.tabs, here, strict=True))))
-                if self.active is conn:
+                if self.connected(conn):
                     await self._send_quietly(conn, tabs)
             return
         if msg.action == "jump_tab":
-            await self._jump_tab(conn, msg)
+            await self._jump_tab(phone, msg)
             return
 
         async def fullscreen(window: VideoWindow) -> str:
-            check_text = self.keyboard_popup_mode != "disabled"
+            check_text = self._popup_mode(phone) != "disabled"
             if msg.action == "toggle_fullscreen":
                 if window.page is None or not window.fullscreen_state():
                     return await self._enter_fullscreen(conn, window, check_text=check_text, keep_pointer=True)
             return await self._send_fullscreen_key(conn, window, "escape", check_text=False)
 
         state = await self.media.handle(msg, apply_fullscreen=fullscreen)
-        if msg.action == "jump" and self.active is conn:
+        if msg.action == "jump" and self.connected(conn):
             match = state.sessions[0] if state and state.sessions else None
             center = match.monitor_center if match is not None else None
             if match is not None and center is not None:
                 async with self._display_busy:
                     reply = await self._display_reply(conn, center)
-                if reply and reply.result == "ok" and self.active is conn:
+                if reply and reply.result == "ok" and self.connected(conn):
                     jump_detail = await self.media.activate_jump(match)
                     if jump_detail is not None:
                         reply = replace(reply, jump_detail=jump_detail)
-                    if self.active is conn:
+                    if self.connected(conn):
                         await self._send_quietly(conn, reply)
-                    if msg.fullscreen and self.active is conn:
+                    if msg.fullscreen and self.connected(conn):
                         await self._fullscreen_session(conn, match, jump_detail)
                     return
             state = MediaStateMessage(available=True, result="jump_failed")
-        if state is not None and self.active is conn:
+        if state is not None and self.connected(conn):
             if state.sessions:
                 state = replace(state, sessions=await self._with_display_names(state.sessions))
-            if self.active is conn:
+            if self.connected(conn):
                 await self._send_quietly(conn, state)
 
     async def _bring_forward(self, conn: ServerConnection, window: VideoWindow) -> bool:
@@ -1038,11 +1167,11 @@ class PcRemoteServer:
                          and await asyncio.to_thread(window.activate))
         if activated:
             deadline = asyncio.get_running_loop().time() + 0.35
-            while self.active is conn and not window.is_foreground():
+            while self.connected(conn) and not window.is_foreground():
                 if asyncio.get_running_loop().time() >= deadline:
                     break
                 await asyncio.sleep(0.015)
-        return self.active is conn and window.is_foreground()
+        return self.connected(conn) and window.is_foreground()
 
     async def _typing(self) -> bool:
         """A text field has the focus, e.g. the search box: a letter would be typed there."""
@@ -1057,7 +1186,7 @@ class PcRemoteServer:
         """Bring ``window`` forward and send F or Esc to it; returns the ``fullscreen_*`` outcome."""
         # The worker only locates a window. A disconnected client must not
         # focus a window or inject a late key after a stalled lookup.
-        if self.active is not conn:
+        if not self.connected(conn):
             return "failed"
         try:
             if not await self._bring_forward(conn, window):
@@ -1065,7 +1194,7 @@ class PcRemoteServer:
             if key == "f" and check_text:
                 if await self._typing():
                     return "failed"
-                if self.active is not conn or not window.is_foreground():
+                if not self.connected(conn) or not window.is_foreground():
                     return "focus_denied"
             self.input.send_key(key, [])
             return "ok"
@@ -1081,7 +1210,7 @@ class PcRemoteServer:
             return await self._send_fullscreen_key(conn, window, "f", check_text=check_text)
         if self._entering_fullscreen:
             return "busy"
-        if self.active is not conn:
+        if not self.connected(conn):
             return "failed"
         self._entering_fullscreen = True
         steps = _PageSteps(self, conn, window.page, check_text)
@@ -1097,27 +1226,28 @@ class PcRemoteServer:
             if keep_pointer:
                 steps.restore_pointer()
 
-    async def _jump_tab(self, conn: ServerConnection, msg: MediaSessionMessage) -> None:
+    async def _jump_tab(self, phone: Session, msg: MediaSessionMessage) -> None:
         """Select tab -> cursor -> foreground and page focus -> optional fullscreen, in this order."""
-        jump = await self.media.select_tab(msg.tab or "")
-        if self.active is not conn:
+        conn = phone.conn
+        jump = await self.media.select_tab(msg.tab or "", phone.key)
+        if not self.connected(conn):
             return
         reply = None
         if jump is not None:
             async with self._display_busy:
                 reply = await self._display_reply(conn, jump.center)
-            if self.active is not conn:
+            if not self.connected(conn):
                 return
         if jump is None or reply is None or reply.result != "ok":
             await self._send_quietly(conn, MediaStateMessage(available=True, result="jump_failed"))
             return
         detail = await self.media.activate_tab(jump)
-        if self.active is not conn:
+        if not self.connected(conn):
             return
         await self._send_quietly(conn, replace(reply, jump_detail=detail))
-        if msg.fullscreen and self.active is conn:
+        if msg.fullscreen and self.connected(conn):
             result = detail if detail == "focus_denied" else await self._fullscreen_tab(conn, jump)
-            if self.active is conn:
+            if self.connected(conn):
                 await self._send_quietly(conn, fullscreen_reply(result))
 
     async def _fullscreen_session(
@@ -1133,11 +1263,11 @@ class PcRemoteServer:
         if jump_detail != "focus_denied":
             find = MediaSessionMessage("toggle_fullscreen", session=session.id)
             reply = await self.media.handle(find, apply_fullscreen=enter)
-            if reply is not None and reply.result == "fullscreen_window_not_found" and self.active is conn:
+            if reply is not None and reply.result == "fullscreen_window_not_found" and self.connected(conn):
                 await asyncio.sleep(TAB_SHOWN_TIMEOUT_S)  # a tab shown just now: its caption comes later
-                if self.active is conn:
+                if self.connected(conn):
                     reply = await self.media.handle(find, apply_fullscreen=enter)
-        if reply is not None and self.active is conn:
+        if reply is not None and self.connected(conn):
             await self._send_quietly(conn, reply)
 
     async def _fullscreen_tab(self, conn: ServerConnection, jump: TabJump) -> str:
@@ -1152,7 +1282,7 @@ class PcRemoteServer:
             state = window.fullscreen_state()
             while (state is None or (state and not jump.was_selected)) and loop.time() < deadline:
                 await asyncio.sleep(0.03)
-                if self.active is not conn:
+                if not self.connected(conn):
                     return "failed"
                 state = window.fullscreen_state()
         except Exception:
@@ -1216,7 +1346,7 @@ class PcRemoteServer:
     ) -> None:
         async with self._display_busy:
             reply = await self._display_reply(conn, msg)
-        if reply is not None and self.active is conn:
+        if reply is not None and self.connected(conn):
             await self._send_quietly(conn, reply)
 
     async def _display_reply(
@@ -1224,7 +1354,8 @@ class PcRemoteServer:
         msg: GetDisplaysMessage | FocusDisplayMessage | RenameDisplayMessage | SetBrightnessMessage
         | tuple[int, int] | None,  # None: just the list, without asking the monitors
     ) -> DisplaysMessage | None:
-        if self.active is not conn:
+        phone = self.sessions.get(conn)
+        if phone is None:
             return None
         if self.displays is None:
             if isinstance(msg, RenameDisplayMessage):
@@ -1245,28 +1376,28 @@ class PcRemoteServer:
         except Exception as exc:  # incl. timeout: a stuck driver must not hang the session
             log.warning("listing displays failed: %r", exc)
             return DisplaysMessage(
-                False, locked=self.locked_display, change_detail=self.display_guard.detail,
+                False, locked=phone.locked_display, change_detail=self.display_guard.detail,
                 result=None if msg is None or isinstance(msg, GetDisplaysMessage) else "failed")
-        if self.active is not conn:
+        if not self.connected(conn):
             return None  # replaced while we listed: never lock the new session's cursor
         if isinstance(msg, tuple):
             # A media jump supplies only a worker-resolved monitor centre.
             target = display_at(displays, msg)
             if target is None or display_center(target) != msg:
                 return DisplaysMessage(True, result="not_found", change_detail=self.display_guard.detail)
-            msg = FocusDisplayMessage(target.id, lock=self.locked_display == target.id, jump=True)
+            msg = FocusDisplayMessage(target.id, lock=phone.locked_display == target.id, jump=True)
         if isinstance(msg, FocusDisplayMessage):
             try:
-                result = self._focus_display(msg, displays)
+                result = self._focus_display(phone, msg, displays)
             except Exception:
                 log.exception("focus_display failed")
                 result = "failed"
         elif isinstance(msg, RenameDisplayMessage):
-            result = await self._rename_display(msg, displays)
-            if self.active is not conn:
+            result = await self._rename_display(phone, msg, displays)
+            if not self.connected(conn):
                 return None
-        self._refresh_lock(displays)
-        return self._describe_displays(displays, result)
+        self._refresh_lock(phone, displays)
+        return self._describe_displays(phone, displays, result)
 
     async def _display_call(
         self, func: Callable[..., list[DisplayInfo]], *args: Any, panel: bool = False, **kwargs: Any,
@@ -1303,7 +1434,8 @@ class PcRemoteServer:
         except Exception:
             return None
 
-    def _describe_displays(self, displays: Sequence[DisplayInfo], result: str | None) -> DisplaysMessage:
+    def _describe_displays(self, phone: Session, displays: Sequence[DisplayInfo],
+                           result: str | None) -> DisplaysMessage:
         self._update_display_label_cache(displays)
         here = display_at(displays, self._cursor_position())
         shown = tuple(
@@ -1311,12 +1443,12 @@ class PcRemoteServer:
                 d, cursor=d is here,
                 nickname=self.config.display_names.get(d.stable_key) if d.stable_key else None,
                 can_rename=d.stable_key is not None and self.config.config_path is not None
-                and (not self.remote or self.config.remote_rename_enabled),
+                and (not phone.remote or self.config.remote_rename_enabled),
             )
             for d in displays
         )
-        return DisplaysMessage(True, shown, self.locked_display, result,
-                               change_detail=self.display_guard.detail, can_switch=not self.remote)
+        return DisplaysMessage(True, shown, phone.locked_display, result,
+                               change_detail=self.display_guard.detail, can_switch=not phone.remote)
 
     # -- display switching with auto-revert (M5.3) ----------------------------------
 
@@ -1338,7 +1470,7 @@ class PcRemoteServer:
         self, conn: ServerConnection, msg: SetDisplayConfigMessage | ConfirmDisplayChangeMessage,
     ) -> None:
         reply = await self._display_change_reply(conn, msg)
-        if reply is not None and self.active is conn:
+        if reply is not None and self.connected(conn):
             await self._send_quietly(conn, reply)
 
     async def _display_change_reply(
@@ -1348,11 +1480,12 @@ class PcRemoteServer:
         guard = self.display_guard
         if not guard.supported:
             return DisplaysMessage(False, result="unavailable")
-        if self.active is conn and self.remote:
+        phone = self.sessions.get(conn)
+        if phone is not None and phone.remote:
             # Nobody there may see the screens: a wrong setup could not be put right.
             return await self._display_listing(conn, "not_allowed")
         if isinstance(msg, ConfirmDisplayChangeMessage):
-            if self.active is not conn or guard.confirm(msg.keep, conn):
+            if not self.connected(conn) or guard.confirm(msg.keep, conn):
                 return None
             return await self._display_listing(conn, "no_change")
         await guard.settled()  # the undo of the previous session comes first
@@ -1360,7 +1493,7 @@ class PcRemoteServer:
             refused = await self._try_setup(msg, conn)
             return None if refused is None else await self._display_listing(conn, refused)
         listing = await self._display_listing(conn, "failed")
-        if listing is None or not listing.available or self.active is not conn:
+        if listing is None or not listing.available or not self.connected(conn):
             return listing
         reason = "busy" if guard.pending else check_change(listing.displays, msg.action, msg.id)
         if reason is None:
@@ -1376,7 +1509,7 @@ class PcRemoteServer:
         change = await self.display_setup.plan(msg.action, msg.id or "", msg.revision, msg.primary)
         if isinstance(change, str):
             return change
-        if conn is not None and self.active is not conn:
+        if conn is not None and not self.connected(conn):
             return "failed"  # nobody would see the question
         if not self.display_guard.start(msg.action, msg.id, conn, change.arrangement):
             return "busy"
@@ -1412,10 +1545,10 @@ class PcRemoteServer:
     async def _display_setup_request(self, conn: ServerConnection, msg: DisplaySetupRequest) -> None:
         if not isinstance(msg, DisplaySetupGetMessage):
             await self.display_guard.settled()
-        if self.active is not conn:
+        if not self.connected(conn):
             return
         reply = await self.display_setup.answer(msg)
-        if self.active is conn:
+        if self.connected(conn):
             await self._send_quietly(conn, reply)
 
     async def _display_listing(self, conn: ServerConnection, result: str,
@@ -1425,20 +1558,29 @@ class PcRemoteServer:
         return listing if listing is None else replace(listing, result=result)
 
     def _display_outcome(self, outcome: Outcome) -> None:
-        """News from the guard: tell the phone that is connected now."""
-        if outcome.result not in ("no_change", "rejected"):
-            self._set_lock(None, None)  # its rectangle may be off every screen now
+        """News from the guard: tell the phone that asked, or whoever is here if it is gone. The
+        phone that shares the PC with it only gets the new list."""
+        changed = outcome.result not in ("no_change", "rejected")
+        if changed:
             self.ballistics.reset()
         if self._pc_waits is not None and not self._pc_waits.done():
             self._pc_waits.set_result(outcome.result)
         if outcome.result == "confirmed" and self._trying is not None:
             self._spawn(self.display_setup.remember(self._trying))
-        if self.active is not None:
-            self._spawn(self._send_display_outcome(self.active, outcome))
+        asked = next((p for p in self.sessions.values() if p.conn is self.display_guard.owner), None)
+        for conn, phone in self.sessions.items():
+            if changed:
+                self._set_lock(phone, None, None)  # its rectangle may be off every screen now
+            if asked is None or phone is asked:
+                self._spawn(self._send_display_outcome(phone, outcome))
+            elif outcome.result != "pending":
+                self._spawn(self._display_request(conn, GetDisplaysMessage()))
+        if asked is not None:
+            self.turns.touch(asked)
 
-    async def _send_display_outcome(self, conn: ServerConnection, outcome: Outcome) -> None:
-        trying = outcome.result == "pending"
-        if self.remote:  # started at the PC: away from home there is nothing to answer or to check
+    async def _send_display_outcome(self, phone: Session, outcome: Outcome) -> None:
+        conn, trying = phone.conn, outcome.result == "pending"
+        if phone.remote:  # started at the PC: away from home there is nothing to answer or to check
             if not trying:
                 await self._display_request(conn, GetDisplaysMessage())
             return
@@ -1450,17 +1592,18 @@ class PcRemoteServer:
                 max(1, round(left)), int(left * 1000)))
         reply = await self._display_listing(conn, outcome.result,
                                             brightness=outcome.result in ("confirmed", "reverted"))
-        if reply is None or self.active is not conn or (trying and self.display_guard.remaining is None):
+        if reply is None or not self.connected(conn) or (trying and self.display_guard.remaining is None):
             return
         if outcome.detail is not None:
             reply = replace(reply, change_detail=outcome.detail)
         await self._send_quietly(conn, reply)
 
-    async def _rename_display(self, msg: RenameDisplayMessage, displays: list[DisplayInfo]) -> str:
+    async def _rename_display(self, phone: Session, msg: RenameDisplayMessage,
+                              displays: list[DisplayInfo]) -> str:
         target = find_display(displays, msg.id)
         if target is None:
             return "not_found"
-        if self.remote and not self.config.remote_rename_enabled:
+        if phone.remote and not self.config.remote_rename_enabled:
             return "not_allowed"
         path, key = self.config.config_path, target.stable_key
         if path is None or key is None:
@@ -1474,10 +1617,10 @@ class PcRemoteServer:
         self._display_label_cache.clear()
         return "ok"
 
-    def _focus_display(self, msg: FocusDisplayMessage, displays: list[DisplayInfo]) -> str:
+    def _focus_display(self, phone: Session, msg: FocusDisplayMessage, displays: list[DisplayInfo]) -> str:
         """Apply a jump/lock request on the event-loop thread; returns the wire result."""
         if not msg.lock:
-            self._set_lock(None, None)
+            self._set_lock(phone, None, None)
         if msg.id is None:
             return "ok"
         target = find_display(displays, msg.id)
@@ -1488,51 +1631,54 @@ class PcRemoteServer:
             self.input.warp_cursor(*display_center(target))
             self.ballistics.reset()  # no leftover velocity carried onto the new display
         if msg.lock:
-            self._set_lock(target.id, display_rect(target))
+            self._set_lock(phone, target.id, display_rect(target))
         log.info("display %s: %s%s", target.name, "jump " if msg.jump else "",
                  "locked" if msg.lock else "unlocked")
         return "ok"
 
-    def _refresh_lock(self, displays: Sequence[DisplayInfo]) -> bool:
+    def _refresh_lock(self, phone: Session, displays: Sequence[DisplayInfo]) -> bool:
         """Drop the lock if its display is gone, follow it if it moved. True if changed."""
-        if self.locked_display is None:
+        if phone.locked_display is None:
             return False
-        target = find_display(displays, self.locked_display)
+        target = find_display(displays, phone.locked_display)
         rect = display_rect(target) if target is not None else None
-        if rect == self._lock_rect:
+        if rect == phone.lock_rect:
             return False
-        self._set_lock(target.id if target is not None else None, rect)
+        self._set_lock(phone, target.id if target is not None else None, rect)
         return True
 
-    async def _watch_lock(self, conn: ServerConnection, provider: DisplayProvider) -> None:
+    async def _watch_lock(self, phone: Session, provider: DisplayProvider) -> None:
         """While locked: notice an unplugged/resized display so the cursor is never trapped."""
-        while self._lock_task is asyncio.current_task():
+        while phone.lock_task is asyncio.current_task():
             await asyncio.sleep(LOCK_CHECK_S)
             async with self._display_busy:
                 try:
                     displays = await self._display_call(provider.list_displays,
                                                         refresh_brightness=False)
-                    changed = self._refresh_lock(displays)
+                    changed = self._refresh_lock(phone, displays)
                 except Exception:
                     log.debug("lock check failed", exc_info=True)
                     continue
                 if not changed:
                     continue
-                update = self._describe_displays(displays, None)
-            await self._send_quietly(conn, update)
+                update = self._describe_displays(phone, displays, None)
+            await self._send_quietly(phone.conn, update)
 
-    def _set_lock(self, display_id: str | None, rect: tuple[int, int, int, int] | None) -> None:
-        if display_id is None and self.locked_display is None:
+    def _set_lock(self, phone: Session, display_id: str | None,
+                  rect: tuple[int, int, int, int] | None) -> None:
+        if display_id is None and phone.locked_display is None:
             return
-        self.input.set_cursor_lock(rect)
-        self.locked_display, self._lock_rect = display_id, rect
+        if phone is self._current:  # another phone's lock waits for its next turn
+            self.input.set_cursor_lock(rect)
+        phone.locked_display, phone.lock_rect = display_id, rect
         if display_id is None:
-            self._stop_lock_watch()
-        elif self._lock_task is None and self.active is not None and self.displays is not None:
-            self._lock_task = asyncio.create_task(self._watch_lock(self.active, self.displays))
+            self._stop_lock_watch(phone)
+        elif phone.lock_task is None and self.connected(phone.conn) and self.displays is not None:
+            phone.lock_task = asyncio.create_task(self._watch_lock(phone, self.displays))
 
-    def _stop_lock_watch(self) -> None:
-        task, self._lock_task = self._lock_task, None
+    @staticmethod
+    def _stop_lock_watch(phone: Session) -> None:
+        task, phone.lock_task = phone.lock_task, None
         if task is not None and task is not asyncio.current_task():
             task.cancel()  # the watcher itself still has to tell the phone, then ends
 
@@ -1542,8 +1688,8 @@ class PcRemoteServer:
         task.add_done_callback(self._bg.discard)
         return task
 
-    async def _send_to_active(self, conn: ServerConnection, msg: ServerMessage) -> None:
-        if self.active is conn:
+    async def _send_if_here(self, conn: ServerConnection, msg: ServerMessage) -> None:
+        if self.connected(conn):
             await self._send_quietly(conn, msg)
 
     async def _send_quietly(self, conn: ServerConnection, msg: ServerMessage) -> None:

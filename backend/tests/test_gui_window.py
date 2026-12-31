@@ -61,6 +61,10 @@ class FakeActions:
         self.cfg.timer_enabled = enabled
         self.calls.append(("timer", enabled))
 
+    def set_two_phones_enabled(self, enabled: bool) -> None:
+        self.cfg.two_phones_enabled = enabled
+        self.calls.append(("phones", enabled))
+
     def cancel_timer(self, timer_id: str, revision: int) -> None:
         self.calls.append(("cancel", (timer_id, revision)))
 
@@ -800,6 +804,32 @@ def test_status_names_the_remote_phone(root: Any) -> None:
     win = window(root)
     win.show_status(ServerStatus("running", 9876, client="100.84.0.17", remote=True))
     assert "approved remote phone" in win.subline.cget("text")
+
+
+def test_two_phones_switch_and_status(root: Any) -> None:
+    from pcremote import gui_window
+
+    cfg = ServerConfig(pin="1234")
+    actions = FakeActions(cfg)
+    win = gui_window.PcRemoteWindow(root, cfg, actions, on_hide=lambda: None,  # type: ignore[arg-type]
+                                    on_quit=lambda: None)
+    switch = win.phones.switch
+    assert switch.get() == 0 and "take turns" in switch.detail.cget("text")
+    switch.toggle()
+    assert cfg.two_phones_enabled and actions.calls == [("phones", True)]
+
+    win.show_status(ServerStatus("running", 1, client="192.0.2.7", phones=1))
+    assert win.headline.cget("text") == "Phone connected" and "192.0.2.7" in win.subline.cget("text")
+    win.show_status(ServerStatus("running", 1, client="192.0.2.7", phones=2))
+    assert win.headline.cget("text") == "2 phones connected" and "take turns" in win.subline.cget("text")
+
+    cfg.auth_enabled = False  # needs the PIN; the choice itself is kept
+    win._render_pin()
+    assert switch.cget("state") == "disabled" and switch.get() == 0 and cfg.two_phones_enabled
+    assert "PIN is off" in switch.detail.cget("text")
+    cfg.auth_enabled = True
+    win._render_pin()
+    assert switch.cget("state") == "normal" and switch.get() == 1
 
 
 def test_sleep_timer_without_a_phone(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:

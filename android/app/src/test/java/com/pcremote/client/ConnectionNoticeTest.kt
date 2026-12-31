@@ -98,7 +98,7 @@ class ConnectionNoticeTest {
         assertEquals(listOf("reconnect", "sheet", "192.0.2.57:9876", "reconnect"), calls)
         assertTrue(sent.isEmpty())
 
-        for (other in listOf(ConnectionState.Connected(sessionId = "s"), ConnectionState.PinRequired(), ConnectionState.ReplacedElsewhere)) {
+        for (other in listOf(ConnectionState.Connected(sessionId = "s"), ConnectionState.PinRequired())) {
             set(other)
             rule.onNodeWithTag("connection_notice").assertDoesNotExist()
         }

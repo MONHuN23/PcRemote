@@ -75,7 +75,9 @@ internal fun WindowsPanel(
             enabled = !desk.moving, fill = Selected, ink = OnSelectedBlue) { felt(); onMove(home, tv) }
     }
     Hint("Moves affect the foreground window. Check its position on the PC.", "windows_hint")
-    if (displays.hasList) LinkButton("Manage displays", Modifier.fillMaxWidth().testTag("windows_displays"), click = onOpenDisplays)
+    if (displays.hasList) OnThisPhone {
+        LinkButton("Manage displays", Modifier.fillMaxWidth().testTag("windows_displays"), click = onOpenDisplays)
+    }
 }
 
 private val TV_WORD = Regex("""\btv\b""", RegexOption.IGNORE_CASE)

@@ -9,6 +9,7 @@ import com.pcremote.client.protocol.PowerAction
 import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.protocol.ServerMessage
 import com.pcremote.client.protocol.TimerAction
+import com.pcremote.client.protocol.isAction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +29,8 @@ class LoopbackMockTransport(
     var mockDisplaySetup: Boolean = false,
     /** The PC tells the window in front and its cursor. */
     var mockDesk: Boolean = false,
+    /** Two phones share the PC; [simulateTurn] goes on from here. */
+    var mockTurns: Turns? = null,
 ) : RemoteTransport {
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
@@ -70,6 +73,9 @@ class LoopbackMockTransport(
 
     private val remoteIp: String? get() = lastRemote?.let { mockRemoteIp }
 
+    private fun connected() = ConnectionState.Connected(mockHostname, mockSessionId, mockAuthRequired, mockClipboard && mockAuthRequired,
+        remoteIp, mockPower, mockTimer, mockApps, mockDisplaySetup, mockDesk, mockDesk, mockTurns)
+
     override fun connect(host: String, port: Int, pin: String?, remote: RemoteTarget?) {
         lastConnectedHost = host
         lastConnectedPort = port
@@ -102,7 +108,7 @@ class LoopbackMockTransport(
 
         if (!mockAuthRequired) {
             _incomingMessages.tryEmit(AuthOkMessage(mockSessionId, mockClipboard && mockAuthRequired))
-            _connectionState.value = ConnectionState.Connected(mockHostname, mockSessionId, mockAuthRequired, mockClipboard && mockAuthRequired, remoteIp, mockPower, mockTimer, mockApps, mockDisplaySetup, mockDesk, mockDesk)
+            _connectionState.value = connected()
             return
         }
 
@@ -110,7 +116,7 @@ class LoopbackMockTransport(
             _connectionState.value = ConnectionState.PinRequired(mockHostname, null, remoteIp)
         } else if (pin == mockExpectedPin) {
             _incomingMessages.tryEmit(AuthOkMessage(mockSessionId, mockClipboard && mockAuthRequired))
-            _connectionState.value = ConnectionState.Connected(mockHostname, mockSessionId, mockAuthRequired, mockClipboard && mockAuthRequired, remoteIp, mockPower, mockTimer, mockApps, mockDisplaySetup, mockDesk, mockDesk)
+            _connectionState.value = connected()
         } else {
             val err = ErrorMessage(code = "AUTH_FAILED", message = "Wrong PIN")
             _incomingMessages.tryEmit(err)
@@ -122,7 +128,7 @@ class LoopbackMockTransport(
         lastConnectedPin = pin
         if (!mockAuthRequired || pin == mockExpectedPin) {
             _incomingMessages.tryEmit(AuthOkMessage(mockSessionId, mockClipboard && mockAuthRequired))
-            _connectionState.value = ConnectionState.Connected(mockHostname, mockSessionId, mockAuthRequired, mockClipboard && mockAuthRequired, remoteIp, mockPower, mockTimer, mockApps, mockDisplaySetup, mockDesk, mockDesk)
+            _connectionState.value = connected()
         } else {
             val err = ErrorMessage(code = "AUTH_FAILED", message = "Wrong PIN")
             _incomingMessages.tryEmit(err)
@@ -171,6 +177,7 @@ class LoopbackMockTransport(
         val allowed = state is ConnectionState.Connected ||
             (message is AuthMessage && state is ConnectionState.Authenticating)
         if (!allowed) return false
+        if ((state as? ConnectionState.Connected)?.turns?.busy == true && message.isAction) return false
 
         synchronized(sentMessages) {
             sentMessages.add(message)
@@ -186,8 +193,16 @@ class LoopbackMockTransport(
             )
 
             ProtocolConstants.CLOSE_SESSION_REPLACED -> ConnectionState.ReplacedElsewhere
+            ProtocolConstants.CLOSE_TWO_PHONES -> ConnectionState.TwoPhones
             else -> ConnectionState.Disconnected
         }
+    }
+
+    /** The other phone takes the turn, or gives it back. [seen] = false: both came at once. */
+    fun simulateTurn(busy: Boolean, seen: Boolean = true) {
+        val state = _connectionState.value as ConnectionState.Connected
+        val turns = state.turns ?: Turns()
+        _connectionState.value = state.copy(turns = Turns(busy, turns.lost + if (busy || !seen) 1 else 0))
     }
 
     fun simulateRouteProblem(problem: RouteProblem) {

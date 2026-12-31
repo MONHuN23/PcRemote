@@ -112,15 +112,17 @@ internal fun ControlsSheet(
                     night, onOpenSettings, onConnect)
             }
             ControlsPage.APPS -> AppsPanel(apps, displays.displays, onOpenApp, { onPage(ControlsPage.FAVORITES) }, onRefreshApps)
-            ControlsPage.FAVORITES -> FavoritesPanel(apps, onFavorites)
+            ControlsPage.FAVORITES -> OnThisPhone { FavoritesPanel(apps, onFavorites) }
             ControlsPage.POWER -> {
                 if (timer.actions != null) CategoryLabel("Now")
                 PowerRows(power, onPower, gap = 9.dp)
                 if (timer.actions != null) {
                     Rule()
                     CategoryLabel("Later")
-                    Entry("Sleep timer", timerDetail(timer, timerClock), Glyphs.Timer, "controls_timer") { openTimer(false) }
-                    if (night != null) Entry("Good Night", "Sleep in 30 minutes", Glyphs.Sleep, "controls_night", click = night)
+                    OnThisPhone { // each opens the form
+                        Entry("Sleep timer", timerDetail(timer, timerClock), Glyphs.Timer, "controls_timer") { openTimer(false) }
+                        if (night != null) Entry("Good Night", "Sleep in 30 minutes", Glyphs.Sleep, "controls_night", click = night)
+                    }
                 }
             }
             ControlsPage.TIMER -> TimerPanel(timer, timerClock, editTimer, { editTimer = it }, onSetTimer, onCancelTimer, onRefreshTimer,
@@ -147,38 +149,41 @@ private fun Home(
     onOpenSettings: () -> Unit,
     onConnect: () -> Unit,
 ) {
-    if (connected) {
-        if (apps.allowed == true) {
-            if (apps.favorites.isNotEmpty()) FavoriteTiles(apps, onOpenApp)
-            AppOutcome(apps)
-        }
-        if (apps.allowed != null) {
-            Entry("Apps", if (apps.allowed) "Approved shortcuts & favorites" else "Off on the PC",
-                Glyphs.Apps, "controls_apps") { onPage(ControlsPage.APPS) }
-        }
-        Grid(2, buildList {
-            if (displays.hasList || displays.locked != null) add {
-                TileButton("Displays", Glyphs.Displays, it.testTag("controls_displays"), click = onOpenDisplays)
-            }
-            add { TileButton("Windows", Glyphs.Windows, it.testTag("controls_windows")) { onPage(ControlsPage.WINDOWS) } }
-        })
-        if (power.isNotEmpty()) {
-            Entry(if (timer.actions != null) "Power & timer" else "Power", "", Glyphs.Power, "controls_power") {
-                onPage(ControlsPage.POWER)
-            }
-        }
-        val quick = buildList<@Composable (Modifier) -> Unit> {
-            if (onCinema != null) add { TileButton("Cinema", Glyphs.Cinema, it.testTag("controls_cinema"), click = onCinema) }
-            if (onDesktop != null) add { TileButton("Desktop", Glyphs.Displays, it.testTag("controls_desktop"), click = onDesktop) }
-            if (onGoodNight != null) add { TileButton("Good Night", Glyphs.Sleep, it.testTag("controls_good_night"), click = onGoodNight) }
-        }
-        if (quick.isNotEmpty()) {
-            CategoryLabel("Quick actions")
-            Grid(quick.size, quick)
-        }
-    } else {
-        Hint("Controls for the PC return when you can control it again.", "controls_offline")
-        Entry("Connect to PC", status, Glyphs.Wifi, "controls_connect", click = onConnect)
+    if (connected && apps.allowed == true) {
+        if (apps.favorites.isNotEmpty()) FavoriteTiles(apps, onOpenApp)
+        AppOutcome(apps)
     }
-    Entry("Settings", "", Glyphs.Settings, "controls_settings", flat = true, click = onOpenSettings)
+    // The rest only opens other panels.
+    OnThisPhone {
+        if (connected) {
+            if (apps.allowed != null) {
+                Entry("Apps", if (apps.allowed) "Approved shortcuts & favorites" else "Off on the PC",
+                    Glyphs.Apps, "controls_apps") { onPage(ControlsPage.APPS) }
+            }
+            Grid(2, buildList {
+                if (displays.hasList || displays.locked != null) add {
+                    TileButton("Displays", Glyphs.Displays, it.testTag("controls_displays"), click = onOpenDisplays)
+                }
+                add { TileButton("Windows", Glyphs.Windows, it.testTag("controls_windows")) { onPage(ControlsPage.WINDOWS) } }
+            })
+            if (power.isNotEmpty()) {
+                Entry(if (timer.actions != null) "Power & timer" else "Power", "", Glyphs.Power, "controls_power") {
+                    onPage(ControlsPage.POWER)
+                }
+            }
+            val quick = buildList<@Composable (Modifier) -> Unit> {
+                if (onCinema != null) add { TileButton("Cinema", Glyphs.Cinema, it.testTag("controls_cinema"), click = onCinema) }
+                if (onDesktop != null) add { TileButton("Desktop", Glyphs.Displays, it.testTag("controls_desktop"), click = onDesktop) }
+                if (onGoodNight != null) add { TileButton("Good Night", Glyphs.Sleep, it.testTag("controls_good_night"), click = onGoodNight) }
+            }
+            if (quick.isNotEmpty()) {
+                CategoryLabel("Quick actions")
+                Grid(quick.size, quick)
+            }
+        } else {
+            Hint("Controls for the PC return when you can control it again.", "controls_offline")
+            Entry("Connect to PC", status, Glyphs.Wifi, "controls_connect", click = onConnect)
+        }
+        Entry("Settings", "", Glyphs.Settings, "controls_settings", flat = true, click = onOpenSettings)
+    }
 }

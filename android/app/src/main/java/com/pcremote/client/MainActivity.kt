@@ -124,6 +124,7 @@ class MainActivity : ComponentActivity() {
                 // Read only where it is drawn: it changes up to 30 times a second.
                 val cursor = viewModel.cursor.collectAsStateWithLifecycle()
                 val session = (uiState.connectionState as? ConnectionState.Connected)?.sessionId
+                val turns = uiState.turns
                 val modal = uiState.isConnectionSheetOpen || uiState.isSettingsSheetOpen
                 val panel = uiState.isKeyboardSheetOpen || uiState.isMediaSheetOpen || uiState.isDisplaySheetOpen ||
                     uiState.isControlsSheetOpen
@@ -146,7 +147,7 @@ class MainActivity : ComponentActivity() {
                 val covered = remember { mutableIntStateOf(0) }
                 val cover = remember { { height: Int -> covered.intValue = height } }
                 CompositionLocalProvider(LocalNotice provides notice, LocalBlocked provides modal, LocalPictures provides uiState.pictures,
-                    LocalPanelCover provides cover) {
+                    LocalPanelCover provides cover, LocalTurns provides turns) {
                     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
                         .windowInsetsPadding(WindowInsets.safeDrawing)
                         .then(if (modal) Modifier.clearAndSetSemantics {} else Modifier)) {
@@ -161,13 +162,13 @@ class MainActivity : ComponentActivity() {
                                 feedback = ::show,
                                 registerReset = { viewModel.resetPad = it },
                                 onDragLockChange = viewModel::dragLockChanged,
-                                onReleaseFailure = { viewModel.releaseFailed(session) },
+                                onReleaseFailure = { viewModel.releaseFailed(session, turns.lost) },
                                 uiState = uiState,
                                 onOpenConnectionSheet = viewModel::openConnectionSheet,
                                 onToggleControls = viewModel::toggleControls,
                                 onMediaCommand = { action, offset -> viewModel.sendMediaCommand(action, offset, session) },
                                 onToggleKeyboard = viewModel::toggleKeyboardSheet,
-                                onSendMessage = { viewModel.sendTransportMessage(it, session) },
+                                onSendMessage = { viewModel.sendTransportMessage(it, session, turns.lost) },
                                 onChooseMedia = { id, fullscreen -> viewModel.chooseMedia(id, fullscreen, session) },
                                 onAutoMedia = { viewModel.selectMediaSession(null) },
                                 onAutoJumpMedia = { viewModel.jumpToAutoMedia(session) },
@@ -198,7 +199,7 @@ class MainActivity : ComponentActivity() {
                                         onJumpMedia = { viewModel.jumpToMedia(it, session) },
                                         volumeTarget = uiState.mediaVolumeTarget,
                                         onVolumeTargetChange = viewModel::setMediaVolumeTarget,
-                                        onVolume = { action -> viewModel.sendTransportMessage(MediaMessage(action), session) },
+                                        onVolume = { action -> viewModel.sendTransportMessage(MediaMessage(action), session, turns.lost) },
                                         onAppVolume = { id, value, muted ->
                                             viewModel.setAppVolume(id, value, muted, allowFollowCursor = false)
                                         },
@@ -292,7 +293,7 @@ class MainActivity : ComponentActivity() {
                                 previewEpoch = uiState.previewEpoch,
                                 onSendMessage = {
                                     viewModel.resetPad?.invoke(true)
-                                    viewModel.sendTransportMessage(it, session)
+                                    viewModel.sendTransportMessage(it, session, turns.lost)
                                 },
                                 clipboardAvailable = uiState.clipboardAvailable,
                                 transferBusy = uiState.transferBusy,

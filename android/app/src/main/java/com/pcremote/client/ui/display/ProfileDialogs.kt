@@ -123,7 +123,7 @@ private fun ProfileDialog(
                 body()
             }
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-                ActionTile("Cancel", Modifier.weight(1f).testTag("${tag}_cancel"), click = onCancel)
+                OnThisPhone { ActionTile("Cancel", Modifier.weight(1f).testTag("${tag}_cancel"), click = onCancel) }
                 ActionTile(yes, Modifier.weight(1f).testTag("${tag}_confirm"), enabled = enabled, primary = true, click = onConfirm)
             }
         }

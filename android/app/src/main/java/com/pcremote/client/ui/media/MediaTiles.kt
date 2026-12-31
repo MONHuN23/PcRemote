@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.pcremote.client.protocol.MediaSessionInfo
+import com.pcremote.client.ui.canAct
 import com.pcremote.client.ui.theme.*
 
 /** The player a jump picks when the user pinned none: the PC follows the same order. */
@@ -41,17 +42,18 @@ internal fun CaptionTile(
     chosen: Boolean? = null,
     click: () -> Unit,
 ) {
+    val usable = canAct(enabled)
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
     val lit = pressed || chosen == true
-    val fill by animateColorAsState(if (!enabled) PanelSurface else if (lit) Selected else ControlSurface, tween(100))
-    val ink = if (!enabled) DisabledInk else if (lit) OnSelectedBlue else TextPrimary
+    val fill by animateColorAsState(if (!usable) PanelSurface else if (lit) Selected else ControlSurface, tween(100))
+    val ink = if (!usable) DisabledInk else if (lit) OnSelectedBlue else TextPrimary
     Column(
         modifier.heightIn(min = 56.dp).clip(controlShape).background(fill)
             .then(if (focused) Modifier.border(2.dp, AccentBlue, controlShape) else Modifier)
             .semantics { if (chosen != null) selected = chosen }
-            .clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = click)
+            .clickable(source, indication = null, enabled = usable, role = Role.Button, onClick = click)
             .padding(horizontal = 4.dp, vertical = 6.dp),
         Arrangement.spacedBy(3.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
     ) {

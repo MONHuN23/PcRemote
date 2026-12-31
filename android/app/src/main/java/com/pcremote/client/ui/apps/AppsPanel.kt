@@ -55,7 +55,9 @@ internal fun AppsPanel(
     val target = displays.find { it.id == chosen }
     if (displays.size > 1) SelectField("Destination display", target, listOf(null) + displays,
         { it?.label ?: "Default position" }, "apps_display", none = "Default position") { chosen = it?.id }
-    Entry("Favorites", "${state.pinned} of $MAX_FAVORITES pinned", Glyphs.Star, "apps_favorites", click = onFavorites)
+    OnThisPhone {
+        Entry("Favorites", "${state.pinned} of $MAX_FAVORITES pinned", Glyphs.Star, "apps_favorites", click = onFavorites)
+    }
     CategoryLabel("Approved apps")
     if (state.apps.isEmpty()) Hint(if (state.remote) "No apps are approved for Tailscale." else "No approved apps.", "apps_empty")
     for (app in state.apps) {

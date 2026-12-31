@@ -28,12 +28,17 @@ import com.pcremote.client.protocol.MouseButton
 import com.pcremote.client.protocol.MouseAction
 import com.pcremote.client.data.transport.NoDelaySocketFactory
 import com.pcremote.client.data.transport.ConnectionState
+import com.pcremote.client.data.transport.Turns
 import com.pcremote.client.data.transport.LoopbackMockTransport
 import com.pcremote.client.data.transport.OkHttpWebSocketTransport
 import com.pcremote.client.data.transport.WebSocketConnector
 import com.pcremote.client.protocol.AuthMessage
 import com.pcremote.client.protocol.AuthOkMessage
 import com.pcremote.client.protocol.ClientMessage
+import com.pcremote.client.protocol.ClipboardGetMessage
+import com.pcremote.client.protocol.ControlMessage
+import com.pcremote.client.protocol.TurnAckMessage
+import com.pcremote.client.protocol.TurnInfo
 import com.pcremote.client.protocol.ErrorMessage
 import com.pcremote.client.protocol.HelloMessage
 import com.pcremote.client.protocol.MoveMessage
@@ -131,6 +136,7 @@ class TransportTest {
             backoffDispatcher = dispatcher,
             connector = connector,
             clockMs = { testScheduler.currentTime },
+            shareId = "this-app",
         )
     }
 
@@ -187,7 +193,7 @@ class TransportTest {
         assertEquals(ConnectionState.Authenticating("TV-PC"), transport.connectionState.value)
         assertEquals(1, ws.sentTexts.size)
         val sentAuth = ProtocolJson.decodeFromString(ClientMessage.serializer(), ws.sentTexts.single())
-        assertEquals(AuthMessage(pin = "4829", clientName = "TestPhone"), sentAuth)
+        assertEquals(AuthMessage(pin = "4829", clientName = "TestPhone", shareId = "this-app"), sentAuth)
 
         ws.receiveServer(AuthOkMessage(sessionId = "abc123"))
         assertEquals(ConnectionState.Connected("TV-PC", "abc123", true), transport.connectionState.value)
@@ -221,7 +227,7 @@ class TransportTest {
         val ws2 = connector.latest
         ws2.receiveServer(HelloMessage(version = 1, hostname = "TV-PC", authRequired = true))
         val sentAuth = ProtocolJson.decodeFromString(ClientMessage.serializer(), ws2.sentTexts.single())
-        assertEquals(AuthMessage(pin = "4829", clientName = "TestPhone"), sentAuth)
+        assertEquals(AuthMessage(pin = "4829", clientName = "TestPhone", shareId = "this-app"), sentAuth)
     }
 
     @Test
@@ -245,7 +251,7 @@ class TransportTest {
         assertEquals(ConnectionState.Authenticating("TV-PC"), transport.connectionState.value)
         assertEquals(2, ws.sentTexts.size)
         val secondAuth = ProtocolJson.decodeFromString(ClientMessage.serializer(), ws.sentTexts[1])
-        assertEquals(AuthMessage(pin = "4829", clientName = "TestPhone"), secondAuth)
+        assertEquals(AuthMessage(pin = "4829", clientName = "TestPhone", shareId = "this-app"), secondAuth)
 
         ws.receiveServer(AuthOkMessage(sessionId = "sess-ok"))
         assertEquals(ConnectionState.Connected("TV-PC", "sess-ok", true), transport.connectionState.value)
@@ -501,7 +507,7 @@ class TransportTest {
         transport.resume()
         assertEquals(ConnectionState.Connecting(1), transport.connectionState.value)
         connector.latest.receiveServer(HelloMessage(1, "TV-PC", true))
-        assertEquals(AuthMessage("4829", "TestPhone"), connector.latest.sent().single())
+        assertEquals(AuthMessage("4829", "TestPhone", "this-app"), connector.latest.sent().single())
         connector.latest.receiveServer(AuthOkMessage("s2"))
 
         // What the user did in between wins.
@@ -720,6 +726,7 @@ class TransportTest {
         OkHttpWebSocketTransport(
             scope = backgroundScope, clientName = "TestPhone", backoffDispatcher = StandardTestDispatcher(testScheduler),
             connector = home, clockMs = { testScheduler.currentTime }, vpn = vpn, remoteConnector = { tail },
+            shareId = "this-app",
         )
 
     private fun OkHttpWebSocketTransport.problem() = (connectionState.value as? ConnectionState.RouteFailed)?.problem
@@ -763,7 +770,7 @@ class TransportTest {
         transport.submitPin("1234")
         testScheduler.runCurrent()
         tail.latest.receiveServer(HelloMessage(1, "TV-PC", true))
-        assertEquals(listOf(AuthMessage("1234", "TestPhone")), tail.latest.sent())
+        assertEquals(listOf(AuthMessage("1234", "TestPhone", "this-app")), tail.latest.sent())
         tail.latest.receiveServer(AuthOkMessage("s1"))
         assertEquals(ConnectionState.Connected("TV-PC", "s1", true, remoteIp = "100.101.102.103"), transport.connectionState.value)
         assertTrue(home.connections.isEmpty())
@@ -937,7 +944,7 @@ class TransportTest {
         transport.submitPin("9999")
         testScheduler.runCurrent()
         tail.latest.receiveServer(HelloMessage(1, "OTHER-PC", true))
-        assertEquals(listOf(AuthMessage("9999", "TestPhone")), tail.latest.sent())
+        assertEquals(listOf(AuthMessage("9999", "TestPhone", "this-app")), tail.latest.sent())
     }
 
     @Test
@@ -1071,5 +1078,165 @@ class TransportTest {
             assertEquals(listOf(InetSocketAddress("100.64.0.1", 9876)), targets)
             assertTrue(asked.single().startsWith("GET /ws HTTP/1.1")) // a proxy would get the whole URL
         }
+    }
+
+    /** Logged in at a PC that lets two phones take turns. */
+    private fun TestScope.sharing(connector: RecordingConnector, turns: TurnInfo? = TurnInfo("free", 4)): OkHttpWebSocketTransport {
+        val transport = createTransport(connector)
+        transport.connect("192.168.1.50", 9876, "4829")
+        connector.latest.receiveServer(HelloMessage(1, "TV-PC", true))
+        connector.latest.receiveServer(AuthOkMessage("s1", turns = turns))
+        connector.latest.sentTexts.clear()
+        return transport
+    }
+
+    private val OkHttpWebSocketTransport.turns get() = (connectionState.value as ConnectionState.Connected).turns
+
+    @Test
+    fun turns_theShareIdIsTheSameForTheWholeRun() = runTest {
+        // The app doesn't pass one, and never saves it.
+        fun id(): String {
+            val connector = RecordingConnector()
+            val transport = OkHttpWebSocketTransport(backgroundScope, "TestPhone", StandardTestDispatcher(testScheduler), connector = connector)
+            transport.connect("192.168.1.50", 9876, "4829")
+            connector.latest.receiveServer(HelloMessage(1, "TV-PC", true))
+            transport.disconnect()
+            return (connector.latest.sent().single() as AuthMessage).shareId!!
+        }
+        val first = id()
+        assertTrue(first, first.matches(Regex("[A-Za-z0-9-]{8,64}")))
+        assertEquals(first, id())
+    }
+
+    @Test
+    fun turns_onlyThePhoneInControlActs() = runTest {
+        val connector = RecordingConnector()
+        val transport = sharing(connector)
+        val ws = connector.latest
+        assertEquals(Turns(), transport.turns)
+        assertTrue(transport.send(MoveMessage(1f, 1f, 8), "s1"))
+        ws.receiveServer(ControlMessage("yours", 5))
+        assertEquals(Turns(), transport.turns)
+        assertTrue(transport.send(MouseButtonMessage(MouseButton.LEFT, MouseAction.DOWN), "s1"))
+
+        ws.sentTexts.clear()
+        ws.receiveServer(ControlMessage("busy", 6))
+        assertEquals(Turns(busy = true, lost = 1), transport.turns)
+        for (action in listOf(MoveMessage(1f, 1f, 8), ScrollMessage(0f, 1f), MouseButtonMessage(MouseButton.LEFT, MouseAction.DOWN),
+            ClipboardGetMessage("c1"))) assertFalse("$action", transport.send(action, "s1"))
+        // A release and what only reads still go out, and the connection is alive.
+        assertTrue(transport.send(MouseButtonMessage(MouseButton.LEFT, MouseAction.UP), "s1"))
+        assertTrue(transport.send(PingMessage(1), "s1"))
+        assertEquals(listOf(TurnAckMessage(6), MouseButtonMessage(MouseButton.LEFT, MouseAction.UP), PingMessage(1)), ws.sent())
+
+        ws.receiveServer(ControlMessage("free", 6))
+        assertEquals(Turns(busy = false, lost = 1), transport.turns)
+        assertTrue(transport.send(MoveMessage(1f, 1f, 8), "s1"))
+        ws.receiveServer(ControlMessage("yours", 7))
+        assertEquals("a turn of our own loses nothing", Turns(busy = false, lost = 1), transport.turns)
+    }
+
+    @Test
+    fun turns_theAnswerGoesOutBeforeAnythingNew() = runTest {
+        val connector = RecordingConnector()
+        val transport = sharing(connector, TurnInfo("busy", 4))
+        assertEquals("the other phone was there first", Turns(busy = true), transport.turns)
+        // Whoever acts as soon as the state changes is behind the answer in the queue.
+        backgroundScope.launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
+            transport.connectionState.collect {
+                if ((it as? ConnectionState.Connected)?.turns?.busy == false) transport.send(MoveMessage(1f, 0f, 8), "s1")
+            }
+        }
+        connector.latest.receiveServer(ControlMessage("free", 4))
+        assertEquals(listOf(TurnAckMessage(4), MoveMessage(1f, 0f, 8)), connector.latest.sent())
+    }
+
+    @Test
+    fun turns_anInterruptionCountsAlsoWhenItIsOverAlready() = runTest {
+        val connector = RecordingConnector()
+        val transport = sharing(connector)
+        val ws = connector.latest
+        ws.receiveServer(ControlMessage("yours", 5))
+        ws.receiveServer(ControlMessage("free", 6)) // turn 6 was the other phone's
+        assertEquals(Turns(busy = false, lost = 1), transport.turns)
+        ws.receiveServer(ControlMessage("free", 6)) // said again
+        ws.receiveServer(ControlMessage("yours", 7))
+        ws.receiveServer(ControlMessage("free", 7)) // our own pause
+        assertEquals(Turns(busy = false, lost = 1), transport.turns)
+        ws.receiveServer(ControlMessage("busy", 8))
+        ws.receiveServer(ControlMessage("free", 8))
+        assertEquals(Turns(busy = false, lost = 2), transport.turns)
+        // A word from a newer PC: not ours, but nobody is in the way as far as this app knows.
+        ws.receiveServer(ControlMessage("resting", 9))
+        assertEquals(Turns(busy = false, lost = 3), transport.turns)
+    }
+
+    @Test
+    fun turns_withoutThemEverythingIsAsBefore() = runTest {
+        val connector = RecordingConnector()
+        val transport = sharing(connector, turns = null)
+        assertNull(transport.turns)
+        connector.latest.receiveServer(ControlMessage("busy", 9))
+        assertNull(transport.turns)
+        assertTrue(connector.latest.sentTexts.isEmpty())
+        assertTrue(transport.send(MoveMessage(1f, 1f, 8), "s1"))
+    }
+
+    @Test
+    fun turns_waitingIsConnectedAndUsesNoAttempts() = runTest {
+        val connector = RecordingConnector()
+        val transport = sharing(connector)
+        val ws = connector.latest
+        ws.receiveServer(ControlMessage("busy", 5))
+        repeat(120) { // two minutes in which only the other phone is used
+            advance(1000)
+            ws.receiveServer(PongMessage(0))
+        }
+        assertEquals(Turns(busy = true, lost = 1), transport.turns)
+        assertEquals(1, connector.connections.size)
+        assertTrue(ws.sent().drop(1).all { it is PingMessage })
+
+        // A lost link gets all three attempts, and the wait counts for nothing.
+        ws.simulateFailure()
+        assertEquals(ConnectionState.Reconnecting(1), transport.connectionState.value)
+        advance(500)
+        connector.latest.receiveServer(HelloMessage(1, "TV-PC", true))
+        connector.latest.receiveServer(AuthOkMessage("s2", turns = TurnInfo("busy", 5)))
+        assertEquals("a new session starts to count again", Turns(busy = true), transport.turns)
+        connector.latest.receiveServer(ControlMessage("free", 5))
+        assertEquals(Turns(), transport.turns)
+    }
+
+    @Test
+    fun turns_aThirdPhoneIsToldAndDoesNotTryAgain() = runTest {
+        val connector = RecordingConnector()
+        val transport = createTransport(connector)
+        transport.connect("192.168.1.50", 9876, "4829")
+        connector.latest.receiveServer(HelloMessage(1, "TV-PC", true))
+        connector.latest.simulateClosed(ProtocolConstants.CLOSE_TWO_PHONES, "TWO_PHONES")
+        assertEquals(ConnectionState.TwoPhones, transport.connectionState.value)
+        advance(60_000)
+        transport.retryNow()
+        assertEquals(1, connector.connections.size)
+        // The user can: with the same PIN.
+        transport.connect("192.168.1.50", 9876, "4829")
+        connector.latest.receiveServer(HelloMessage(1, "TV-PC", true))
+        connector.latest.receiveServer(AuthOkMessage("s1", turns = TurnInfo("free", 1)))
+        assertEquals(Turns(), transport.turns)
+    }
+
+    @Test
+    fun turns_aLateWordOfAnOldConnectionChangesNothing() = runTest {
+        val connector = RecordingConnector()
+        val transport = sharing(connector)
+        val old = connector.latest
+        old.simulateFailure()
+        advance(500)
+        connector.latest.receiveServer(HelloMessage(1, "TV-PC", true))
+        connector.latest.receiveServer(AuthOkMessage("s2", turns = TurnInfo("free", 9)))
+        old.sentTexts.clear()
+        old.receiveServer(ControlMessage("busy", 10))
+        assertEquals(Turns(), transport.turns)
+        assertTrue(old.sentTexts.isEmpty())
     }
 }

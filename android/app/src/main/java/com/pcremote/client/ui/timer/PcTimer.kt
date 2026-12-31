@@ -2,6 +2,7 @@ package com.pcremote.client.ui.timer
 
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.protocol.*
+import com.pcremote.client.ui.NOT_DONE
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -105,6 +106,15 @@ internal class TimerLink(
             update(state().copy(busy = false, problem = "The PC didn’t answer. This is what it says now."))
             refresh() // never the command again: it may have arrived
         }
+    }
+
+    /** The other phone took control: the timer is as it was. */
+    fun giveUp(): Boolean {
+        if (pending == null) return false
+        settle()
+        update(state().copy(busy = false, problem = NOT_DONE))
+        refresh()
+        return true
     }
 
     private fun settle() {
