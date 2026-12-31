@@ -874,7 +874,7 @@ class RemoteViewModelTest {
         val store = InMemorySettingsStore(home.copy(remote = paired, useRemote = true))
         val vm = createViewModel(link, store)
         runPending()
-        vm.forgetRemote()
+        vm.forgetPc(paired.host, paired.port)
         runPending()
         assertEquals(home, store.current)
         assertEquals(ConnectionState.Disconnected, vm.uiState.value.connectionState)
@@ -889,7 +889,7 @@ class RemoteViewModelTest {
         link.mockExpectedPin = "1111"
         val other = createViewModel(link, used)
         runPending()
-        other.forgetRemote()
+        other.forgetPc(paired.host, paired.port)
         runPending()
         assertTrue(other.uiState.value.connectionState is ConnectionState.Connected)
         assertNull(used.current.remote)

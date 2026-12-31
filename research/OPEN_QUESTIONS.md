@@ -1,6 +1,6 @@
 # Open Questions & Verification Checklist (`PcRemote`)
 
-> **Scope:** Deduplicated catalog of unverified hardware/OS/app details, version-dependent unknowns, and product/governance decisions aggregated across R2–R7.  
+> **Scope:** Hardware, software and product decisions from R2–R7, [R8 device checks](#r8) and [R9 window and TV findings](#r9).
 > **Rule:** Items marked unverified were not live-tested during this research-only pass; each entry specifies a concrete, non-guessing verification step on target devices.
 
 ---
@@ -311,7 +311,7 @@ Nothing here was tried on a real tailnet. Needs the official Tailscale app on th
 
 5. Turn Tailscale on. Before allowing anything, enter the PC's `100.x.y.z` in **Connect to PC > Remote access**. The phone must say **Refused by the PC**, and the PC window under **Settings > Tailscale** must name the phone's address.
 6. On that page enter the phone's address, tap **Approve** and turn on **Allow remote access**. Connect again. The phone asks for the PIN once, although it is saved for home. Then it shows **Connected · Tailscale**.
-7. **Forget remote address**, then pair with the full `….ts.net` name instead. The sheet also shows the `100.x.y.z` it leads to: compare it with step 1.
+7. **Forget remote address** (it asks first since M9.6), then pair with the full `….ts.net` name instead. The sheet also shows the `100.x.y.z` it leads to: compare it with step 1.
 
 **Away from home**
 
@@ -335,3 +335,85 @@ Nothing here was tried on a real tailnet. Needs the official Tailscale app on th
 - **Require PIN off** still means: anyone on the home network has full control. It closes the Tailscale route completely.
 - **Tailscale encrypts its own route only.** At home the connection stays unencrypted, and both routes use the PC's one PIN. A PIN overheard at home would also work remotely from the allowed phone's address.
 - **Lost phone:** remove it in the Tailscale admin console, clear the approved address on the PC and create a new PIN.
+
+<a id="r9"></a>
+
+## 6. R9 window management and TCL inputs
+
+[Research and trade-offs, in Hungarian](WINDOW_MANAGEMENT_AND_TV_RESEARCH.md) · [M9 tasks](../IMPLEMENTATION_PLAN.md#m9). Baseline `7c7e130`, 30 December 2026. Findings are open. The checks below extend R8-A, R8-M, R8-D, R8-P and R8-T.
+
+<a id="r9-issues"></a>
+
+### Findings to reproduce in regression tests
+
+Five in-memory probes used the repository's existing mocks and synthetic data. They exercised Python behavior only. Android findings come from source review. No live cursor, window, program launch, monitor change, TV or power command was used. These are not reports of incidents on the owner's devices.
+
+**Existing baseline.** On Windows with Python 3.12, `pytest -k "not test_real_" backend/tests/test_window_desk.py backend/tests/test_launcher.py backend/tests/test_sleep_timer.py` passed 174 tests with three live Windows cases deliberately deselected. The probes below are separate. No M9 implementation or release gate was tested.
+
+| ID and evidence | Reproduction or risk | Required outcome |
+|---|---|---|
+| **W1 · Apps destination can move another window.** Mock reproduced the focus race. | [DeskLink.place / onState](../android/app/src/main/java/com/pcremote/client/ui/windows/PcDesk.kt) compares icon key or name. [WindowService](../backend/src/pcremote/window_desk.py) resolves foreground again. With `MockWindows`, read Brave, reverse the fake front order, send the same display-only move to `mock-left`. VLC moved and the result was `ok`. Two Brave windows can also match the same icon. The current [Android test](../android/app/src/test/java/com/pcremote/client/MockupMatchTest.kt) changes the front app before the check. | B1–2. Test a switch **after** the check too. Bind the exact target or skip placement. Expire `bound` on a lost lookup so a later panel refresh cannot trigger a delayed move. Preserve intentional manual foreground moves. |
+| **W2 · Late recovery can still ask for focus.** Mock reproduced. | In [`_move`](../backend/src/pcremote/window_desk.py) recover `mock-tv` to `mock-main`. Make the session predicate false inside the fake move. The subsequent `bring_forward` was called once even though the session was gone. Its fake refusal left the internal result `ok`. The server suppresses a reply to the lost session. Under §6, `ok` verifies destination only. | B1. Recheck session, deadline, identity and conflicts before each additional step. Test loss during native work and denied focus while still connected. Distinguish movement from focus. |
+| **W3 · A Store frame caption can become the app name.** Mock reproduced, real caption content unknown. | Supply [FakeApi](../backend/tests/test_window_desk.py) a synthetic `ApplicationFrameHost.exe` with a document-like caption. [`_describe_window`](../backend/src/pcremote/win32_windows.py) copies the first 64 characters. They reached `WindowsStateMessage.window.name` without app permissions. The §6 title-free guarantee depends on the caption always being an app label. | A2–3. Test a private synthetic caption, no PIN, optional titles off/on and an unknown frame. Use a verified app label or a generic name. Keep titles out of legacy replies even if the new list allows them. |
+| **W4 · Work-area coordinates and move verification.** Source risk, hardware untested. | [Minimized lookup](../backend/src/pcremote/win32_video.py) passes `rcNormalPosition` to [MonitorFromRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-monitorfromrect), which expects virtual-screen coordinates. [Maximized moves](../backend/src/pcremote/win32_windows.py) mix [workspace coordinates](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-windowplacement) with screen rectangles and check arrival without confirming re-maximization. | B2, C2. Fake a left/top taskbar, offset work areas, negative origin and failure of the second placement. Verify monitor, show state and later restored position separately. Check media Jump for regressions in the shared monitor helper. |
+| **W5 · Evicted icons can stay missing.** Mock reproduced. | Give [IconStore](../backend/src/pcremote/app_icons.py) 65 unique synthetic reader results and constant file stamps. Re-request the first path. The same key was advertised while `get` returned `None`. [PictureLink](../android/app/src/main/java/com/pcremote/client/ui/apps/AppPictures.kt) also marks a key asked before send succeeds. | A4. Rebuild an evicted image on demand or invalidate its mapping. Test failed sends, null images and bounded retries on explicit refresh. Retain fallback art and route checks. |
+| **W6 · Running status can be stale.** Mock reproduced the launcher behavior. | [AppsPanel](../android/app/src/main/java/com/pcremote/client/ui/apps/AppsPanel.kt) skips the start question for a running row. In `MockDesk`, report Brave running, clear `open`, then call [AppLauncher.launch](../backend/src/pcremote/launcher.py). The mock recorded start and forward, result `opened`. This is legal for `app_launch`. The destination chooser also checks only display count, while `DeskLink.place` requires `windows`. | B2–4. A switch-only intent must never start an app. Test a just-closed window, an old PC and a remote route with Apps but no window capability. Preserve intentional one-tap favorite launches. |
+
+<a id="r9-w"></a>
+
+### R9-W · Both window paths, pending
+
+1. **Baseline.** Run [R8-M](#r8-m-m89) first. Record build pair, PIN mode, PC and phone OS, font scale, monitor names, order, scale and work areas. Use two disposable windows of one approved program, one unapproved program and a third foreground window. No private titles in records.
+2. **Targeting.** Move the second background window to the named TV from Apps. Move it back from Windows. Check the first window, focus, cursor lock and active topology after each. Repeat with identical labels, overlapping screens, a minimized window, maximized then minimized, a save dialog, a hung fake and a denied admin target. Verify ordinary focus, minimize, maximize, restore, cancel close and close with a save prompt. No forced close.
+3. **Stale selection.** Close and reopen between listing and action. Change focus, nickname, layout, lock status, PIN, grant or connection. Try different sessions, same-process handle reuse, delayed results, mixed versions and a display trial. Require zero substitute actions. No titles on disallowed routes. Confirm the manual foreground shortcuts remain usable.
+4. **Reach.** Compare both paths in portrait at 320/360/412 dp, landscape, 1.5× and 2× text. Check 48 dp targets, TalkBack order, Back, X, rotation, no IME, drag release and Keep / Revert. Record taps, scrolls and mistakes. An ordinary favorite still takes one tap. A single match needs no intermediate picker.
+5. **Cost.** On the same build and runner compare a 60/120 Hz mock input trace alone and with repeated list opens, slow icon reads and one blocked worker. Record sample count, p50/p95 input dispatch delay, longest gap, list time to first text, bytes, queue peak and scan count. Check one scan per refresh, no scans in the background, partial indication on overflow and no delayed release or dropped movement. Investigate regressions before enabling periodic list refresh.
+
+<a id="r9-t"></a>
+
+### R9-T · TCL 55C6K, pending
+
+Use the R8-T device details plus physical PC port, TV input label, HDMI chain, Google TV mode, network standby, Quick Start, CEC and eARC. Keep the factory remote available. No changes to existing pairings or network settings are required. Use only a control already available for each test. A missing command on a controller leaves that TV capability untested.
+
+| Trial | Observe and record |
+|---|---|
+| PC HDMI → Home, Home → PC HDMI, other source → PC HDMI, same port → same port | Compare factory remote and each available paired controller. Try three times per direction with a live PC image. Record source banner, picture, audio, elapsed time, CEC bounce and whether the action selected, opened a menu, cycled, failed or was unavailable. Check again after TV restart. |
+| Input selection with no signal | With PC off, distinguish a selected port showing no signal from failure to select it. Check hidden/automatic inputs. Record Home separately. If an existing HA HomeKit Device exposes sources, compare reported and observed input. Do not assume HDMI 1. |
+| Windows side effects | Compare active and available displays, nicknames, placement and audio endpoint before and after each switch. Reuse R8-D for standby and hot-plug. Do not apply a profile to make a source test pass. |
+| Power independent of PC | Test discrete standby when on and already asleep. Record any accidental wake as a failure. Check wake after 1 min, 30 min, overnight and full shutdown separately. Distinguish an unreachable controller from a verified power state. Recheck after firmware or Remote Service changes. |
+| Timer decision | Verify the two local timers separately with the phone closed, including cancel and replacement. Model the combined path with fakes only. Include a lost TV reply, a toggle-only provider, expiry during sleep, deadline overrun, TV success then PC veto and restart after dispatch. No retry or compensating wake. |
+
+For every trial record date, build, controller, starting state, requested action, actual outcome, time and repeat count. Mark each capability **verified**, **manual only**, **failed** or **untested**. A key sent, a mock success and the prototype's status are not device evidence.
+
+<a id="r9-c"></a>
+
+### R9-C · Saved PCs, retries and two phones
+
+**31 December 2026 · [M9.6–M9.8](../IMPLEMENTATION_PLAN.md#m96) · [Proposed interaction](WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#connections).** The owner reported repeated connection attempts with one unavailable PC and confusing control changes during a two-phone trial on 30 December. The builds, PIN mode, traffic and exact order of that trial are unknown. The source establishes replacement on successful login. It does not establish simultaneous injection from two phones or the cause of every switch.
+
+| Finding | Current evidence | Regression or device check |
+|---|---|---|
+| **N2 · Missing local Forget PC** · fixed in M9.6, [device check](#r9-c-g) open | Before M9.6: [SettingsStore](../android/app/src/main/java/com/pcremote/client/data/SettingsStore.kt) stores one local endpoint and one remote endpoint. Only the latter has a forget operation. Legacy Drag Lock defaults depend on the presence of the saved host. [RemoteViewModel](../android/app/src/main/java/com/pcremote/client/ui/RemoteViewModel.kt) saves endpoint details asynchronously on login. | G. Forget while offline, dialing and connected. Race a pending save against deletion. Restart with one or both routes, including identical hostnames. Check no forgotten PIN or target is restored, no fallback dial, no changed gestures and no deletion of unrelated favorites. |
+| **N3 · Retry delay is capped, attempts are not** | [OkHttpWebSocketTransport](../android/app/src/main/java/com/pcremote/client/data/transport/OkHttpWebSocketTransport.kt) keeps scheduling after reaching 5 s waits. Network callbacks can reset the counter. [ConnectionSheet](../android/app/src/main/java/com/pcremote/client/ui/connection/ConnectionSheet.kt) shows Disconnect only when connected. The no-PIN Cancel is specific to that prompt. Moved-PC lookup currently starts on retry 4. | H. Count actual connection attempts to an offline test target. Confirm three, then zero more across at least 30 s, Wi-Fi callbacks and resume. Cancel during each attempt and wait. Verify one optional LAN scan, no automatic address change, no stale result and immediate manual retry. Check sleep and shutdown notices too. |
+| **N4 · Connecting can interrupt another person's drag** | [Server promotion and cleanup](../backend/src/pcremote/server.py) replace the active connection even if it is dragging. [test_clean_session_takeover](../backend/tests/test_server.py) checks exactly this. Android stops on `4002`. This is intended in the current single-session contract. | I. Keep that test for single mode. Add a separate two-client suite for shared mode. Check that the second login and an observer's disconnect cannot end the owner's drag or trigger cleanup of the wrong connection. |
+
+<a id="r9-c-g"></a>
+
+**Forget PC (M9.6), hands-on, open.** Needs the new APK. The PC program does not change. The PIN of the PC is needed again afterwards.
+
+1. Connect at home, open **Connect to PC**. **Forget PC** is in the card. Tap it, then **Cancel**, then again and Back: nothing changes and the connection stays.
+2. **Forget PC > Forget** while connected. The phone disconnects and stays so for at least 30 seconds, also after the screen was off. The PC keeps running, a running sleep timer too.
+3. The PC shows up in **Nearby PCs**. Choose it: the phone asks for the PIN, the wrong one is refused, the right one connects.
+4. Close PcRemote on the PC. While the phone is trying to reconnect, forget the PC. The attempts stop. Close and open the phone app: it doesn't dial. Start PcRemote again and pair.
+5. With Tailscale also saved: forget only **Local**. The Tailscale address and PIN stay, nothing connects by itself, **Reconnect** works over Tailscale. Then the other way around.
+6. With Tailscale in use, open **Remote access > Forget remote address**. The same question comes up. The home address connects as before, without asking for the PIN.
+7. Before and after: Drag Lock, the gestures and the pinned keys are the same. Favorite apps stay while one address of that PC is saved. When the question says that they go, they are gone.
+
+**Existing baseline only.** Five selected `test_server.py` cases passed with mock input and loopback sockets. They cover clean takeover, abrupt loss mid-drag, an unauthenticated second connection, server stop and a silent phone holding a button. No new behavior or physical handoff was tested.
+
+**Two-phone acceptance, pending.** Record both app builds, PC build, route, PIN mode, observed status and time from last accepted action to availability. Use disposable content. Never log PINs or typed text.
+
+1. With sharing enabled, connect A, start a drag, then connect B. Wait over five seconds during Drag Lock. B should see busy, A keeps the drag. B's attempted click, keystroke or scroll must have no immediate or delayed effect.
+2. Release on A. After the idle interval B can act with a fresh gesture, without a new login. Repeat B → A. Test a finger kept down through the transition and simultaneous fresh gestures. Only one should win. Keep passive polling active on both phones.
+3. Disconnect the waiting phone, then repeat with the controlling phone. Cover screen lock, airplane mode during drag, reconnect, failed login, third phone, PIN change, a legacy client and the remote route. Verify cursor lock, sensitivity and button state, including A → B → A with delayed work. The PC's physical mouse remains usable.
+4. Use fakes for power, clipboard and display changes. Verify owner-only confirmation, rollback on owner loss, one persistent timer and no privileged cross-session reply. Compare pointer latency with a single phone. Review the 1.5 s proposal against observed accidental takeovers and waiting time.

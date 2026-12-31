@@ -1,5 +1,7 @@
 # R4: TCL 55C6K Google TV Remote Control Research
 
+> **Follow-up, 30 December 2026.** See [R9](WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#tv) for the later Wi-Fi decision, HDMI ↔ Google TV priority and conditional power options. This earlier comparison focused on a TV pointer and keyboard. [R9-T](OPEN_QUESTIONS.md#r9-t) tracks what remains unverified on this TV.
+
 > **Status:** Research-only investigation (no repository code, config, dependencies, or protocols modified).  
 > **Target Device:** TCL 55C6K QD-Mini LED Google TV (T653T01 hardware platform; verified used with DriveCinema in `DriveCinema/context.md`).
 

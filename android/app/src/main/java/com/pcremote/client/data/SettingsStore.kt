@@ -98,7 +98,8 @@ interface SettingsStore {
     suspend fun saveLastHost(host: String, port: Int, pin: String? = null, hostname: String? = null)
     /** Leaves the home address and its PIN alone. */
     suspend fun saveRemote(value: RemoteEndpoint)
-    suspend fun forgetRemote()
+    /** Removes the PC saved at exactly this address, with its PIN, in one step. Everything else stays. */
+    suspend fun forget(host: String, port: Int)
     suspend fun saveShortcuts(value: List<KeyboardShortcut>)
     suspend fun saveGestures(value: GesturePreferences)
     suspend fun saveDragLock(enabled: Boolean)
@@ -161,7 +162,9 @@ class DataStoreSettingsStore(
         val FAVORITES = stringPreferencesKey("favorite_apps")
     }
 
-    override val settings: Flow<AppSettings> = context.pcRemoteDataStore.data.map { prefs ->
+    override val settings: Flow<AppSettings> = context.pcRemoteDataStore.data.map(::read)
+
+    private fun read(prefs: Preferences) =
         AppSettings(
             lastHost = prefs[Keys.LAST_HOST],
             lastHostname = prefs[Keys.LAST_HOSTNAME],
@@ -188,7 +191,6 @@ class DataStoreSettingsStore(
             livePreview = prefs[Keys.LIVE_PREVIEW] ?: true,
             favorites = parseFavorites(prefs[Keys.FAVORITES]),
         )
-    }
 
     override suspend fun saveLastHost(host: String, port: Int, pin: String?, hostname: String?) {
         val trimmedHost = host.trim()
@@ -228,10 +230,21 @@ class DataStoreSettingsStore(
         }
     }
 
-    override suspend fun forgetRemote() {
+    override suspend fun forget(host: String, port: Int) {
         context.pcRemoteDataStore.edit { prefs ->
-            listOf(Keys.REMOTE_HOST, Keys.REMOTE_PORT, Keys.REMOTE_PIN, Keys.REMOTE_IP, Keys.REMOTE_HOSTNAME,
-                Keys.USE_REMOTE).forEach { prefs.remove(it) }
+            val now = read(prefs)
+            val left = now.without(host, port)
+            if (left == now) return@edit
+            // Without a value of its own it follows from the saved PC, and would change with it.
+            prefs[Keys.DRAG_LOCK] = now.dragLockEnabled
+            if (left.lastHost == null) {
+                listOf(Keys.LAST_HOST, Keys.LAST_HOSTNAME, Keys.LAST_PORT, Keys.SAVED_PIN).forEach { prefs.remove(it) }
+            }
+            if (left.remote == null) {
+                listOf(Keys.REMOTE_HOST, Keys.REMOTE_PORT, Keys.REMOTE_PIN, Keys.REMOTE_IP, Keys.REMOTE_HOSTNAME,
+                    Keys.USE_REMOTE).forEach { prefs.remove(it) }
+            }
+            if (left.favorites != now.favorites) prefs[Keys.FAVORITES] = Json.encodeToString(left.favorites)
         }
     }
 
@@ -355,8 +368,8 @@ class InMemorySettingsStore(
         }
     }
 
-    override suspend fun forgetRemote() {
-        state.update { it.copy(remote = null, useRemote = false) }
+    override suspend fun forget(host: String, port: Int) {
+        state.update { it.without(host, port) }
     }
 
     override suspend fun saveDragLock(enabled: Boolean) {

@@ -2,9 +2,9 @@
 
 **Single roadmap · v0.2.0 baseline.** Read [AGENTS.md](AGENTS.md) for engineering constraints and [CONTEXT.md](CONTEXT.md) §6 for the v1 protocol. Update this plan and §10 after each milestone. Earlier plans and audit details remain in Git at `423727b`.
 
-**Next work** — Physical phone, PC and TV acceptance, now including [M7.10](#m710--fullscreen-in-any-web-player), fullscreen in any web player, [M7.11](#m711--media-controls-v2), the new media controls, and [M7.12](#m712--power-button), the Power button.
+**Next work** — Physical phone, PC and TV acceptance, now including [M7.10](#m710--fullscreen-in-any-web-player), fullscreen in any web player, [M7.11](#m711--media-controls-v2), the new media controls, [M7.12](#m712--power-button), the Power button, and [M9.6](#m96), Forget PC. Next in the connection work: M9.7 (Bundle H).
 
-The [M8 research candidates](#m8) follow the current acceptance work. Their experiments and deferred ideas are separate from release checks.
+The [M8 work and remaining device checks](#m8) include the Controls, Apps and Windows panels. [M9](#m9) proposes individual window actions, a separate TCL input trial and [connection controls for one or two phones](#m96). Keep experiments separate from release checks.
 
 ## Completed baseline
 
@@ -404,10 +404,121 @@ M8.8 added no code (30 December 2026). 8a needs the real PC and phone ([steps](r
 | [ ] X2 · Verify local PC wake externally | Owner hardware, no PcRemote WoL · S | Record eligible adapter, wake states and failure guidance. Built-in sending remains excluded by AGENTS.md §5. | R8-W using an existing LAN sender before and after long idle. Distinguish packet sent from authenticated readiness. |
 | [ ] X3 · Verify remote wake with existing equipment | X2, restricted access to a local sender · S | Confirm router, NAS, Pi or UpSnap can wake one authorized target. Document the no-sender case. No extra PcRemote daemon. | R8-W over mobile data including denied device, sender down, loss, timeout, cancellation and cold boot waiting for sign-in. |
 | [ ] X4 · Evaluate an optional return-to-PC flow | 3c, X3, explicit scope approval for any integrated wake · M | Offer a saved private control page, then bounded foreground status checks and normal reconnection. No credential-bearing link or automatic resend. A local sender would require separate scope approval. | Fake time and status replies, unavailable sender, user cancellation, background, `4001`, `4002` and duplicate wake. Verify no direct public traffic. |
-| [ ] X5 · Qualify TV actions without building a provider | TCL owner, official remote or existing HA · S | Capture per-action support on the actual firmware. Keep the PC off for independent TV tests. Require a separate scope decision for direct v2 pairing and certificate handling. | R8-T including standby and already-off states. No ADB, root or assumed HDMI URI. |
-| [ ] X6 · Decide on combined actions | 5d + X5 for Good Night, 6c + 7d for Cinema · M | First offer a saved timer choice and Desktop profile. Allow a shared timer only after a phone-independent controller proves safe standby. Cinema must pause for Keep before launch. | Fake partial and late results, no phone, TV already off, TV failure policy, PC veto, lost HDMI and skipped launch. Verify both devices separately in R8-T. |
+| [ ] X5 · Qualify TV actions without building a provider | TCL owner, official remote or existing HA · S | [M9.4, bundle D](#m94) breaks down this trial. Record each direction on this firmware, including the actual PC port. | R8-T and R9-T. PC off for independent checks, live HDMI for PC picture and sound. No ADB, root or assumed URI. |
+| [ ] X6 · Decide on combined actions | 5d + X5 for Good Night, 6c + 7d for Cinema · M | [M9.4, bundle E](#m94) covers the timer decision. Keep Cinema manual through input verification and Keep before any launch. | Fake partial and late results, no phone, TV already off, PC veto, lost HDMI and skipped launch. Verify both devices separately. |
 
-**Postpone** Start menu import, real icons, exact target-monitor moves, per-app launch placement, extra keyboard presets and process indicators until manual favorites, fixed shortcuts and external status prove insufficient. Details and maintenance costs are in R8. **Reject** arbitrary arguments or scripts, custom routines, an embedded VPN, a new remote desktop or terminal, a pre-login input service, automated login, universal TV adapters and public port exposure. [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) remains an index to this single backlog.
+**M8.9 supersedes part of the parking list.** Icons, foreground moves to named displays and an Apps destination selector exist. Reliable placement of a specific window is covered by M9. **Postpone** Start menu import, saved per-app placement rules, extra keyboard presets and process indicators. **Reject** arbitrary arguments or scripts, custom routines, an embedded VPN, a new remote desktop or terminal, a pre-login input service, automated login, universal TV adapters and public port exposure. [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) remains an index to this single backlog.
+
+<a id="m9"></a>
+
+### M9 — Individual windows, TCL input selection and connection controls
+
+**Research and planning · 30–31 December 2026.** [R9 findings and options](research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md) · [Reproductions and device checks](research/OPEN_QUESTIONS.md#r9) · [Task prompts in Hungarian](docs/m9-prompts.md). The reviewed M8.9 tree at `7c7e130` matches `main` at `72873bb` (v1.2.0). Existing M7, M8.9 9c and §E hardware gates remain open. No implementation, protocol extension or scope exception is approved here.
+
+**Every M9 UI change.** Use the [interactive mockup](docs/mockups/pcremote-m9-interactive.html) for layout, copy, navigation and behavior. Run `git fetch origin` and read `git show origin/codex/m9-interactive-mockup:docs/mockups/pcremote-m9-interactive.html` (reference `f784060`). Open the matching HTML in a browser. Try Controls → Apps and Windows, TCL TV and Sleep timer. Change Scenario and TCL capabilities, including failure and limited modes. Compare the affected screens and Back behavior against the running UI at normal and small sizes. Record the cases checked and explain any differences.
+
+The demo simulates devices. Use real permissions, capabilities and §6. Keep unverified TV actions and combined scheduling unavailable. For G–I reuse Connect to PC and touchpad styling. The demo's “Connected elsewhere” shows legacy takeover. Follow G–I for Forget PC, the retry limit, Cancel and automatic handoff. [Browser observations](research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#prototype).
+
+**Order.** A → B → C for windows. D can be tried independently now, starting with HDMI. D and E detail X5/X6, so record the results once. A positive D decision can unlock F without waiting for a shared timer. TV work never blocks window releases. Use M8's S/M/L sizes, task gates and authorization rules. Before each bundle read AGENTS.md, CONTEXT.md §5–6 and the linked findings. Define any additive v1 changes in §6 first. Keep legacy messages and defaults intact. Each shipping bundle requires its platform guides, §E automation, isolated PIN and no-PIN loopbacks, old/new pairs and separate device evidence. Update §10 and task status only for completed work.
+
+#### M9.1 — A shared, read-only window list
+
+**Bundle A · Windows and contract.** [Selection, privacy and budgets](research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#windows). A list must be useful even with titles off.
+
+| Task and scope | Needs · size | Acceptance | Tests |
+|---|---|---|---|
+| [ ] A1 · Reproduce M8.9 limitations | 9a–b · S | Turn [W1–W6](research/OPEN_QUESTIONS.md#r9-issues) into deterministic fixtures before changing behavior. Record the current 9c baseline separately. | Fake desks, DLLs and clocks, `MockupMatchTest`, lost and reordered replies. No real input. |
+| [ ] A2 · Define what each session may see and do | A1 · M | Document separate optional list and action capability, strict bounds, request IDs, expiry, partial results and legacy behavior. Default off on PC, local PIN session and unlocked console only. Separate title consent. Include PC switches, revocation and cleanup. Preserve launch approvals. | Parser fixtures both ways. Reject forged IDs, extra fields, stale grants, locked and remote requests. Verify no caption, path or native handle leaks, including W3. |
+| [ ] A3 · Enumerate and match once | A2 · M | Extend `WindowDesk`, `MockWindows` and `WindowService`. Filter top-level windows, include minimized ones, match approved entries on PC, map active displays uniquely, issue short-lived references. Filter by app or monitor before truncation. One worker scan per snapshot. | `test_window_desk.py`, `test_launcher.py`, `test_apps.py`. Same EXE, project and Store exceptions, hung, cloaked, modal, duplicate and missing screens, partial scan. |
+| [ ] A4 · Deliver bounded snapshots and icons | A3 · M | Share one snapshot format for both views. Send text before optional icons. Scope icon access to allowed keys, handle eviction and limit concurrent requests. Keep the input path clear. | Fake WebSocket and phone with 0/1/64/65+ windows, Unicode byte limit, W5, slow readers and 120 Hz mock input. Compare latency to baseline in [R9-W](research/OPEN_QUESTIONS.md#r9-w). |
+
+#### M9.2 — Select, switch and move from either panel
+
+**Bundle B · Shared phone controls and exact targeting.** [Interaction choices](research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#ux). This is the first useful release for moving a background window.
+
+| Task and scope | Needs · size | Acceptance | Tests |
+|---|---|---|---|
+| [ ] B1 · Bind one command to one selection | A4 · M | Revalidate session, permissions, window identity and layout before every step. Serialize conflicting changes through native completion. Deduplicate commands. No foreground substitute or replay. | Fake handles reused in same/different processes, changed owner, lock, hot-plug, `4002`, timeout, display trial and fullscreen races. Cover W2. |
+| [ ] B2 · Focus or move a normal window | B1 · M | Focus only on request. Move without prior focus, preserve work-area position and verify the selected window. Replace icon/name matching for Apps placement. Hide unsupported destination controls. Keep the legacy manual moves. | W1, W4 and W6. Change focus between replies, refuse focus, lose an answer and close a running app before tapping. No unintended start, move or duplicate. |
+| [ ] B3 · Share the list and actions in Controls | B2 · M | One ViewModel selection and detail view. Add Active / By display to Windows with display numbers, nicknames, app icons, states and optional short titles. Keep Previous app, Show desktop, both directional moves, recovery and Displays. | `WindowRecoveryTest`, `ControlsTest`, `MockupMatchTest`. One display, duplicate labels, rename, no target, stale data, reconnect and Keep / Revert. |
+| [ ] B4 · Add the Apps secondary action | B3 · M | Preserve favorite taps, normal launch confirmation and special targets. Separate the running row's switch action from its window button. One match goes to details, several open a filtered picker. Back restores the caller. | `AppsScreenTest`, `AppFavoritesTest`, `LoopbackMockTransport`. Zero, one, multiple and uncertain matches. Confirm identical targets from both panels, legacy fallback and R9-W reach. |
+
+#### M9.3 — Manage the selected window
+
+**Bundle C · State and close.** Ship only the operations verified for that window. A failed operation must leave other windows alone.
+
+| Task and scope | Needs · size | Acceptance | Tests |
+|---|---|---|---|
+| [ ] C1 · Minimize, maximize and restore | B4 · M | Offer valid actions for the observed state. Read back the target and report denied or uncertain results. Explain possible activation. | Fake delayed and refused show events, foreground unchanged or changed, hung, elevated and non-resizable targets. |
+| [ ] C2 · Move special states | C1 · L | Verify maximized placement and later restore. Qualify minimized moves separately. If preservation fails, offer explicit restore then move or disable the action. Keep unsupported fullscreen cases out. | W4, negative coordinates, mixed DPI, taskbar offsets, unplug between steps, restore after move and [R9-W](research/OPEN_QUESTIONS.md#r9-w). |
+| [ ] C3 · Request close safely | B4, C1 · M | Confirm the named target separately, revalidate, post once. Distinguish requested, gone and unverified. Never dismiss a save prompt or terminate a process. | Changed selection during confirmation, duplicate titles, save, veto, hide to tray, timeout, lost reply, old clients and takeover. |
+| [ ] C4 · Verify the complete path | C1–3 · S | Record §E and R9-W with actual phone, PC and TV. Compare original shortcuts and both paths to the same window. Document unavailable cases. | Normal and large text, landscape, TalkBack, one thumb, physical display changes and reconnect with disposable windows. |
+
+<a id="m94"></a>
+
+#### M9.4 — TCL 55C6K input and power decisions
+
+**Bundle D · X5, existing tools only.** [R9 TV evidence](research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#tv). Either direction can fail independently. An unsupported or untested capability is a valid recorded outcome.
+
+| Task and scope | Needs · size | Acceptance | Tests |
+|---|---|---|---|
+| [ ] D1 · Identify the PC port and verify both directions | R8-T · S | Record region, build, service, wiring and actual source. Verify Home from live HDMI, then direct PC input from Home, another source and the same port. Classify direct, menu only, ignored or untested. | [R9-T](research/OPEN_QUESTIONS.md#r9-t) with factory remote, Google TV app and any existing paired controller. Confirm picture, sound, timing and CEC side effects. |
+| [ ] D2 · Qualify power separately | D1 · S | Check discrete standby on an awake and already sleeping TV, wake by standby duration and the built-in timer. Record any existing HA source readback. | PC off, Wi-Fi or Ethernet, full shutdown, network loss and firmware retest. Never infer standby from disconnection. |
+| [ ] D3 · Choose the smallest useful route | D1–2 · S | Prefer working external controls or a configured HA panel. Consider direct Android v2 only for proven value. Reconcile historical M6.1 and AGENTS.md §5 before any client work. Keep M6.2 text and a full remote deferred. | Review pairing, peer verification, revocation, offline behavior and UX. Record go/no-go per action. No change to the PC link. |
+
+**Bundle E · X6, conditional planning.** [Good Night constraints](research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#timer). No shared timer implementation in this decision.
+
+| Task and scope | Needs · size | Acceptance | Tests |
+|---|---|---|---|
+| [ ] E1 · Check independent timers | 5d, D2 · S | Verify PC Good Night and the TCL's own timer separately, including edit and cancel. A phone-only TV link keeps combined scheduling hidden. | R8-P and R9-T with the phone absent. Record both endpoints and actual outcomes. |
+| [ ] E2 · Decide whether combined operation is justified | E1, D3 · M | Require phone-independent control and verified discrete standby. Preserve one durable claim, TV first, PC last, separate outcomes and no catch-up. Default to stopping on uncertainty. | Walk through time budget, stale revision, revocation, PC veto, TV already asleep, toggle-only provider, interruption and display trial. If evidence is insufficient, keep independent timers. |
+
+#### M9.5 — Optional TCL controls after device qualification
+
+**Bundle F · Android only, conditional.** Choose at most one route from D3. Stop at F1 if an existing panel meets the need. If the external tools suffice on their own, leave the app unchanged.
+
+| Task and scope | Needs · size | Acceptance | Tests |
+|---|---|---|---|
+| [ ] F1 · Offer the existing TV panel if chosen | D3, configured HA Companion · S | Open only a locally configured TV dashboard from Controls, also with the PC offline. No credentials in links or automatic commands. Hide when unconfigured. | Missing handler, wrong instance, offline, Back, no PC session and no effect on the Windows controls. |
+| [ ] F2 · Pair a single TV if direct control is chosen | D3, recorded TV-only scope decision · L | Isolate pairing and control from PC credentials and transport. Verify the peer, store the client identity in Keystore, support forget and re-pair. No PC-side TV service. | Fake discovery and service, changed peer, invalid code, revoked pairing, timeouts, permission denial and lifecycle. Confirm on the recorded firmware. |
+| [ ] F3 · Offer only verified input and power actions | F2, D1–2 · M | One TCL row in Controls. Offer Google TV Home and the observed PC HDMI port, or a manual Inputs menu where appropriate. Expose standby and wake independently. Distinguish sent from verified. No timer dependency. | Fake unsupported actions and dropped replies, no repeats on reconnect, phone-only operation and full R9-T retest after firmware changes. |
+
+<a id="m96"></a>
+
+#### M9.6 — Forget a saved PC from Connect to PC
+
+**Bundle G · Android, 31 December 2026.** [Connection UX and design](research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#connections) · [R9-C findings and checks](research/OPEN_QUESTIONS.md#r9-c). G → H → I is independent of the window and TV work. Apply the M9 gates above. G and H need no wire change. **G1–G2 are implemented and tested with fakes and a dry-run PC. The [hands-on check](research/OPEN_QUESTIONS.md#r9-c-g) on a real phone, PC and tailnet is open.** H and I are proposals. Details: [keyboard-and-ui.md](docs/frontend/keyboard-and-ui.md#connect-to-pc-m96) and [networking.md](docs/frontend/networking.md#forget-pc-m96).
+
+| Task and scope | Needs · size | Acceptance | Tests |
+|---|---|---|---|
+| [x] G1 · Forget the selected saved endpoint | M8.3, M8.6 · S | Extend both SettingsStore implementations. Remove the selected local host, port, name and PIN or the separate Tailscale record atomically. Preserve the other route, shared favorites still in use, Drag Lock and unrelated preferences. Never match credentials by hostname. | DataStore and memory fixtures for local only, remote only, both, equal names, legacy preferences, failed write and delayed login save. |
+| [x] G2 · Put Forget PC beside each saved entry | G1 · M | In Connect to PC show the route, name and address in a confirmation, even offline. Keep Disconnect separate. Stop matching work before removal. Clear the forgotten target and credentials from memory. Forgetting the active endpoint leaves the phone disconnected without fallback. Removing an unused entry leaves the current session alone. | ConnectionSheetTest and RemoteViewModelTest with cancel, active drag, pending login, another selected host, late callbacks, restart and rediscovery as an unsaved PC. No server reset or timer cancellation. |
+| [ ] G3 · Hands-on check | G2 · S | The [seven steps](research/OPEN_QUESTIONS.md#r9-c-g) on the real phone, PC and tailnet. | By the owner. |
+
+**Automated gate, 31 December 2026.** Android 435 tests, 0 failed, 3 opt-in live tests skipped. Lint without errors, debug APK built. The live session test and `LiveForgetTest` passed against `--dry-run` with and without a PIN. Screens rendered at 393 and 320 dp and at double text size and compared with the prototype.
+
+#### M9.7 — Three attempts and a visible Cancel
+
+**Bundle H · Android connection lifecycle.** Keep zero-tap connection on startup. A saved PC being offline must not leave the phone trying forever.
+
+| Task and scope | Needs · size | Acceptance | Tests |
+|---|---|---|---|
+| [ ] H1 · Bound each connection cycle | G2 · M | Count the initial dial as 1/3. After an established link drops, count the first redial as 1/3. Stop after three failed attempts, including timeouts. Bound silent handshakes. Preserve PIN, route and takeover stops. Wi-Fi/VPN callbacks may shorten a wait but cannot refill the budget. | TransportTest with virtual time, duplicate callbacks, no hello, success on third, second outage, rotation, background/resume, VPN loss, 4001/4002 and remote 403. No fourth socket. |
+| [ ] H2 · Make retries interruptible | H1 · S | Display attempt n/3 and Cancel during dial, automatic authentication and backoff. On failure show PC unavailable with Retry and Switch PC. Cancel keeps pairing and stops this cycle immediately. Keep status reachable from the pad and after sleep or shutdown. | Compose and LoopbackMockTransport. Cancel at each stage, including the last wait and a late success. Closing the sheet is distinct from Cancel. Retry starts exactly one new cycle. |
+| [ ] H3 · Keep moved-PC recovery | H1–2 · S | Replace the fourth-attempt trigger and its state check. After three failures search once for a saved LAN hostname. Offer a unique changed address for manual confirmation without reusing the PIN. Never auto-dial, search a remote route or reopen a canceled prompt. | Update FrontendAuditTest, ConnectionSheetTest and RemoteViewModelTest. Unique, duplicate and absent names, new port, Cancel, Forget, switch and stale scan. Run R9-C on a powered-off PC. |
+
+<a id="m98"></a>
+
+#### M9.8 — Two phones taking turns on one PC
+
+**Bundle I · Optional shared control on the home network.** [Turn rules](research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#turns). Two phones may stay connected. Exactly one controls the PC at a time. No manual reconnect or takeover is needed between turns.
+
+| Task and scope | Needs · size | Acceptance | Tests |
+|---|---|---|---|
+| [ ] I1 · Define compatibility and admission before coding | H3, §5.5 and §6 review · M | Document optional, PC-enabled sharing for two compatible PIN-authenticated LAN sessions. Specify capability negotiation, free/controlling/busy updates, stale input rejection and mixed clients in §6 first. Preserve ordinary single-session takeover and 4002 outside sharing. | Old/new client and PC matrix, no PIN, remote route, third phone, settings or PIN change and failed authentication. No participant can evict a protected pair by reconnecting. |
+| [ ] I2 · Grant one turn on first input | I1 · L | Separate authenticated connections from the input owner. First eligible action wins and executes once. Ignore competing actions without queueing. Release automatically after 1.5 s of inactivity as a trial value. Passive traffic never claims or prolongs control. | Two real loopback sockets, fake time and input. Simultaneous motion, idle boundary, spam, delayed frames, A → B → A, continuous 120 Hz input and no blocking on the movement path. |
+| [ ] I3 · Protect held input and session work | I2 · M | Keep ownership through held buttons and Drag Lock. Release safely on loss. Isolate settings, focus, cursor lock, replies and pending actions by session and turn. Preserve display trial ownership and the PC timer. | Fake loss, held drag beyond timeout, observer leaving, buffered key repeats, pending close, launch, clipboard, Keep / Revert, timer and server stop. No stale action, leaked reply or stuck button. |
+| [ ] I4 · Show who can control the PC | I2–3 · M | Show a quiet busy message on the other phone and disable PC actions while preserving local navigation and Disconnect. Clear automatically on release. Require fresh input after a blocked gesture. Waiting is connected and consumes no retry attempts. | Compose, transport and [two-phone R9-C checks](research/OPEN_QUESTIONS.md#r9-c). Test reversed roles, lock, rotation, foreground return, simultaneous starts, loss during drag and legacy takeover. Record actual handoff delay and tune if needed. |
 
 ## E. Release checks
 

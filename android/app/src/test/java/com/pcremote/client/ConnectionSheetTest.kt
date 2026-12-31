@@ -4,6 +4,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import com.pcremote.client.data.transport.RouteProblem
 import com.pcremote.client.data.RemoteEndpoint
+import com.pcremote.client.data.SavedPc
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
@@ -313,6 +318,58 @@ class ConnectionSheetTest {
         composeRule.runOnIdle { assertEquals(listOf(2f), saved.drop(1)) }
     }
 
+    @Test
+    fun forget_everySavedAddressAsksFirstAndNamesItself() {
+        val home = SavedPc("192.168.1.5", 9876, "TV-PC")
+        val away = SavedPc(paired.host, paired.port, "TV-PC", true)
+        val forgot = mutableListOf<SavedPc>()
+        val sent = mutableListOf<String>()
+        var state by mutableStateOf(UiState(currentHost = home.host, localHost = home.host, remote = paired, saved = listOf(home, away)))
+        composeRule.setContent {
+            PcRemoteTheme {
+                ConnectionSheetContent(state, {}, { h, _, _ -> sent += h }, {}, { sent += "disconnect" }, onForget = {
+                    forgot += it
+                    state = state.copy(saved = state.saved - it)
+                })
+            }
+        }
+        // Offline, on the way and connected: always there, next to Disconnect and not instead of it.
+        for (now in listOf(ConnectionState.Disconnected, ConnectionState.Connecting, ConnectionState.Reconnecting(2),
+            ConnectionState.PinRequired("TV-PC"), ConnectionState.NoPinConfirmation("TV-PC"), ConnectionState.ReplacedElsewhere,
+            ConnectionState.Authenticating("TV-PC"), ConnectionState.Connected("TV-PC", "s"))) {
+            state = state.copy(connectionState = now)
+            composeRule.onNodeWithTag("btn_forget").performScrollTo().assertIsEnabled()
+            composeRule.onNodeWithTag("btn_forget_${away.host}_9876").performScrollTo().assertIsEnabled()
+        }
+        composeRule.onNodeWithTag("btn_disconnect").assertExists()
+
+        composeRule.onNodeWithTag("btn_forget").performScrollTo().performClick()
+        composeRule.onNodeWithText("Local · 192.168.1.5:9876").assertIsDisplayed()
+        composeRule.onNodeWithText("The connection ends.", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Tailscale · ${away.address} stays saved.", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("forget_cancel").performClick()
+        composeRule.onNodeWithTag("forget_dialog").assertDoesNotExist()
+        assertTrue(forgot.isEmpty() && sent.isEmpty())
+
+        composeRule.onNodeWithTag("btn_forget_${away.host}_9876").performScrollTo().performClick()
+        composeRule.onNode(hasText("Tailscale · ${away.address}") and hasAnyAncestor(hasTestTag("forget_dialog"))).assertIsDisplayed()
+        composeRule.onNodeWithText("The connection ends.", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("forget_confirm").performClick()
+        assertEquals(listOf(away), forgot)
+        composeRule.onNodeWithTag("saved_${away.host}_9876").assertDoesNotExist()
+
+        // Another PC is chosen: the saved one stays in reach. A failure is told.
+        state = state.copy(currentHost = "192.168.1.9", connectionState = ConnectionState.PinRequired("OTHER"),
+            saved = listOf(home.copy(takesFavorites = true)), forgetError = "Couldn’t forget TV-PC")
+        composeRule.onNodeWithTag("btn_forget").assertDoesNotExist()
+        composeRule.onNodeWithTag("forget_error").assertExists()
+        composeRule.onNodeWithTag("btn_forget_192.168.1.5_9876").performScrollTo().performClick()
+        composeRule.onNodeWithText("favorite apps", substring = true).assertIsDisplayed()
+        state = state.copy(saved = emptyList()) // gone meanwhile: nothing left to ask
+        composeRule.onNodeWithTag("forget_dialog").assertDoesNotExist()
+        assertTrue(sent.isEmpty())
+    }
+
     private val paired = RemoteEndpoint("tv-pc.example.ts.net", 9876, "2222", "100.101.102.103", "TV-PC")
 
     @Test
@@ -335,7 +392,8 @@ class ConnectionSheetTest {
             composeRule.onNodeWithTag("remote_host_error").performScrollTo().assertIsDisplayed()
             connect.performScrollTo().assertIsNotEnabled()
         }
-        for (good in listOf("100.101.102.103:9880", "TV-PC.example.ts.net")) {
+        for ((i, good) in listOf("100.101.102.103:9880", "TV-PC.example.ts.net").withIndex()) {
+            if (i > 0) composeRule.onNodeWithTag("remote_access").performScrollTo().performClick() // it went back to the status
             address.performScrollTo().performTextReplacement(good)
             connect.performScrollTo().performClick()
         }
@@ -345,13 +403,14 @@ class ConnectionSheetTest {
     @Test
     fun remote_showsRouteAddressAndProblem() {
         val routes = mutableListOf<Boolean>()
-        var forgot = 0
+        val forgot = mutableListOf<SavedPc>()
         var state by mutableStateOf(UiState(connectionState = ConnectionState.Connected("TV-PC", "s1", true, remoteIp = paired.ip),
-            currentHost = paired.host, onRemote = true, remoteIp = paired.ip, remote = paired, localHost = "192.168.1.5"))
+            currentHost = paired.host, onRemote = true, remoteIp = paired.ip, remote = paired, localHost = "192.168.1.5",
+            saved = listOf(SavedPc("192.168.1.5", 9876, "TV-PC"), SavedPc(paired.host, paired.port, "TV-PC", true))))
         composeRule.setContent {
             PcRemoteTheme {
                 ConnectionSheetContent(state, {}, { _, _, _ -> }, {}, {}, onSelectRoute = { routes += it },
-                    onForgetRemote = { forgot++ })
+                    onForget = { forgot += it })
             }
         }
         composeRule.onNodeWithText("Connected · Tailscale").assertIsDisplayed()
@@ -360,8 +419,16 @@ class ConnectionSheetTest {
         composeRule.onNodeWithTag("route_local").assertIsNotSelected().performClick()
         assertEquals(listOf(false), routes)
         composeRule.onNodeWithTag("remote_access").performScrollTo().performClick()
+        composeRule.onNodeWithText("100.101.102.103").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_remote_ip").performScrollTo().performClick()
+        composeRule.onNodeWithTag("remote_host_input").assertTextContains("100.101.102.103")
+        composeRule.onNodeWithTag("btn_remote_name").performScrollTo().performClick()
+        composeRule.onNodeWithTag("remote_host_input").assertTextContains(paired.host)
         composeRule.onNodeWithTag("btn_forget_remote").performScrollTo().performClick()
-        assertEquals(1, forgot)
+        assertTrue(forgot.isEmpty()) // it asks first
+        composeRule.onNodeWithTag("forget_confirm").performClick()
+        assertEquals(listOf(paired.host), forgot.map { it.host })
+        composeRule.onNodeWithTag("connection_back").performClick()
 
         for (problem in RouteProblem.entries) {
             state = state.copy(connectionState = ConnectionState.RouteFailed(problem), errorMessage = problem.help)

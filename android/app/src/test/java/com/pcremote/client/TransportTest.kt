@@ -745,6 +745,31 @@ class TransportTest {
     }
 
     @Test
+    fun forget_dropsTheTargetAndIgnoresWhatWasUnderWay() = runTest {
+        val connector = RecordingConnector()
+        val transport = createTransport(connector)
+        for (stage in listOf("dialing", "login", "waiting", "connected")) {
+            transport.connect("192.168.1.50", 9876, "1111")
+            val ws = connector.latest
+            when (stage) {
+                "login" -> ws.receiveServer(HelloMessage(1, "TV-PC", true))
+                "waiting" -> ws.simulateFailure()
+                "connected" -> { ws.receiveServer(HelloMessage(1, "TV-PC", true)); ws.receiveServer(AuthOkMessage("s")) }
+            }
+            val dials = connector.connections.size
+            transport.forget()
+            ws.receiveServer(HelloMessage(1, "TV-PC", true))
+            ws.receiveServer(AuthOkMessage("late"))
+            ws.simulateClosed(1006)
+            transport.retryNow()
+            transport.submitPin("1111") // without an address there is nowhere to send it
+            advance(60_000)
+            assertEquals(stage, ConnectionState.Disconnected, transport.connectionState.value)
+            assertEquals(stage, dials, connector.connections.size)
+        }
+    }
+
+    @Test
     fun remote_wrongPinAndTakeoverStopLikeAtHome() = runTest {
         val tail = RecordingConnector()
         val transport = remoteTransport(RecordingConnector(), tail, FakeVpn())

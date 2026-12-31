@@ -37,13 +37,31 @@ A pinned arrow or Backspace repeats after 350 ms and then every 50 ms. A quick t
 
 Tap the status in the header to open **Connect to PC**. Use **Reconnect** after another phone takes over. **Disconnect** stops automatic retries. A discovery lock reports the advertised PIN policy. Only a challenge from the PC opens the masked field. Enter four ASCII digits, including any leading zero, and tap **Verify PIN**. Rescan retains the last results. An empty port uses 9876. Invalid ports block Connect.
 
-**Remote access (`RemoteAccess.kt`, M8.3):** a collapsed section for the PC's Tailscale address and port, with **Connect via Tailscale**, **Forget remote address** and short help. Once both a home and a remote PC are saved, the card at the top shows **Local / Tailscale**. A tap switches at once; nothing switches by itself. The status says "Connected · Tailscale", and a name also shows the address behind it. A `RouteProblem` is shown as the status (`title`) with what to do (`help`). Manual connection keeps showing the home address. Over Tailscale the Displays card replaces the setup buttons with a note when the PC sends `can_switch: false`.
+### Connect to PC (M9.6)
+
+The sheet follows [the M9 prototype](../mockups/pcremote-m9-interactive.html). From top to bottom:
+
+* **The chosen PC's card:** name, address and status, **Disconnect** (only while connected) and **Reconnect**, and **Forget PC** when the address is saved. Once a home and a remote address are saved it also shows **Local / Tailscale**. A tap switches at once; nothing switches by itself. The PIN is entered in this card. The status says "Connected · Tailscale", and a name also shows the address behind it. A `RouteProblem` is shown as the status (`title`) with what to do (`help`).
+* **Remote access** opens its own page (`RemoteAccess.kt`) with a Back arrow: the PC's Tailscale address and port, **Use IP** / **Use MagicDNS**, **Connect via Tailscale** and **Forget remote address**. Over Tailscale the Displays card replaces the setup buttons with a note when the PC sends `can_switch: false`.
+* **Saved PCs:** only the saved addresses that are not in the card, each with its own **Forget PC**.
+* **Nearby PCs** with Rescan, then **Manual connection** (the home address) and **Troubleshooting**, both closed at first.
+
+**Forget PC (`ForgetPc.kt`)** asks first, also offline. The question names the PC, the route and `address:port`, so two PCs with the same name can't be mixed up. It says which other address stays saved and whether favorites go too. Cancel and Back change nothing. A failed delete puts the entry back and says so. What happens underneath: [networking.md](networking.md#forget-pc-m96).
+
+![Prototype and app: Connect to PC connected, with both routes, offline](img/forget-pc-1.png)
+![Prototype and app: the Forget question and Remote access](img/forget-pc-2.png)
+
+*Different from the prototype:* Forget PC and Saved PCs are new, in the style of its Forget TV. There is no **Auto** route, **Wake-on-LAN** or **Open TCL TV**, because the app has no such feature. Local / Tailscale appears only when both are saved. The Remote access page also has a port field. The lists stay visible while connecting and entering a PIN, so another PC can be chosen. "No PIN" is part of the nearby PC's text.
 
 **Settings** (in [Controls](#controls-panel-m84)) applies touchpad, gesture, keyboard and fullscreen preferences immediately. Its parts are Touchpad, Gestures, Keyboard, Video and displays, Connection. **Keyboard shortcuts** and **Quick buttons** are pages of their own with a Back arrow. **Auto Enter**, **Live typing preview** and **Media volume** are the same choices as in the Keyboard and Media panels. The two sliders save once, on release. **Keyboard shortcuts** keeps a local draft until Save. Cancel and Back discard edits. **Displays** also works with a single monitor. **Switch PC** opens the connection sheet.
 
 ---
 
 ## 3. ViewModel & Theme
+
+### M9 UI work
+
+Use the [interactive M9 prototype](../mockups/pcremote-m9-interactive.html) for new UI work. Follow the [browser comparison steps](../../IMPLEMENTATION_PLAN.md#m9) and reuse the components below. The screenshots document the shipped M8.9 baseline.
 
 ### Look (M8.9)
 
@@ -103,7 +121,7 @@ While connected in the foreground, the app polls the PC for media state: every 1
 
 `ui/windows/`: `DeskLink` (`PcDesk.kt`) talks to the PC, `WindowsPanel.kt` is the page.
 
-* **Foreground window** shows the app in front, its icon and its display. The phone asks when the page opens and every 2 s while it stays open, never otherwise.
+* **Foreground window** shows the app in front, its icon and its display. The phone polls every 2 s while the page is open. Apps can also request a foreground check for placement.
 * **Previous app**, **Show desktop** (Win+D) and **Move window left** / **right** are `key` messages and also work with older PCs. The moves are off with one screen.
 * **Move active window to** has a button for each display; the one it is on is off. **Recover window from TV** moves the topmost window of the TV to the primary display. A display counts as the TV when "TV" is a word in its name or nickname.
 * The card shows what the PC read back after a move, not what was asked for. After a lost answer the phone looks again and doesn't repeat the move.
@@ -126,9 +144,9 @@ While connected in the foreground, the app polls the PC for media state: every 1
 `ui/apps/`: `AppsLink` (`PcApps.kt`) talks to the PC, `AppsPanel.kt` has the favorite tiles and the pages **Apps** and **Favorites** in Controls.
 
 * **Icons (M8.9):** each app shows its program's own icon (`AppPictures.kt`, `AppIcon.kt`). The phone asks for a picture once per key and keeps it in memory. Until it arrives, and with older PCs, a simple icon stands in. A green dot marks a running app.
-* **Destination display (M8.9):** on the Apps page a start can be sent to a display. The phone moves the window with `window_move` after the PC says that this app is in front, and does nothing if another one is.
+* **Destination display (M8.9):** after `opened` or `focused` the phone compares the foreground icon key or name, then asks the PC to move the foreground window. Another window can match or come forward between those steps. The selector can also appear with multiple displays when the PC offers no window moves. See [W1 and W6](../../research/OPEN_QUESTIONS.md#r9-issues).
 * **The PC owns the list.** The phone gets a name and an icon for each approved app and sends back only its ID. There is no file picker and nothing to set up on the phone.
-* A favorite acts on the first tap. In the **Apps** list a running app comes forward at once, and a start asks first.
+* A favorite acts on the first tap. The **Apps** list asks before opening an app unless its last status was running. Both paths use `app_launch`, which can start the app if its window has since closed.
 * Up to four favorites for each PC, saved by the PC's name (`AppSettings.favorites`), so home and Tailscale share them. One that this route doesn't offer is hidden and keeps its place; one that the PC removed is gone.
 * While the PC works on one, no other can be tapped. The result stands in the panel until the next tap.
 * **Lost answer:** after 15 s, or when the connection drops, the phone says that it can't tell. It asks only for the list (`apps_get`) and never sends the launch again.

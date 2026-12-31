@@ -24,6 +24,8 @@
 | `ProfilesScreenTest.kt` | `M8.7` | 1, 2, 3 and 6 displays, preview, trial, another primary, saving, editing and deleting, a lost and a renamed display, Enable, a PC that can't tell, an older PC; renders at 412, 360 and 320 dp, landscape, 1.5× and 2× text (`profiles-*.png`) |
 | `RemoteViewModelTest.kt` | `M3.2`, `M3.6` | Discovery deduplication; saved-server auto-connect on launch; wrong-PIN (`4001`) prompt; session replaced (`4002`) stop-retry; manual IP fallback; sensitivity `config` dispatch |
 | `TransportTest.kt`, `RemoteViewModelTest.kt`, `ConnectionSheetTest.kt` (`remote_*`), `VpnAccessTest.kt`, `RemoteAccessScreenshotTest.kt` | `M8.3` | fake VPN and DNS: unclear or changed names, VPN lost and back, `403`, `4001`, `4002`, PIN off, late DNS answers, no PIN on another endpoint, no proxy, no redirect; pairing, forgetting, older settings; pictures (`remote-*.png`) |
+| `ForgetPcTest.kt`, `ConnectionSheetTest.kt` and `TransportTest.kt` (`forget_*`), `MockupMatchTest.kt` (`connectToPcForgets…`) | `M9.6` | both stores with one or two addresses, equal names, an older install and a failed write; forgetting while offline, dialing, connected and dragging; a login still being saved; another PC in use; a new start; the question, Cancel, Back and rotation; pictures at 393 and 320 dp and 2× text (`*-connect-*.png`, `*-remote-*.png`) |
+| `LiveForgetTest.kt` | `M9.6` | opt-in, against `--dry-run`: forget while connected, no redial, choose it again and enter the PIN again |
 | Compose UI Tests | `M3.4`, `M3.5` | Quick controls tap & hold auto-repeat via `LoopbackMockTransport`; Compose-mode batch send + Enter-after-send switch state; Backspace/arrow hold auto-repeat (stops on release or real drag, survives small drift); Live Keystroke sentinel diffing; shortcut pill `key`+`modifiers` payloads |
 
 ---
@@ -37,6 +39,8 @@ From `android/` run the unit tests and debug build.
 ```
 
 `LiveBackendIntegrationTest` has a remote case for a real `--dry-run` server. It needs `100.64.0.0/10` addresses on the machine, so run server and test inside a throwaway network namespace (`unshare -n`, addresses on `lo`) with `-Dpcremote.remoteHost`, `-Dpcremote.remotePhone`, `-Dpcremote.remoteStranger` and `-Dpcremote.testPin`. Never add such addresses to a real network.
+
+With `-Dpcremote.testPin` the main case also needs `"clipboard_enabled": true`, `"timer_enabled": true`, `"launcher_enabled": true` and one allowed program in `apps` in the server's config. The dry run accepts any well-formed path if the entry's `identity` is `"dry run"`.
 
 After both backend (`pytest backend/tests`) and Android tests pass, execute the real-hardware couch/TV checklist in section E of [IMPLEMENTATION_PLAN.md](../../IMPLEMENTATION_PLAN.md) after both isolated dry-run checks.
 

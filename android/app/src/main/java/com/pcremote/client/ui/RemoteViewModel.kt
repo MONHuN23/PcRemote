@@ -11,8 +11,11 @@ import com.pcremote.client.data.DiscoveredHost
 import com.pcremote.client.data.LastButton
 import com.pcremote.client.data.MediaVolumeTarget
 import com.pcremote.client.data.RemoteEndpoint
+import com.pcremote.client.data.SavedPc
 import com.pcremote.client.data.SettingsStore
 import com.pcremote.client.data.UdpDiscoveryClient
+import com.pcremote.client.data.savedPcs
+import com.pcremote.client.data.without
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.RemoteTransport
 import com.pcremote.client.data.transport.RemoteTarget
@@ -81,6 +84,7 @@ import com.pcremote.client.ui.timer.TimerLink
 import com.pcremote.client.ui.timer.TimerUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -203,6 +207,10 @@ data class UiState(
     val localPort: Int = ProtocolConstants.DEFAULT_WS_PORT,
     /** The PC paired over Tailscale. */
     val remote: RemoteEndpoint? = null,
+    /** Every address the phone has saved: each can be forgotten, also offline. */
+    val saved: List<SavedPc> = emptyList(),
+    /** Why the last Forget didn't work. */
+    val forgetError: String? = null,
     val discoveredHosts: List<DiscoveredHost> = emptyList(),
     val isScanning: Boolean = false,
     val scanFailed: Boolean = false,
@@ -287,6 +295,13 @@ class RemoteViewModel(
     private var latestSettings: AppSettings = AppSettings()
     /** The PIN for the current endpoint; never carried over to another one. */
     private var candidatePin: String? = null
+    /** What the store holds; [latestSettings] is the same without the PCs in [forgotten]. */
+    private var storedSettings: AppSettings = AppSettings()
+    /** Addresses that must not come back from the store or from a login that is still being saved. */
+    private val forgotten = mutableSetOf<Pair<String, Int>>()
+    private var forgetJob: Job? = null
+    /** Logins being saved, by address. */
+    private val saves = mutableMapOf<Pair<String, Int>, Job>()
     /** Set while the current endpoint is a remote one: which PC has to answer there. */
     private var remoteTarget: RemoteTarget? = null
     var resetPad: ((Boolean) -> Unit)? = null
@@ -454,7 +469,9 @@ class RemoteViewModel(
 
     private fun observeSettings() {
         viewModelScope.launch {
-            settingsStore.settings.collect { settings ->
+            settingsStore.settings.collect { stored ->
+                storedSettings = stored
+                val settings = withoutForgotten()
                 latestSettings = settings
                 _uiState.update { state ->
                     state.copy(
@@ -473,10 +490,7 @@ class RemoteViewModel(
                         lastButton = settings.lastButton,
                         autoEnter = settings.autoEnter,
                         livePreview = settings.livePreview,
-                        localHost = settings.lastHost?.takeUnless { it.isBlank() || isRemoteAddress(it) },
-                        localPort = settings.lastPort,
-                        remote = settings.remote,
-                    )
+                    ).withSaved(settings)
                 }
                 showPins()
                 if (!initialSettingsHandled) {
@@ -494,6 +508,33 @@ class RemoteViewModel(
                     }
                 }
             }
+        }
+    }
+
+    private fun withoutForgotten(): AppSettings =
+        forgotten.fold(storedSettings) { left, (host, port) -> left.without(host, port) }
+
+    private fun UiState.withSaved(settings: AppSettings) = copy(
+        localHost = settings.lastHost?.takeUnless { it.isBlank() || isRemoteAddress(it) },
+        localPort = settings.lastPort,
+        remote = settings.remote,
+        saved = settings.savedPcs(),
+    )
+
+    private fun showSaved() {
+        latestSettings = withoutForgotten()
+        _uiState.update { it.withSaved(latestSettings) }
+        showPins()
+    }
+
+    /** Keeps a login: [write] waits for a Forget that is under way and ends with a new one. */
+    private fun saveLogin(host: String, port: Int, write: suspend () -> Unit) {
+        val address = host to port
+        val before = forgetJob
+        saves[address] = viewModelScope.launch {
+            before?.join()
+            forgotten -= address
+            write()
         }
     }
 
@@ -615,10 +656,12 @@ class RemoteViewModel(
                     val verified = candidatePin
                     val ip = newState.remoteIp
                     if (remoteTarget == null) target.currentHost?.let { host ->
-                        launch { settingsStore.saveLastHost(host, target.currentPort, verified, newState.hostname) }
+                        saveLogin(host, target.currentPort) {
+                            settingsStore.saveLastHost(host, target.currentPort, verified, newState.hostname)
+                        }
                     } else if (target.currentHost != null && verified != null && ip != null) {
                         val endpoint = RemoteEndpoint(target.currentHost, target.currentPort, verified, ip, newState.hostname)
-                        launch { settingsStore.saveRemote(endpoint) }
+                        saveLogin(endpoint.host, endpoint.port) { settingsStore.saveRemote(endpoint) }
                     }
                     sendTransportMessage(currentConfig())
                     // Ask for the PC's displays once: the top bar shows a Displays button for 2+.
@@ -896,13 +939,7 @@ class RemoteViewModel(
             protectDraft = false
             restoreMediaSessionId = null
             reportedDisplays = emptyList()
-            _uiState.update {
-                it.copy(media = MediaUiState(), displays = DisplayUiState(), displaySetup = DisplaySetupState(),
-                    power = PowerUiState(), timer = TimerUiState(), apps = AppsUiState(),
-                    isKeyboardSheetOpen = false,
-                    isMediaSheetOpen = false, isDisplaySheetOpen = false, isControlsSheetOpen = false, fromControls = false,
-                    clipboardAvailable = false)
-            }
+            _uiState.update { it.withoutPc() }
         }
         wasPausedByLifecycle = false
 
@@ -913,6 +950,7 @@ class RemoteViewModel(
                 onRemote = remote,
                 remoteIp = paired?.ip,
                 errorMessage = null,
+                forgetError = null,
                 movedHost = null,
             )
         }
@@ -928,19 +966,70 @@ class RemoteViewModel(
         else state.localHost?.let { connectToHost(it, state.localPort) }
     }
 
-    fun forgetRemote() {
-        if (remoteTarget != null) {
-            disconnect()
-            remoteTarget = null
-            candidatePin = latestSettings.savedPin.takeIf { _uiState.value.localHost != null }
-            _uiState.update {
-                it.copy(currentHost = it.localHost, currentPort = it.localPort, onRemote = false, remoteIp = null,
-                    errorMessage = null, media = MediaUiState(), displays = DisplayUiState(), displaySetup = DisplaySetupState(),
-                    timer = TimerUiState(), apps = AppsUiState())
+    /**
+     * Forgets the PC saved at exactly this address, with its PIN, also offline. A connection to it ends first,
+     * and nothing else is dialed instead. The PC itself is not told: its settings and timer go on.
+     */
+    fun forgetPc(host: String, port: Int) {
+        val pc = _uiState.value.saved.find { it.isAt(host, port) } ?: return
+        if (pc.isAt(_uiState.value.currentHost, _uiState.value.currentPort)) leavePc()
+        val address = pc.host to pc.port
+        forgotten += address
+        val saving = saves.remove(address)
+        _uiState.update { it.copy(forgetError = null) }
+        showSaved()
+        if (_uiState.value.currentHost == null) offerSaved()
+        val before = forgetJob
+        forgetJob = viewModelScope.launch {
+            before?.join()
+            saving?.cancelAndJoin()
+            try {
+                settingsStore.forget(pc.host, pc.port)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                forgotten -= address
+                showSaved()
+                _uiState.update {
+                    it.copy(forgetError = "Couldn’t forget ${pc.name} (${pc.address}). It is still saved. Try again.")
+                }
             }
         }
-        viewModelScope.launch { settingsStore.forgetRemote() }
     }
+
+    /** Ends the connection to the current PC for good, and drops what is known about it. */
+    private fun leavePc() {
+        findMovedJob?.cancel()
+        leaveContext()
+        wasPausedByLifecycle = false
+        transport.forget()
+        candidatePin = null
+        remoteTarget = null
+        protectDraft = false
+        restoreMediaSessionId = null
+        reportedDisplays = emptyList()
+        _uiState.update {
+            it.withoutPc().copy(currentHost = null, currentPort = ProtocolConstants.DEFAULT_WS_PORT, onRemote = false,
+                remoteIp = null, errorMessage = null, movedHost = null)
+        }
+    }
+
+    /** Shows the other saved PC, if there is one. Only the user connects to it. */
+    private fun offerSaved() {
+        val pc = _uiState.value.saved.firstOrNull() ?: return
+        val paired = latestSettings.remote?.takeIf { pc.isAt(it.host, it.port) }
+        candidatePin = if (pc.remote) paired?.pin else latestSettings.savedPin
+        remoteTarget = if (pc.remote) RemoteTarget(paired?.ip, paired?.hostname) else null
+        _uiState.update {
+            it.copy(currentHost = pc.host, currentPort = pc.port, onRemote = pc.remote, remoteIp = paired?.ip)
+        }
+    }
+
+    /** Another PC is chosen: nothing of the last one stays on screen. */
+    private fun UiState.withoutPc() = copy(media = MediaUiState(), displays = DisplayUiState(),
+        displaySetup = DisplaySetupState(), power = PowerUiState(), timer = TimerUiState(), apps = AppsUiState(),
+        isKeyboardSheetOpen = false, isMediaSheetOpen = false, isDisplaySheetOpen = false, isControlsSheetOpen = false,
+        fromControls = false, clipboardAvailable = false)
 
     fun submitPin(pin: String) {
         val cleanPin = pin.trim()
@@ -987,7 +1076,7 @@ class RemoteViewModel(
         leaveContext()
         _uiState.update {
             it.copy(isConnectionSheetOpen = true, isSettingsSheetOpen = false, isControlsSheetOpen = false,
-                fromControls = false, power = it.power.closed())
+                fromControls = false, power = it.power.closed(), forgetError = null)
         }
         discoverHosts()
     }
