@@ -80,10 +80,10 @@ WINDOW_RESULTS = frozenset({  # CONTEXT.md §6.5 item 12
 MAX_ICON_BYTES = 48 * 1024  # one app icon as PNG
 WINDOW_LIST_RESULTS = frozenset({"ok", "disabled", "locked", "not_found", "busy", "failed"})
 WINDOW_STATES = frozenset({"normal", "maximized", "minimized", "fullscreen"})
-WINDOW_ACTIONS = frozenset({"focus", "move"})
+WINDOW_ACTIONS = frozenset({"focus", "move", "restore_move", "minimize", "maximize", "restore", "close"})
 WINDOW_ACTION_RESULTS = frozenset({  # CONTEXT.md §6.5 item 15
     "ok", "disabled", "locked", "expired", "gone", "not_found", "unavailable", "denied", "busy", "failed",
-    "unverified"})
+    "unverified", "requested"})
 MAX_LISTED_WINDOWS = 64
 MAX_WINDOW_LIST_BYTES = 48 * 1024  # UTF-8, the whole answer
 MAX_WINDOW_NAME_LEN = 64
@@ -399,7 +399,7 @@ class WindowActionMessage:
     request_id: str
     ref: str = field(repr=False)
     action: str  # one of WINDOW_ACTIONS
-    display_id: str | None = None  # only for "move"
+    display_id: str | None = None  # only for "move" and "restore_move"
 
 
 DeskMessage = Union[WindowsGetMessage, WindowMoveMessage]
@@ -1186,7 +1186,8 @@ def _desk(d: dict[str, Any]) -> DeskMessage | WindowListGetMessage | WindowActio
     if kind == "window_list_get" and extra == {"ref"} and _is_window_ref(d["ref"]):
         return WindowListGetMessage(rid, ref=d["ref"])
     if (kind == "window_action" and _is_window_ref(d.get("ref"))
-            and extra == ({"ref", "action", "display_id"} if d.get("action") == "move" else {"ref", "action"})):
+            and extra == ({"ref", "action", "display_id"} if d.get("action") in ("move", "restore_move")
+                          else {"ref", "action"})):
         return WindowActionMessage(rid, d["ref"], _choice(d, "action", WINDOW_ACTIONS, "window action"),
                                    _display_id(d, "display_id") if "display_id" in d else None)
     key = d.get("key")

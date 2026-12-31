@@ -109,6 +109,17 @@ def test_messages_round_trip() -> None:
     assert "cím" not in repr(WindowResultMessage("a", "ok", row))
 
 
+@pytest.mark.parametrize("action", ["minimize", "maximize", "restore", "restore_move", "close"])
+def test_m93_only_moves_take_a_destination(action: str) -> None:
+    target = "tv" if action == "restore_move" else None
+    msg = WindowActionMessage("a", "r", action, target)
+    assert parse_client_message(serialize_client_message(msg)) == msg
+    with pytest.raises(ProtocolError):
+        parse_client_message(serialize_client_message(replace(msg, display_id=None if target else "tv")))
+    requested = WindowResultMessage("a", "requested")
+    assert parse_server_message(serialize_server_message(requested)) == requested
+
+
 @pytest.mark.parametrize("change", [
     {"action": "close"}, {"action": "focus", "display_id": "d"}, {"action": "move"}, {"display_id": None},
     {"display_id": ""}, {"display_id": "x" * 129}, {"ref": ""}, {"ref": 1}, {"ref": None}, {"ref": "a b"},

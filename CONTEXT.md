@@ -203,7 +203,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    Optional `display_setup` *(M8.7, only `true`)*: the PC lists connected displays that are off and keeps display profiles (§6.4 item 20). Missing on older PCs, over the remote route and when the PC can't do it; clients then show neither.
    Optional `windows` *(M8.9, only `true`)*: the PC says which window is in front and can move it to a display (§6.4 item 21). Optional `cursor` *(M8.9, only `true`)*: it can say where the cursor is. Both are missing on older PCs and over the remote route; clients then show neither.
    Optional `window_list` *(M9.1, boolean)*: `true`: this phone may read the list of open windows (§6.4 item 23). `false`: the PC can do it, but doesn't allow it now. Missing on older PCs, over the remote route and when the PC can't do it; clients then show only what `windows` offers. It is a permission to look and nothing else: acting on a listed window has a field of its own, and no client may conclude it from this one.
-   Optional `window_actions` *(M9.2, boolean)*: `true`: this phone may bring listed windows forward and move them (§6.4 item 24). `false`: the PC can do it, but doesn't allow it now. Missing on older PCs, over the remote route and when the PC can't do it. `window_list.can_act` reports later changes.
+   Optional `window_actions` *(M9.2, boolean)*: `true` permits the listed actions (§6.4 item 24), including size and close from M9.3 when offered. `false` means the PC supports actions but doesn't allow them now. Missing on older PCs, over the remote route and when the PC can't do it. `window_list.can_act` reports later changes.
    Optional `turns` *(M9.8)*, e.g. `{"state":"free","turn":7}`: this connection takes turns with another phone. Same fields as `control` (§6.5 item 13). Missing whenever the old takeover applies: older PCs, the switch or the PIN off, the remote route, no `share_id`.
    *(On wrong PIN: server delays 500 ms, sends `error` with `"code": "AUTH_FAILED"`, and closes with WebSocket code `4001` after 3 failed attempts or auth timeout. Wrong PINs are also counted across connections: an address that must wait gets the same code, a `message` with the remaining seconds, and `4001`, even for the right PIN.)*
 
@@ -547,9 +547,14 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    ```json
    {"type":"window_action","request_id":"x1","ref":"q7Zk2v0d","action":"focus"}
    {"type":"window_action","request_id":"x2","ref":"q7Zk2v0d","action":"move","display_id":"1a2b3-1102"}
+   {"type":"window_action","request_id":"x3","ref":"r3","action":"minimize"}
+   {"type":"window_action","request_id":"x4","ref":"r4","action":"restore_move","display_id":"1a2b3-1102"}
+   {"type":"window_action","request_id":"x5","ref":"r5","action":"close"}
    ```
 
-   * Send it only after `auth_ok.window_actions` and only what the window's `actions` offer. `focus` restores a minimized window and brings it to the front. `move` keeps its size and state and doesn't bring it to the front. `display_id` belongs to `move` and is required there. Any other field is `INVALID_PAYLOAD`.
+   * Send it only after `auth_ok.window_actions` and only what the window's `actions` offer. `focus` restores a minimized window and brings it to the front. `move` preserves normal or maximized state without asking for focus. Only `move` and `restore_move` take a `display_id`, required for both. Any other field is `INVALID_PAYLOAD`.
+   * *(M9.3)* `minimize` works from normal or maximized, `maximize` from normal, `restore` from minimized or maximized. A minimized window can return maximized. `restore_move` explicitly restores a minimized window before moving it. Restore and maximize may activate the window. Never move or resize fullscreen windows.
+   * *(M9.3)* `close` requires a separate confirmation naming this exact window. Discard the question if the selection changes. Post one WM_CLOSE. The app handles saving or vetoing the request.
    * **Who may.** As for the list (item 23), plus the PC's switch `window_actions_enabled` (default false). It is an action (item 22), so it needs the turn. Over the remote route the answer is `UNAUTHORIZED`.
    * `ref` comes from the last `window_list`. It is good for one action, for 30 s and until the next list. The PC compares the window again before each step and never takes another one instead.
    * One change of windows at a time for the whole PC, `app_launch` and `window_move` included. Meanwhile, during a display trial and while a video becomes fullscreen the result is `busy`.
@@ -846,7 +851,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * `state`: `"normal"`, `"maximized"`, `"minimized"` or `"fullscreen"` (borderless and as large as its display: a good guess). Treat an unknown one as `normal`. `front: true` on at most one.
    * `title`: only with the PC's consent, at most 96 characters, without control and text direction characters. Missing also when there is none.
    * `app_ids`: the approved apps that this phone may open and that this window belongs to. Missing when none does.
-   * *(M9.2)* `can_act: true` on the message: this phone may act on listed windows now. Missing otherwise. `actions` on a window: what the PC offers for it, `"focus"` and `"move"`. Missing when nothing. Ignore an unknown one.
+   * *(M9.2)* `can_act: true` permits listed actions now. Each window's optional `actions` contains only the operations offered for this ref. M9.2 knows `focus` and `move`. M9.3 adds `minimize`, `maximize`, `restore`, `restore_move` and `close`. Ignore unknown values. Never infer support from the PC version or the switch alone.
    * `icon_key`: like in `apps_state`. The list never waits for a picture.
    * At most 64 windows and 48 KiB (UTF-8) in one answer. The window in front is never the one that is left out. The order is stable: a window keeps its place among the others, wherever it is moved.
    * **Without `request_id`** the PC reports a change of its switches: `result` is `null` and `windows` empty. Forget the list. `allowed` says whether a new one may be asked for.
@@ -859,7 +864,8 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    ```
 
    * `window` is the window as it is afterwards, like in item 14, with a new `ref`. Missing when the PC can't or may not say.
-   * `result`: `ok` (read back), `denied` (Windows didn't let it come forward), `failed`, `gone` (the window was closed), `expired` (choose it again), `unavailable` (not possible for this window as it is now), `not_found` (no such display), `busy`, `locked`, `disabled`, `unverified` (no answer from Windows in time; it may still happen). Treat an unknown one as `failed`.
+   * `result` may be `ok` (read back), `denied` (Windows refused the operation), `failed`, `gone` (target gone), `expired` (choose again), `unavailable` (not offered now), `not_found` (no such display), `busy`, `locked`, `disabled` or `unverified` (uncertain, may still happen). Treat an unknown one as `failed`.
+   * *(M9.3)* Only for `close`, `requested` means Windows queued the request and the window still exists, even if hidden. `gone` means the target disappeared. Neither implies the process exited or changes were saved. `unverified` means check the PC. A missing reply never authorizes a resend.
 
 ### 6.6 Mock Backend & Independent Testing Strategy
 * **Backend `--dry-run` Mode:** `python -m pcremote --dry-run` runs the full UDP discovery + WebSocket server using `LoggingMockInputController` instead of `Win32InputController`, allowing automated integration tests and Android emulator testing on the developer's PC without hijacking the physical cursor.

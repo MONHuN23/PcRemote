@@ -155,7 +155,6 @@ class _WindowApi:
             (self.user32, "GetWindowPlacement", [hwnd, ctypes.POINTER(WINDOWPLACEMENT)], boolean),
             (self.user32, "GetCursorPos", [ctypes.POINTER(wintypes.POINT)], boolean),
             (self.user32, "MonitorFromWindow", [hwnd, dword], wintypes.HMONITOR),
-            (self.user32, "MonitorFromRect", [ctypes.POINTER(RECT), dword], wintypes.HMONITOR),
             (self.user32, "GetMonitorInfoW", [wintypes.HMONITOR, ctypes.POINTER(MONITORINFOEXW)], boolean),
             (self.user32, "SetForegroundWindow", [hwnd], boolean),
             (self.user32, "GetForegroundWindow", [], hwnd),
@@ -510,14 +509,10 @@ def _window_monitor_info(
     hwnd: int, api: Any,
 ) -> tuple[tuple[int, int], tuple[int, int, int, int], bool] | None:
     user32 = api.user32
-    monitor = 0
-    if user32.IsIconic(hwnd) and hasattr(user32, "GetWindowPlacement") and hasattr(user32, "MonitorFromRect"):
-        wp = WINDOWPLACEMENT(length=ctypes.sizeof(WINDOWPLACEMENT))
-        if user32.GetWindowPlacement(hwnd, ctypes.byref(wp)):
-            monitor = user32.MonitorFromRect(ctypes.byref(wp.rcNormalPosition), MONITOR_DEFAULTTONEAREST)
-    if not monitor:
-        flag = MONITOR_DEFAULTTONEAREST if user32.IsIconic(hwnd) else MONITOR_DEFAULTTONULL
-        monitor = user32.MonitorFromWindow(hwnd, flag)
+    # Windows uses the pre-minimize rectangle. rcNormalPosition is in workspace
+    # coordinates and can point across a screen boundary beside a top/left taskbar.
+    flag = MONITOR_DEFAULTTONEAREST if user32.IsIconic(hwnd) else MONITOR_DEFAULTTONULL
+    monitor = user32.MonitorFromWindow(hwnd, flag)
     info = MONITORINFOEXW(cbSize=ctypes.sizeof(MONITORINFOEXW))
     if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
         return None
