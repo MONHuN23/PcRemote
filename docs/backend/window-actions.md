@@ -1,4 +1,4 @@
-# Acting on one listed window (M9.2)
+# Acting on one listed window (M9.2, M9.3)
 
 `window_actions.py` (one command, start to end), `window_list.py` (`Rights`, `WindowRefs`, `actions_for`), `win32_window_scan.py` (`look`), `win32_windows.py` (the native steps), `apps.py` and `launcher.py` (an app that shall only be switched to, and its destination display). The wire is in [CONTEXT.md](../../CONTEXT.md) §6.3 (`window_actions`), §6.4 items 19, 23 and 24 and §6.5 items 10, 14 and 15. The list itself: [window-list.md](window-list.md). The phone's side: [keyboard-and-ui.md](../frontend/keyboard-and-ui.md#window-details-m92).
 
@@ -16,17 +16,13 @@
 
 The same `request_id` with the same content gets the same answer for the whole connection and is carried out once. After a lost answer the phone looks at the window again (`window_list_get` with `ref`) and never repeats the action.
 
-**What is offered** (`actions_for`): `focus` and `move` for a normal or maximized window, only `focus` for a minimized or fullscreen one, nothing if its display isn't certain. Moving minimized and fullscreen windows is M9.3.
+**What is offered** (`actions_for`) depends on the window's state and on what it supports: `focus`, `move` or `restore_move`, `minimize`, `maximize`, `restore` and `close`. The exact rules are in [CONTEXT.md](../../CONTEXT.md) §6.4 item 24. Nothing is offered if the window's display isn't certain, and fullscreen windows are not moved or resized. `close` is posted once (`WM_CLOSE`) and answers `requested`, `gone` or `unverified`; no process is ended and no save prompt is dismissed.
 
 ## Apps
 
 * `app_launch` with `start: false` only switches. If the app was closed in between, the result is `closed` and nothing starts ([W6](../../research/OPEN_QUESTIONS.md#r9-issues)). Without the field everything is as before.
 * With `display_id` the PC moves exactly the window that it brought forward, in the same locked step, and says so in `placed`. The phone no longer compares icons or names ([W1](../../research/OPEN_QUESTIONS.md#r9-issues)). Only with the switch above on.
 
-## For M9.3
+## Checks
 
-* Extend `WINDOW_ACTIONS` (`protocol.py`), `actions_for` and `WindowActions._steps`, and on the phone `WindowPick.act` and `WindowDetails.kt`. Keep the lock, the check before each step and the read-back.
-* `_window_monitor_info` still looks up a minimized window's display with workspace coordinates (the rest of W4). Media Jump uses it, too.
-* The switch's text in `gui_permissions.py` names only what it allows now. Add size and close there.
-
-No title, name or path is logged. Tests: `test_window_actions.py`, `test_window_findings.py`, `test_launcher.py`, and a real test window in `test_window_desk.py` on Windows CI. No real program was moved by hand yet ([steps](../../research/OPEN_QUESTIONS.md#r9-w-b)).
+No title, name or path is logged. Tests: `test_window_actions.py`, `test_window_findings.py`, `test_launcher.py`, and a real test window in `test_window_manage.py`, `test_window_desk.py` on Windows CI. No real program was moved by hand yet ([steps](../../research/OPEN_QUESTIONS.md#r9-w-b)).

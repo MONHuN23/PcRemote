@@ -526,7 +526,7 @@ data class WindowListGetMessage(
 ) : ClientMessage
 
 /**
- * Does [action], focus or move to [displayId], with exactly the window that was listed under [ref], or with none.
+ * Acts on the window listed under [ref]. Only move and restore_move take [displayId].
  * Only for a PC that sent [AuthOkMessage.windowActions]; answered with [WindowResultMessage]. A ref is good for one action.
  */
 @OptIn(ExperimentalSerializationApi::class)
@@ -921,7 +921,7 @@ data class ListedWindow(
     /** The approved apps it belongs to. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("app_ids") val appIds: List<String> = emptyList(),
-    /** What can be done with it now: focus, move. */
+    /** M9.2 offers focus and move. M9.3 can offer restore_move, minimize, maximize, restore and close. */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val actions: List<String> = emptyList(),
 )
 
@@ -945,7 +945,7 @@ data class WindowListMessage(
 ) : ServerMessage
 
 /**
- * [result]: ok | denied | failed | gone | expired | unavailable | not_found | busy | locked | disabled | unverified.
+ * [result]: ok | requested | denied | failed | gone | expired | unavailable | not_found | busy | locked | disabled | unverified.
  * [window] is the same window as it is afterwards, under a new ref.
  */
 @OptIn(ExperimentalSerializationApi::class)

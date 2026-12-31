@@ -35,7 +35,7 @@ internal class WindowPick(
     private val back: () -> Unit,
 ) {
     private var looked: String? = null
-    private var command: String? = null
+    private var command: WindowActionMessage? = null
     private var done: String? = null
     private var wait: Job? = null
     private var retries = 0
@@ -56,33 +56,61 @@ internal class WindowPick(
     fun bringForward() = act("focus", null, "Window in front")
 
     /** [name]: what the user calls that display. */
-    fun move(displayId: String, name: String) = act("move", displayId, "Moved to $name")
+    fun move(displayId: String, name: String) {
+        val window = state().picked?.window ?: return
+        if (window.state == "fullscreen" || window.displayId == displayId) return
+        act(if (window.state == "minimized") "restore_move" else "move", displayId, "Moved to $name")
+    }
+
+    /** A confirmation belongs to the exact ref on which the question was opened. */
+    fun manage(ref: String, action: String) {
+        val window = state().picked?.window ?: return
+        if (window.ref != ref || window.displayId == null || window.state == "fullscreen") return
+        if (action == "close" || action in sizeActions(window)) act(action, null, "")
+    }
 
     private fun act(action: String, displayId: String?, success: String) {
         val picked = state().picked ?: return
-        if (picked.checking || picked.acting || action !in picked.window.actions) return
-        val id = newId()
-        if (!send(WindowActionMessage(id, picked.window.ref, action, displayId))) return
-        command = id
+        if (state().canAct != true || picked.checking || picked.acting || action !in picked.window.actions) return
+        val request = WindowActionMessage(newId(), picked.window.ref, action, displayId)
+        if (!send(request)) return
+        command = request
         done = success
         set(picked.copy(acting = true, note = null))
-        later(ACTION_WAIT_MS) { unclear("The PC didn’t answer. Check the window on the PC before you try again.") }
+        later(ACTION_WAIT_MS) {
+            unclear(if (action == "close") CLOSE_UNKNOWN else "The PC didn’t answer. Check the window on the PC before you try again.")
+        }
     }
 
     fun onResult(msg: WindowResultMessage) {
         val picked = state().picked
-        if (msg.requestId != command || picked == null) return
+        val request = command ?: return
+        if (msg.requestId != request.requestId || picked == null || request.ref != picked.window.ref) return
         command = null
         wait?.cancel()
+        if (request.action == "close") {
+            when (msg.result) {
+                "gone" -> return leave("Window no longer listed.")
+                "requested" -> return leave("Close requested · Check the PC for a save prompt.")
+                "unverified" -> return leave(CLOSE_UNKNOWN)
+                "denied" -> return stale("Windows denied the close request.")
+                "expired" -> return stale(EXPIRED)
+                else -> return unclear(refusal(msg.result))
+            }
+        }
         when (msg.result) {
-            "denied" -> return stale("Windows denied focus.")
+            "denied" -> return stale(if (request.action == "focus") "Windows denied focus." else "Windows denied the size change.")
             "gone" -> return stale("Window gone.")
             "expired" -> return stale(EXPIRED)
         }
         val now = msg.window
         val note = if (msg.result == "ok") null else refusal(msg.result)
-        if (note == null) notify(done + if (now != null && done?.startsWith("Moved") == true) " · ${stateName(now.state)}" else "")
-        if (now == null) return unclear(note)
+        if (now == null) return unclear(note ?: refusal("unverified"))
+        if (note == null) notify(when (request.action) {
+            "move", "restore_move" -> "$done · ${stateName(now.state)}"
+            "focus" -> "Window in front"
+            else -> stateName(now.state)
+        })
         replace(now)
         set(PickedWindow(now, checking = false, note = note))
     }
@@ -144,9 +172,13 @@ internal class WindowPick(
     }
 
     private fun stale(why: String) {
+        leave("$why Choose a window again.")
+    }
+
+    private fun leave(message: String) {
         clear()
         back()
-        notify("$why Choose a window again.")
+        notify(message)
     }
 
     /** The list behind the page shows the same, under the name that the PC knows it by now. */
@@ -174,8 +206,16 @@ internal class WindowPick(
         /** The PC answers within 4 s and a moment. */
         const val ACTION_WAIT_MS = 6000L
         const val EXPIRED = "Selection expired."
+        const val CLOSE_UNKNOWN = "Close unverified. Check the PC before trying again."
     }
 }
+
+internal fun sizeActions(window: ListedWindow): List<String> = when (window.state) {
+    "normal" -> listOf("minimize", "maximize")
+    "maximized" -> listOf("minimize", "restore")
+    "minimized" -> listOf("restore")
+    else -> emptyList()
+}.filter { it in window.actions }
 
 internal fun stateName(state: String) = when (state) {
     "minimized" -> "Minimized"

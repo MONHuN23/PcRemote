@@ -286,6 +286,7 @@ class MainActivity : ComponentActivity() {
                                     onWindow = viewModel::openWindow,
                                     onFocusWindow = viewModel::bringWindowForward,
                                     onMoveListed = viewModel::moveListedWindow,
+                                    onManageWindow = viewModel::manageWindow,
                                 )
                             }
                         }

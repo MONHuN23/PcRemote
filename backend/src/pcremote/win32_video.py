@@ -155,7 +155,6 @@ class _WindowApi:
             (self.user32, "GetWindowPlacement", [hwnd, ctypes.POINTER(WINDOWPLACEMENT)], boolean),
             (self.user32, "GetCursorPos", [ctypes.POINTER(wintypes.POINT)], boolean),
             (self.user32, "MonitorFromWindow", [hwnd, dword], wintypes.HMONITOR),
-            (self.user32, "MonitorFromRect", [ctypes.POINTER(RECT), dword], wintypes.HMONITOR),
             (self.user32, "GetMonitorInfoW", [wintypes.HMONITOR, ctypes.POINTER(MONITORINFOEXW)], boolean),
             (self.user32, "SetForegroundWindow", [hwnd], boolean),
             (self.user32, "GetForegroundWindow", [], hwnd),
@@ -425,6 +424,7 @@ def activate_window(
     api: Any = None,
     *,
     alt_key_event: Callable[[bool], None] | None = None,
+    guard: Callable[[], bool] = lambda: True,
     timeout_s: float = 0.35,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
@@ -444,6 +444,8 @@ def activate_window(
         return False
 
     if user32.IsIconic(hwnd):
+        if not guard():
+            return False
         user32.ShowWindowAsync(hwnd, SW_RESTORE)  # doesn't wait for the other program
         restored_by = clock() + RESTORE_WAIT_S
         while user32.IsIconic(hwnd) and clock() < restored_by:
@@ -451,6 +453,8 @@ def activate_window(
     end = clock() + timeout_s
 
     # Step 1: Direct SetForegroundWindow.
+    if not guard():
+        return False
     try:
         user32.SetForegroundWindow(hwnd)
     except Exception:
@@ -466,8 +470,14 @@ def activate_window(
         if fg_tid and cur_tid and fg_tid != cur_tid:
             attached = False
             try:
+                if not guard():
+                    return False
                 attached = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+                if not guard():
+                    return False
                 user32.BringWindowToTop(hwnd)
+                if not guard():
+                    return False
                 user32.SetForegroundWindow(hwnd)
             except Exception:
                 pass
@@ -481,8 +491,12 @@ def activate_window(
     if alt_key_event is not None:
         pressed = False
         try:
+            if not guard():
+                return False
             alt_key_event(True)
             pressed = True
+            if not guard():
+                return False
             user32.SetForegroundWindow(hwnd)
         except Exception:
             pass
@@ -510,14 +524,10 @@ def _window_monitor_info(
     hwnd: int, api: Any,
 ) -> tuple[tuple[int, int], tuple[int, int, int, int], bool] | None:
     user32 = api.user32
-    monitor = 0
-    if user32.IsIconic(hwnd) and hasattr(user32, "GetWindowPlacement") and hasattr(user32, "MonitorFromRect"):
-        wp = WINDOWPLACEMENT(length=ctypes.sizeof(WINDOWPLACEMENT))
-        if user32.GetWindowPlacement(hwnd, ctypes.byref(wp)):
-            monitor = user32.MonitorFromRect(ctypes.byref(wp.rcNormalPosition), MONITOR_DEFAULTTONEAREST)
-    if not monitor:
-        flag = MONITOR_DEFAULTTONEAREST if user32.IsIconic(hwnd) else MONITOR_DEFAULTTONULL
-        monitor = user32.MonitorFromWindow(hwnd, flag)
+    # Windows uses the pre-minimize rectangle. rcNormalPosition is in workspace
+    # coordinates and can point across a screen boundary beside a top/left taskbar.
+    flag = MONITOR_DEFAULTTONEAREST if user32.IsIconic(hwnd) else MONITOR_DEFAULTTONULL
+    monitor = user32.MonitorFromWindow(hwnd, flag)
     info = MONITORINFOEXW(cbSize=ctypes.sizeof(MONITORINFOEXW))
     if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
         return None

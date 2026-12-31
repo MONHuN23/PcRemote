@@ -69,8 +69,8 @@ def watched(srv: PcRemoteServer) -> list[tuple[str, int]]:
     """Every step that Windows was asked to take."""
     windows, steps = desk(srv), []
     move, forward = windows.move, windows.bring_forward
-    windows.move = lambda w, s: steps.append(("move", w.handle)) or move(w, s)  # type: ignore[method-assign, func-returns-value]
-    windows.bring_forward = lambda w: steps.append(("focus", w.handle)) or forward(w)  # type: ignore[method-assign, func-returns-value]
+    windows.move = lambda w, s, **kw: steps.append(("move", w.handle)) or move(w, s, **kw)  # type: ignore[method-assign, func-returns-value]
+    windows.bring_forward = lambda w, **kw: steps.append(("focus", w.handle)) or forward(w, **kw)  # type: ignore[method-assign, func-returns-value]
     return steps
 
 
@@ -109,6 +109,17 @@ def test_messages_round_trip() -> None:
     assert "cím" not in repr(WindowResultMessage("a", "ok", row))
 
 
+@pytest.mark.parametrize("action", ["minimize", "maximize", "restore", "restore_move", "close"])
+def test_m93_only_moves_take_a_destination(action: str) -> None:
+    target = "tv" if action == "restore_move" else None
+    msg = WindowActionMessage("a", "r", action, target)
+    assert parse_client_message(serialize_client_message(msg)) == msg
+    with pytest.raises(ProtocolError):
+        parse_client_message(serialize_client_message(replace(msg, display_id=None if target else "tv")))
+    requested = WindowResultMessage("a", "requested")
+    assert parse_server_message(serialize_server_message(requested)) == requested
+
+
 @pytest.mark.parametrize("change", [
     {"action": "close"}, {"action": "focus", "display_id": "d"}, {"action": "move"}, {"display_id": None},
     {"display_id": ""}, {"display_id": "x" * 129}, {"ref": ""}, {"ref": 1}, {"ref": None}, {"ref": "a b"},
@@ -136,9 +147,11 @@ def test_off_by_default_and_checked() -> None:
 
 
 def test_what_can_be_done_with_a_window() -> None:
-    assert actions_for("normal", "d") == actions_for("maximized", "d") == ("focus", "move")
-    assert actions_for("minimized", "d") == actions_for("fullscreen", "d") == ("focus",)
-    assert actions_for("normal", None) == ()
+    assert actions_for(brave(1), "d") == ("focus", "move", "minimize", "maximize", "close")
+    assert actions_for(brave(1, state="maximized"), "d") == ("focus", "move", "minimize", "restore", "close")
+    assert actions_for(brave(1, state="minimized"), "d") == ("focus", "restore_move", "restore", "close")
+    assert actions_for(brave(1, state="fullscreen"), "d") == ("focus",)
+    assert actions_for(brave(1), None) == ()
 
 
 # -- who may ---------------------------------------------------------------------------------
@@ -245,7 +258,7 @@ async def test_the_second_of_two_brave_windows(serve: Factory, caplog: pytest.Lo
         reply = await ask(phone, app_id=BRAVE_HERE.id)
         assert reply["can_act"] is True
         second = reply["windows"][1]
-        assert (second["number"], second["actions"], "front" in second) == (2, ["focus", "move"], False)
+        assert (second["number"], second["actions"][:2], "front" in second) == (2, ["focus", "move"], False)
         moved = await act(phone, second["ref"], "move", display_id="mock-tv")
         row = moved["window"]
         assert (moved["result"], row["number"], row["display_id"], row["state"], "front" in row, row["title"]) == (
@@ -352,15 +365,15 @@ async def test_windows_refuses(serve: Factory, monkeypatch: pytest.MonkeyPatch) 
     async with ws(srv, HOME) as phone:
         await login(phone)
         _, second = await rows(phone)
-        monkeypatch.setattr(desk(srv), "bring_forward", lambda window: True)  # it says so, but doesn't
+        monkeypatch.setattr(desk(srv), "bring_forward", lambda window, **kw: True)  # it says so, but doesn't
         denied = await act(phone, second["ref"])
         assert (denied["result"], "front" in denied["window"]) == ("denied", False)
         first = (await rows(phone))[0]
-        monkeypatch.setattr(desk(srv), "move", lambda window, screen: True)
+        monkeypatch.setattr(desk(srv), "move", lambda window, screen, **kw: True)
         failed = await act(phone, first["ref"], "move", rid="a2", display_id="mock-tv")
         assert (failed["result"], failed["window"]["display_id"]) == ("failed", first["display_id"])
 
-        def restored(window: DeskWindow, screen: Any) -> bool:  # there, but no longer maximized
+        def restored(window: DeskWindow, screen: Any, **kw: Any) -> bool:  # there, but no longer maximized
             desk(srv).windows = [replace(w, screen=screen, state="normal") for w in desk(srv).windows]
             return True
 
@@ -377,13 +390,13 @@ async def test_a_window_that_can_only_come_forward(serve: Factory) -> None:  # n
     async with ws(srv, HOME) as phone:
         await login(phone)
         _, small, full, nowhere = await rows(phone)
-        assert small["actions"] == full["actions"] == ["focus"] and "actions" not in nowhere
+        assert "move" not in small["actions"] and full["actions"] == ["focus"] and "actions" not in nowhere
         assert (await act(phone, small["ref"], "move", "a1", display_id="mock-tv"))["result"] == "unavailable"
         assert (await act(phone, full["ref"], "move", "a2", display_id="mock-main"))["result"] == "unavailable"
         assert (await act(phone, nowhere["ref"], "focus", "a3"))["result"] == "unavailable" and steps == []
         small = (await rows(phone))[1]
         shown = await act(phone, small["ref"], "focus", "a4")
-        assert (shown["result"], shown["window"]["state"], shown["window"]["actions"]) == ("ok", "normal", ["focus", "move"])
+        assert (shown["result"], shown["window"]["state"], shown["window"]["actions"][:2]) == ("ok", "normal", ["focus", "move"])
         # It changed since the phone looked: seen before anything is done.
         desk(srv).windows = [replace(w, state="fullscreen") for w in desk(srv).windows]
         assert (await act(phone, shown["window"]["ref"], "move", "a5", display_id="mock-tv"))["result"] == "unavailable"

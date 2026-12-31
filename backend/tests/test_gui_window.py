@@ -863,7 +863,8 @@ def test_window_list_permissions(root: Any) -> None:
     assert page.sw_titles.cget("state") == "disabled" and "List individual" in page.sw_titles.detail.cget("text")
     page.sw_list.toggle()
     assert page.sw_titles.cget("state") == "normal" and "private documents" in page.sw_titles.detail.cget("text")
-    assert page.sw_actions.cget("state") == "normal" and "another display" in page.sw_actions.detail.cget("text")
+    assert page.sw_actions.cget("state") == "normal"
+    assert page.sw_actions.detail.cget("text") == "Focus, move, resize and request close."
     assert "can list open windows, without titles" in page.summary.cget("text")
     page.sw_actions.toggle()
     assert "list and manage open windows, without titles" in page.summary.cget("text")

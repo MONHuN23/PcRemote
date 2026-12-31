@@ -254,22 +254,21 @@ def test_locate_media_single_browser_fallback_vs_multi_window() -> None:
     assert find_video_window(brave, api=one_win) is None
 
 
-def test_locate_media_minimized_uses_window_placement_normal_rect() -> None:
+def test_locate_media_minimized_uses_pre_minimize_screen_for_jump() -> None:
     api = _FakeWindowApi({
         10: {"pid": 1, "exe": "spotify.exe", "title": "Spotify Free", "iconic": True, "rect": (2560, 0, 6400, 2160)},
     })
-    # Simulate Windows moving iconic windows off-screen so MonitorFromWindow returns primary
-    # while GetWindowPlacement + MonitorFromRect returns the real TV monitor.
-    api.user32.MonitorFromWindow = lambda _h, _f: 0
+    # A left taskbar shifts the workspace centre across the boundary at x=2560.
+    # MonitorFromWindow remembers the actual screen, even for an iconic window.
 
     def get_placement(hwnd: int, wp_ptr: Any) -> bool:
         wp = wp_ptr._obj
-        wp.rcNormalPosition.left, wp.rcNormalPosition.top = 2700, 100
-        wp.rcNormalPosition.right, wp.rcNormalPosition.bottom = 4200, 1200
+        wp.rcNormalPosition.left, wp.rcNormalPosition.top = 2480, 100
+        wp.rcNormalPosition.right, wp.rcNormalPosition.bottom = 2620, 1200
         return hwnd == 10
 
     api.user32.GetWindowPlacement = get_placement
-    api.user32.MonitorFromRect = lambda rc_ptr, _f: 10 if rc_ptr._obj.left >= 2560 else 0
+    api.user32.MonitorFromRect = lambda *_: pytest.fail("workspace passed as screen coordinates")
 
     spotify = MediaSession("Spotify.exe", "Spotify", title="Focus mix", status="paused")
     located = locate_media(spotify, api=api)

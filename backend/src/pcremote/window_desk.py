@@ -21,6 +21,7 @@ log = logging.getLogger("pcremote.windows")
 
 LOOK_TIMEOUT_S = 1.5
 MOVE_TIMEOUT_S = 4.0
+Guard = Callable[[], bool]
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,10 @@ class DeskWindow:
     title: str = field(default="", repr=False)  # only from ``scan``
     state: str = "normal"  # protocol.WINDOW_STATES
     app_id: str | None = ""  # of a Store app; None: Windows doesn't say
+    manageable: bool = True
+    can_minimize: bool = True
+    can_maximize: bool = True
+    can_close: bool = True
 
 
 @dataclass(frozen=True)
@@ -70,10 +75,14 @@ class WindowDesk(Protocol):
         """The window that has this number now, as ``scan`` would show it. It can be another one than
         before: compare its ``id``."""
 
-    def move(self, window: DeskWindow, screen: Rect) -> bool:
+    def move(self, window: DeskWindow, screen: Rect, *, guard: Guard, scale: float = 1.0) -> bool:
         """Move it there and look whether it arrived."""
 
-    def bring_forward(self, window: DeskWindow) -> bool: ...
+    def bring_forward(self, window: DeskWindow, *, guard: Guard = lambda: True) -> bool: ...
+
+    def show(self, window: DeskWindow, action: str, guard: Guard) -> str: ...
+
+    def close(self, window: DeskWindow, guard: Guard) -> str: ...
 
 
 BRAVE_PATH = r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"
@@ -91,6 +100,7 @@ class MockWindows:
 
     def __init__(self, more: Sequence[DeskWindow] = ()) -> None:
         self.scans = 0
+        self._before: dict[WindowId, str] = {}
         self.windows = [
             DeskWindow(1, BRAVE_PATH, "Brave", (0, 0, 2560, 1440), title="Intervals - YouTube", state="maximized"),
             DeskWindow(2, r"C:\Program Files\VideoLAN\VLC\vlc.exe", "VLC media player", (2560, 0, 6400, 2160),
@@ -117,15 +127,39 @@ class MockWindows:
         self.windows.append(DeskWindow(handle, path, name, (0, 0, 2560, 1440)))
         return handle
 
-    def move(self, window: DeskWindow, screen: Rect) -> bool:
+    def move(self, window: DeskWindow, screen: Rect, *, guard: Guard = lambda: True, scale: float = 1.0) -> bool:
+        if not guard():
+            return False
         log.info("dry run: move window %d", window.handle)
         self.windows = [replace(w, screen=screen) if w.handle == window.handle else w for w in self.windows]
         return True
 
-    def bring_forward(self, window: DeskWindow) -> bool:
+    def show(self, window: DeskWindow, action: str, guard: Guard) -> str:
+        if not guard():
+            return "unverified"
+        if action == "minimize":
+            self._before[window.id] = window.state
+            state = "minimized"
+        elif action == "maximize":
+            state = "maximized"
+        else:
+            state = self._before.pop(window.id, "normal")
+        self.windows = [replace(w, state=state) if w.handle == window.handle else w for w in self.windows]
+        return "ok"
+
+    def close(self, window: DeskWindow, guard: Guard) -> str:
+        if not guard():
+            return "unverified"
+        self._before.pop(window.id, None)
+        self.windows = [w for w in self.windows if w.handle != window.handle]
+        return "gone"
+
+    def bring_forward(self, window: DeskWindow, *, guard: Guard = lambda: True) -> bool:
+        if window.state == "minimized" and self.show(window, "restore", guard) != "ok":
+            return False
+        if not guard():
+            return False
         log.info("dry run: window %d to the front", window.handle)
-        self.windows = [replace(w, state="normal") if w.handle == window.handle and w.state == "minimized" else w
-                        for w in self.windows]
         self.windows.sort(key=lambda w: w.handle != window.handle)
         return True
 
@@ -188,12 +222,15 @@ class WindowService:
                 window = desk.foreground() if source is None else desk.topmost(display_rect(source))
                 if window is None:
                     return "no_window"
-                if given_up.is_set() or not still() or self._in_the_way():
+                def guard() -> bool:
+                    return not given_up.is_set() and still() and not self._in_the_way()
+
+                if not guard():
                     return "busy"
-                if window.screen != there and not desk.move(window, there):
+                if window.screen != there and not desk.move(window, there, guard=guard):
                     return "failed"
-                if source is not None and not given_up.is_set() and still() and not self._in_the_way():
-                    desk.bring_forward(window)  # "ok" is about the place only
+                if source is not None and guard():
+                    desk.bring_forward(window, guard=guard)  # "ok" is about the place only
                 return "ok"
 
             result = await on_thread(work, WINDOW_CHANGES, MOVE_TIMEOUT_S)

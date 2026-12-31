@@ -1,4 +1,4 @@
-"""Bring one listed window forward, or move it to a display (M9.2).
+"""Act on one listed window (M9.2–3).
 
 A command names one window by the reference that only this phone was told. Who may do it, which
 window it is and where the displays are is checked again right before each step. If the window
@@ -17,7 +17,7 @@ from .display_backend import Rect, find_display, display_rect
 from .launcher import WINDOW_CHANGES, on_thread
 from .protocol import DisplayInfo, ProtocolError, WindowActionMessage, WindowResultMessage
 from .window_desk import DeskWindow, WindowDesk, WindowId, display_of
-from .window_list import WindowList, actions_for, front_of
+from .window_list import Offer, WindowList, actions_for, close_target, front_of
 
 if TYPE_CHECKING:
     from .sessions import Session
@@ -91,16 +91,19 @@ class WindowActions:
         stop = self._stop(phone, given_up)
         if not self._listed.rights(phone).act:
             return answer("disabled")
+        offer = phone.refs.offered(msg.ref)
         window = phone.refs.use(msg.ref)
-        if window is None:
+        if window is None or offer is None:
             return answer("expired")
+        if msg.action not in offer.actions:
+            return answer("unavailable")
         try:
             displays = await self._displays()
             target = None if msg.display_id is None else find_display(displays, msg.display_id)
-            if msg.display_id is not None and target is None:
+            if msg.display_id is not None and (target is None or display_of(displays, display_rect(target)) is None):
                 return answer("not_found")
             there = None if target is None else display_rect(target)
-            done = await on_thread(lambda: self._steps(window, msg.action, there, displays, stop),
+            done = await on_thread(lambda: self._steps(window, msg.action, there, displays, stop, offer),
                                    WINDOW_CHANGES, ACT_TIMEOUT_S)
         except TimeoutError:
             return answer("unverified")  # Windows may still finish the step it is in, but no other one
@@ -112,7 +115,9 @@ class WindowActions:
         if done is None:
             return answer("busy")
         result, found, front = done
-        row = None if found is None else await self._listed.tell(phone, found, front, displays, msg.ref)
+        row = None
+        if found is not None and offer.valid() and self._connected(phone):
+            row = await self._listed.tell(phone, found, front, displays, msg.ref)
         return WindowResultMessage(msg.request_id, answer(result).result, row)
 
     def _stop(self, phone: Session, given_up: threading.Event) -> Stop:
@@ -128,35 +133,94 @@ class WindowActions:
     # -- on the worker thread ---------------------------------------------------------
 
     def _steps(self, window: WindowId, action: str, there: Rect | None, displays: Sequence[DisplayInfo],
-               stop: Stop) -> tuple[str, DeskWindow | None, int]:
+               stop: Stop, offer: Offer | None = None) -> tuple[str, DeskWindow | None, int]:
         """The result, the window as it is afterwards, and which one is in front."""
         desk = self._desk
         assert desk is not None
-        reason = stop()
-        if reason is None and (self._usable is None or not self._usable()):
-            reason = "locked"
-        if reason is not None:
+        reason: str | None = None
+
+        def blocked() -> str | None:
+            if why := stop():
+                return why
+            if self._usable is None or not self._usable():
+                return "locked"
+            if offer is not None and not offer.valid():
+                return "expired"
+            return stop()
+
+        def guard() -> bool:
+            # Also called between native steps, including after an asynchronous restore.
+            nonlocal reason
+            if reason := blocked():
+                return False
+            current = self._same(desk, window)
+            if current is None:
+                reason = "gone"
+            elif action not in actions_for(current, display_of(displays, current.screen)):
+                reason = "unavailable"
+            elif action == "close" and offer is not None and close_target(current) != offer.close_target:
+                reason = "expired"
+            else:
+                reason = blocked()
+            return reason is None
+
+        if reason := blocked():
             return reason, None, 0
         front, found = front_of(desk), self._same(desk, window)
-        reason = stop()  # Windows may have taken long to answer; nothing is asked between here and the step
-        if reason is not None:
+        if reason := blocked():
             return reason, None, 0
         if found is None:
             return "gone", None, 0
-        if action not in actions_for(found.state, display_of(displays, found.screen)):
+        if action not in actions_for(found, display_of(displays, found.screen)):
             return "unavailable", found, front
-        if there is None:
+        if action == "close":
+            try:
+                result = desk.close(found, guard)
+            except OSError:
+                result = "unverified"
+            return reason or result, None, 0
+
+        if action == "restore_move":
+            result = desk.show(found, "restore", guard)
+            if reason or result != "ok":
+                return reason or result, None, 0
+            found = self._same(desk, window)
+            if found is None:
+                return "gone", None, 0
+            if "move" not in actions_for(found, display_of(displays, found.screen)):
+                return "unverified", found, front_of(desk)
+            action = "move"
+
+        result = "ok"
+        if action == "focus":
             if front != window.handle:
-                desk.bring_forward(found)
-        elif found.screen != there:
-            desk.move(found, there)
+                desk.bring_forward(found, guard=guard)
+        elif action == "move":
+            assert there is not None
+            if found.screen != there:
+                source = next(d for d in displays if display_rect(d) == found.screen)
+                target = next(d for d in displays if display_rect(d) == there)
+                if not desk.move(found, there, guard=guard, scale=target.scale / source.scale):
+                    result = "failed"
+        else:
+            result = desk.show(found, action, guard)
+
+        if reason or (reason := blocked()):
+            return reason or "unverified", None, 0
         front, after = front_of(desk), self._same(desk, window)
         if after is None:
             return "gone", None, 0
-        if there is None:
-            return ("ok" if front == window.handle else "denied"), after, front
-        kept = (after.state == "maximized") == (found.state == "maximized")
-        return ("ok" if after.screen == there and kept else "failed"), after, front
+        if action == "focus":
+            result = "ok" if front == window.handle else "denied"
+        elif action == "move":
+            if after.screen != there or after.state != found.state:
+                result = "failed"
+        elif result == "ok":
+            expected = {"minimize": ("minimized",), "maximize": ("maximized",),
+                        "restore": ("normal", "maximized") if found.state == "minimized" else ("normal",)}
+            if after.state not in expected[action]:
+                result = "unverified"
+        return result, after, front
 
     @staticmethod
     def _same(desk: WindowDesk, window: WindowId) -> DeskWindow | None:

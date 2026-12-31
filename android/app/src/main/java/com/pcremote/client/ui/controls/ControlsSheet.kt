@@ -82,6 +82,7 @@ internal fun ControlsSheet(
     onWindow: (ListedWindow) -> Unit = {},
     onFocusWindow: () -> Unit = {},
     onMoveListed: (DisplayInfo) -> Unit = {},
+    onManageWindow: (String, String) -> Unit = { _, _ -> },
 ) {
     // A page that the PC no longer offers falls back to the list.
     val shown = when (page) {
@@ -148,7 +149,9 @@ internal fun ControlsSheet(
             ControlsPage.WINDOWS -> WindowsPanel(desk, displays, hapticsEnabled, onKey, onMoveWindow, onOpenDisplays,
                 windows, onWindowView, onRefreshWindows, onWindow)
             ControlsPage.APP_WINDOWS -> AppWindows(windows, apps.apps.find { it.id == windows.app }, displays, onRefreshWindows, onWindow)
-            ControlsPage.WINDOW -> windows.picked?.let { WindowDetails(it, windows.canAct == true, displays, hapticsEnabled, onFocusWindow, onMoveListed) }
+            ControlsPage.WINDOW -> windows.picked?.let {
+                WindowDetails(it, windows.canAct == true, displays, hapticsEnabled, onFocusWindow, onMoveListed, onManageWindow)
+            }
         }
     } }
 }

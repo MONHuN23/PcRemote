@@ -21,12 +21,13 @@ from .display_backend import Rect
 from .win32_display import MONITORINFOEXW, RECT
 from .win32_dll import system_dll
 from .win32_launcher import DWMWA_CLOAKED, GWL_EXSTYLE, WS_EX_TOOLWINDOW
-from .win32_video import GW_OWNER, MONITOR_DEFAULTTONULL, is_fullscreen
+from .win32_video import GWL_STYLE, GW_OWNER, MONITOR_DEFAULTTONULL, WS_THICKFRAME, is_fullscreen
 from .window_desk import DeskWindow, Scan, WindowId
 
 log = logging.getLogger("pcremote.windows")
 
 GA_ROOTOWNER = 3
+WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_DISABLED = 0x10000, 0x20000, 0x80000, 0x8000000
 WS_EX_APPWINDOW, WS_EX_NOACTIVATE = 0x40000, 0x8000000
 SHELL_CLASSES = frozenset({  # the desktop, taskbars, Start, the Alt+Tab view
     "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "XamlExplorerHostIslandWindow",
@@ -109,10 +110,16 @@ def look(hwnd: int, api: Any, dwm: Any, programs: Programs, known: Known, own: i
     if is_frame(path):
         app_id = programs.app_id(hwnd)
         name = programs.store_name(app_id)
-    state = ("minimized" if minimized else "fullscreen" if is_fullscreen(hwnd, api) is True
+    full = is_fullscreen(hwnd, api)
+    state = ("minimized" if minimized else "fullscreen" if full
              else "maximized" if user32.IsZoomed(hwnd) else "normal")
+    flags = user32.GetWindowLongW(hwnd, GWL_STYLE)
+    manageable = bool(thread and pid and started and kind and flags and (minimized or full is not None)
+                      and not flags & WS_DISABLED and not user32.IsHungAppWindow(hwnd))
     return DeskWindow(hwnd, path, name, screen_of(hwnd, api), WindowId(hwnd, pid, thread, started, kind),
-                      api.title(hwnd), state, app_id)
+                      api.title(hwnd), state, app_id, manageable,
+                      bool(flags & WS_MINIMIZEBOX), bool(flags & WS_MAXIMIZEBOX and flags & WS_THICKFRAME),
+                      bool(flags & WS_SYSMENU))
 
 
 def scan(api: Any, dwm: Any, programs: Programs, seconds: float, *,

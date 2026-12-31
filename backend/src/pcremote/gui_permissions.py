@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from .gui_window import PcRemoteWindow
 
 LIST = "Includes apps outside the approved launcher list. No launch rights."
-ACTIONS = "Bring listed windows forward and move them to another display."
+ACTIONS = "Focus, move, resize and request close."
 TITLES = "Titles may reveal private documents or sites."
 PIN_FIRST = "Turn on Require PIN first."
 LIST_FIRST = "Turn on List individual windows first."
