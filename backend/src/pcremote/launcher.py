@@ -23,6 +23,7 @@ START_AGAIN_S = 15.0  # a start without a window yet isn't repeated before that
 RUNNING_TIMEOUT_S = 1.5
 
 Valid = Callable[[], bool]
+Rect = tuple[int, int, int, int]
 _T = TypeVar("_T")
 
 
@@ -37,6 +38,9 @@ class AppDesk(Protocol):
 
     def windows(self, entry: AppEntry) -> list[int] | None:
         """The windows that belong to ``entry``, minimized ones too. None: can't tell."""
+
+    def screen(self, window: int) -> Rect | None:
+        """The display that shows this window."""
 
     def bring_forward(self, window: int, entry: AppEntry) -> bool:
         """Restore it if minimized, and put it in front, if it is still a window of ``entry``."""
@@ -60,6 +64,9 @@ class MockDesk:
 
     def windows(self, entry: AppEntry) -> list[int] | None:
         return list(self.open.get(entry.id, ()))
+
+    def screen(self, window: int) -> Rect | None:
+        return (0, 0, 2560, 1440)
 
     def bring_forward(self, window: int, entry: AppEntry) -> bool:
         self._note("forward", entry)
@@ -95,7 +102,7 @@ class AppLauncher:
             return not given_up.is_set() and allowed()
 
         try:
-            result = await _on_thread(lambda: self._launch(entry, valid), self._busy, self.timeout)
+            result = await on_thread(lambda: self._launch(entry, valid), self._busy, self.timeout)
         except TimeoutError:
             result = "unverified"
         finally:
@@ -105,16 +112,17 @@ class AppLauncher:
         log.info("app %s: %s", entry.id, result)
         return result
 
-    async def running(self, entries: Iterable[AppEntry]) -> dict[str, bool]:
-        """Which of them have a window. One that can't be told is missing."""
+    async def running(self, entries: Iterable[AppEntry]) -> dict[str, tuple[bool, Rect | None]]:
+        """Which of them have a window, and the display of the only one. One that can't be told is missing."""
         apps = list(entries)
 
-        def look() -> dict[str, bool]:
+        def look() -> dict[str, tuple[bool, Rect | None]]:
             found = {app.id: self.desk.windows(app) for app in apps}
-            return {app_id: bool(windows) for app_id, windows in found.items() if windows is not None}
+            return {app_id: (bool(windows), self.desk.screen(windows[0]) if len(windows) == 1 else None)
+                    for app_id, windows in found.items() if windows is not None}
 
         try:
-            return await _on_thread(look, self._looking, RUNNING_TIMEOUT_S) or {}
+            return await on_thread(look, self._looking, RUNNING_TIMEOUT_S) or {}
         except (AttributeError, OSError, TimeoutError):
             return {}
 
@@ -173,7 +181,7 @@ class AppLauncher:
         return "started"
 
 
-async def _on_thread(work: Callable[[], _T], guard: threading.Lock, timeout: float) -> _T | None:
+async def on_thread(work: Callable[[], _T], guard: threading.Lock, timeout: float) -> _T | None:
     """``work`` on a new thread, one per ``guard``. None: the one before isn't done yet."""
     if not guard.acquire(blocking=False):
         return None

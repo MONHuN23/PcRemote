@@ -1,29 +1,15 @@
 package com.pcremote.client.ui.controls
 
-import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.pcremote.client.data.KeyboardShortcut
 import com.pcremote.client.protocol.AppInfo
+import com.pcremote.client.protocol.DisplayInfo
 import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.PowerAction
 import com.pcremote.client.protocol.TimerAction
@@ -32,12 +18,17 @@ import com.pcremote.client.ui.apps.*
 import com.pcremote.client.ui.power.PowerRows
 import com.pcremote.client.ui.theme.*
 import com.pcremote.client.ui.timer.*
+import com.pcremote.client.ui.windows.DeskUiState
+import com.pcremote.client.ui.windows.WindowsPanel
 
 /** Where the Controls panel is. Displays and Settings are panels of their own. */
 enum class ControlsPage(val title: String) {
     HOME("Controls"), POWER("Power"), WINDOWS("Windows"), TIMER("Sleep timer"), APPS("Apps"),
     FAVORITES("Favorites")
 }
+
+/** What Good Night starts the timer's form with. Nothing runs before it is confirmed. */
+internal val GOOD_NIGHT = TimerAction.SLEEP to 30 * 60
 
 /**
  * One place for what isn't a touchpad or keyboard action. A section is shown only when this PC
@@ -70,12 +61,16 @@ internal fun ControlsSheet(
     onCancelTimer: (PcTimer) -> Unit = {},
     onRefreshTimer: () -> Unit = {},
     apps: AppsUiState = AppsUiState(),
-    onOpenApp: (AppInfo) -> Unit = {},
+    onOpenApp: (AppInfo, String?) -> Unit = { _, _ -> },
     /** The visible favorites in their new order. */
     onFavorites: (List<String>) -> Unit = {},
     onRefreshApps: () -> Unit = {},
     /** Opens the preview of the PC's Desktop profile; null: this PC has no profiles for us. */
     onDesktop: (() -> Unit)? = null,
+    /** The same for its Cinema profile. */
+    onCinema: (() -> Unit)? = null,
+    desk: DeskUiState = DeskUiState(),
+    onMoveWindow: (to: DisplayInfo, from: DisplayInfo?) -> Unit = { _, _ -> },
 ) {
     // A page that the PC no longer offers falls back to the list.
     val shown = when (page) {
@@ -89,15 +84,18 @@ internal fun ControlsSheet(
 
     // Ends with the timer it belongs to: a new revision shows the new countdown.
     var editTimer by rememberSaveable(timer.running?.id, timer.running?.revision) { mutableStateOf(false) }
-    fun openTimer(edit: Boolean) {
+    var goodNight by rememberSaveable { mutableStateOf(false) }
+    fun openTimer(edit: Boolean, night: Boolean = false) {
         editTimer = edit
+        goodNight = night
         onPage(ControlsPage.TIMER)
     }
+    val night = ({ openTimer(timer.running != null, night = true) }).takeIf { TimerAction.SLEEP in timer.actions.orEmpty() }
 
     // Keyed, so that a new page starts at its top and not where the last one was scrolled to.
     key(shown) { WorkPanel(modifier.testTag("controls_sheet"), header = {
         if (shown != ControlsPage.HOME) {
-            ActionTile("Back", Modifier.testTag("controls_back"), Icons.AutoMirrored.Filled.ArrowBack, flat = true,
+            ActionTile("Back", Modifier.testTag("controls_back"), Glyphs.ArrowLeft, flat = true,
                 click = onBack)
         }
         Text(if (shown == ControlsPage.POWER && timer.actions != null) "Power & timer" else shown.title,
@@ -110,18 +108,24 @@ internal fun ControlsSheet(
                 if (timer.running != null && timer.stale != timerReachable) {
                     TimerCard(timer, timerClock, onEdit = { openTimer(true) }, onCancelTimer)
                 }
-                Home(connected, status, displays, power, timer, apps, onOpenApp, onPage, onOpenDisplays, onDesktop, onOpenSettings, onConnect)
+                Home(connected, status, displays, power, timer, apps, { onOpenApp(it, null) }, onPage, onOpenDisplays, onDesktop, onCinema,
+                    night, onOpenSettings, onConnect)
             }
-            ControlsPage.APPS -> AppsPanel(apps, onOpenApp, { onPage(ControlsPage.FAVORITES) }, onRefreshApps)
+            ControlsPage.APPS -> AppsPanel(apps, displays.displays, onOpenApp, { onPage(ControlsPage.FAVORITES) }, onRefreshApps)
             ControlsPage.FAVORITES -> FavoritesPanel(apps, onFavorites)
-            ControlsPage.POWER -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PowerRows(power, onPower)
+            ControlsPage.POWER -> {
+                if (timer.actions != null) CategoryLabel("Now")
+                PowerRows(power, onPower, gap = 9.dp)
                 if (timer.actions != null) {
+                    Rule()
+                    CategoryLabel("Later")
                     Entry("Sleep timer", timerDetail(timer, timerClock), Glyphs.Timer, "controls_timer") { openTimer(false) }
+                    if (night != null) Entry("Good Night", "Sleep in 30 minutes", Glyphs.Sleep, "controls_night", click = night)
                 }
             }
-            ControlsPage.TIMER -> TimerPanel(timer, timerClock, editTimer, { editTimer = it }, onSetTimer, onCancelTimer, onRefreshTimer)
-            ControlsPage.WINDOWS -> WindowActions(displays, hapticsEnabled, onKey)
+            ControlsPage.TIMER -> TimerPanel(timer, timerClock, editTimer, { editTimer = it }, onSetTimer, onCancelTimer, onRefreshTimer,
+                GOOD_NIGHT.takeIf { goodNight })
+            ControlsPage.WINDOWS -> WindowsPanel(desk, displays, hapticsEnabled, onKey, onMoveWindow, onOpenDisplays)
         }
     } }
 }
@@ -138,102 +142,43 @@ private fun Home(
     onPage: (ControlsPage) -> Unit,
     onOpenDisplays: () -> Unit,
     onDesktop: (() -> Unit)?,
+    onCinema: (() -> Unit)?,
+    onGoodNight: (() -> Unit)?,
     onOpenSettings: () -> Unit,
     onConnect: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (connected) {
-            if (apps.allowed == true) {
-                FavoriteTiles(apps, onOpenApp)
-                AppOutcome(apps)
-            }
-            if (apps.allowed != null) {
-                Entry("Apps", if (apps.allowed) "Approved apps and favorites" else "Off on the PC",
-                    Icons.Default.Apps, "controls_apps") { onPage(ControlsPage.APPS) }
-            }
-            val tiles = buildList<@Composable (Modifier) -> Unit> {
-                if (displays.hasList || displays.locked != null) add {
-                    Tile("Displays", Glyphs.Displays, it.testTag("controls_displays"), click = onOpenDisplays)
-                }
-                add { Tile("Windows", Glyphs.Windows, it.testTag("controls_windows")) { onPage(ControlsPage.WINDOWS) } }
-            }
-            Pairs(tiles)
-            if (onDesktop != null) {
-                Entry("Desktop", "Back to the saved desk layout", Icons.Default.DesktopWindows, "controls_desktop", onDesktop)
-            }
-            if (power.isNotEmpty()) {
-                Entry(if (timer.actions != null) "Power & timer" else "Power",
-                    if (timer.actions != null) "Now or later" else "Lock, sleep, restart, shut down",
-                    Glyphs.Power, "controls_power") {
-                    onPage(ControlsPage.POWER)
-                }
-            }
-        } else {
-            Text("Controls for the PC return when you can control it again.",
-                Modifier.testTag("controls_offline"), color = TextSecondary, style = Detail)
-            Entry("Connect to PC", status, Icons.Default.Wifi, "controls_connect", onConnect)
+    if (connected) {
+        if (apps.allowed == true) {
+            if (apps.favorites.isNotEmpty()) FavoriteTiles(apps, onOpenApp)
+            AppOutcome(apps)
         }
-        Entry("Settings", "", Icons.Outlined.Settings, "controls_settings", onOpenSettings)
-    }
-}
-
-@Composable
-private fun WindowActions(displays: DisplayUiState, hapticsEnabled: Boolean, onKey: (KeyMessage) -> Boolean) {
-    val haptic = LocalHapticFeedback.current
-    // One screen has nowhere to move a window to. An older PC lists none: then it may have two.
-    val canMove = !(displays.hasList && displays.displays.size < 2)
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val tile: (KeyboardShortcut, ImageVector, Boolean) -> @Composable (Modifier) -> Unit = { move, icon, enabled ->
-            { place ->
-                Tile(move.label, icon, place.testTag("controls_${move.name.lowercase()}"), enabled) {
-                    if (onKey(move.message) && hapticsEnabled) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    }
-                }
+        if (apps.allowed != null) {
+            Entry("Apps", if (apps.allowed) "Approved shortcuts & favorites" else "Off on the PC",
+                Glyphs.Apps, "controls_apps") { onPage(ControlsPage.APPS) }
+        }
+        Grid(2, buildList {
+            if (displays.hasList || displays.locked != null) add {
+                TileButton("Displays", Glyphs.Displays, it.testTag("controls_displays"), click = onOpenDisplays)
+            }
+            add { TileButton("Windows", Glyphs.Windows, it.testTag("controls_windows")) { onPage(ControlsPage.WINDOWS) } }
+        })
+        if (power.isNotEmpty()) {
+            Entry(if (timer.actions != null) "Power & timer" else "Power", "", Glyphs.Power, "controls_power") {
+                onPage(ControlsPage.POWER)
             }
         }
-        tile(KeyboardShortcut.PREVIOUS_APP, Icons.Default.Layers, true)(Modifier.fillMaxWidth())
-        // The two moves side by side, as the directions they are.
-        Pairs(listOf(
-            tile(KeyboardShortcut.MOVE_WINDOW_LEFT, Icons.Default.KeyboardDoubleArrowLeft, canMove),
-            tile(KeyboardShortcut.MOVE_WINDOW_RIGHT, Icons.Default.KeyboardDoubleArrowRight, canMove),
-        ))
-        Text("These act on the window that is in front on the PC. Check where it landed.",
-            color = TextSecondary, style = Detail)
-    }
-}
-
-/** Two to a row; one to a row where large text leaves no room. */
-@Composable
-private fun Pairs(tiles: List<@Composable (Modifier) -> Unit>) {
-    val columns = if (LocalDensity.current.fontScale > 1.3f) 1 else 2
-    for (row in tiles.chunked(columns)) {
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), Arrangement.spacedBy(8.dp)) {
-            for (tile in row) tile(Modifier.weight(1f).fillMaxHeight())
-            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+        val quick = buildList<@Composable (Modifier) -> Unit> {
+            if (onCinema != null) add { TileButton("Cinema", Glyphs.Cinema, it.testTag("controls_cinema"), click = onCinema) }
+            if (onDesktop != null) add { TileButton("Desktop", Glyphs.Displays, it.testTag("controls_desktop"), click = onDesktop) }
+            if (onGoodNight != null) add { TileButton("Good Night", Glyphs.Sleep, it.testTag("controls_good_night"), click = onGoodNight) }
         }
-    }
-}
-
-@Composable
-private fun Tile(label: String, icon: ImageVector, modifier: Modifier, enabled: Boolean = true, click: () -> Unit) =
-    ActionTile(label, modifier.heightIn(min = 56.dp), icon, label = label, enabled = enabled,
-        fill = ControlSurface, shape = RoundedCornerShape(16.dp), padding = 8.dp, style = Action.copy(fontWeight = FontWeight.Medium),
-        click = click)
-
-@Composable
-internal fun Entry(name: String, detail: String, icon: ImageVector, tag: String, click: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp)).background(CardSurface)
-            .clickable(role = Role.Button, onClick = click).testTag(tag)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, Modifier.size(22.dp), TextPrimary)
-        Column(Modifier.weight(1f)) {
-            Text(name, style = Body)
-            if (detail.isNotEmpty()) Text(detail, color = TextSecondary, style = Detail)
+        if (quick.isNotEmpty()) {
+            CategoryLabel("Quick actions")
+            Grid(quick.size, quick)
         }
-        Icon(Icons.Default.ChevronRight, null, tint = TextSecondary)
+    } else {
+        Hint("Controls for the PC return when you can control it again.", "controls_offline")
+        Entry("Connect to PC", status, Glyphs.Wifi, "controls_connect", click = onConnect)
     }
+    Entry("Settings", "", Glyphs.Settings, "controls_settings", flat = true, click = onOpenSettings)
 }

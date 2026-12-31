@@ -5,12 +5,14 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
@@ -77,9 +79,9 @@ internal fun LineSlider(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     ink: Color = AccentBlue,
-    rest: Color = SlateBorder,
-    line: Dp = 4.dp,
-    handle: Dp = 14.dp,
+    rest: Color = CardEdge,
+    line: Dp = 6.dp,
+    handle: Dp = 20.dp,
     says: String? = null,
 ) {
     val source = remember { MutableInteractionSource() }
@@ -95,11 +97,13 @@ internal fun LineSlider(
         thumb = { Box(Modifier.size(handle).background(color, CircleShape)) },
         track = {
             val fraction = ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
-            Box(Modifier.fillMaxWidth().height(line).background(rest, CircleShape)) {
-                if (enabled && fraction > 0f) {
-                    Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(color, CircleShape))
-                }
-            }
+            // The handle's centre stops half a handle before the ends; the line goes on to them.
+            Box(Modifier.fillMaxWidth().height(line).drawBehind {
+                val over = handle.toPx() / 2
+                val round = CornerRadius(size.height / 2)
+                drawRoundRect(rest, Offset(-over, 0f), Size(size.width + 2 * over, size.height), round)
+                if (enabled && fraction > 0f) drawRoundRect(color, Offset(-over, 0f), Size(over + size.width * fraction, size.height), round)
+            })
         },
     )
 }
@@ -117,7 +121,7 @@ internal fun Level(
     enabled: Boolean = true,
 ) {
     val labelColor = if (enabled) TextPrimary else DisabledInk
-    val valueColor = if (enabled) AccentBlue else DisabledInk
+    val valueColor = if (enabled) StatusNoteBlue else DisabledInk
     val slider: @Composable (Modifier) -> Unit = { modifier ->
         LineSlider(label, value, range, change, finish, modifier.testTag(tag), enabled)
     }
@@ -125,7 +129,7 @@ internal fun Level(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(Icons.Default.BrightnessLow, null, Modifier.size(20.dp), tint = if (enabled) TextSecondary else DisabledInk)
+        Icon(Glyphs.Sun, null, Modifier.size(24.dp), if (enabled) OnSelectedBlue else DisabledInk)
         slider(Modifier.weight(1f))
         Text(display, color = labelColor, style = Action)
     } else Column {

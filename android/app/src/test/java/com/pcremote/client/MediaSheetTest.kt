@@ -82,7 +82,7 @@ class MediaSheetTest {
     fun draggingTheTimelineSeeksOnceOnRelease() {
         show(playing)
         composeRule.onNodeWithTag("media_progress").performTouchInput {
-            down(centerLeft)
+            down(percentOffset(.03f, .5f))
             moveTo(center)
             moveTo(percentOffset(.75f, .5f))
         }

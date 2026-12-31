@@ -29,6 +29,8 @@ data class DisplaySetupState(
     val profiles: List<DisplayProfile> get() = setup?.profiles.orEmpty()
     val activeProfile: DisplayProfile? get() = profiles.firstOrNull { it.active }
     val off: List<DisplayTarget> get() = setup?.targets.orEmpty().filter { it.state != "active" }
+    /** The user's own one for the couch, by its name. */
+    val cinema: DisplayProfile? get() = profiles.firstOrNull { it.name.equals("Cinema", ignoreCase = true) }
     val previewed: DisplayProfile? get() = profiles.firstOrNull { it.id == preview && it.ready }
 }
 

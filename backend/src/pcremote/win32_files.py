@@ -70,7 +70,12 @@ class Win32Files:
         info = os.stat(path)
         return f"{info.st_size}:{info.st_mtime_ns}"
 
-    def _names(self, path: str) -> tuple[str, ...]:
+    def description(self, path: str) -> str:
+        """What the program calls itself, as Task Manager shows it. "": it doesn't say."""
+        return next(filter(None, self._names(path, ("FileDescription", "ProductName"))), "")
+
+    def _names(self, path: str, keys: tuple[str, ...] = ("CompanyName", "ProductName", "OriginalFilename"),
+               ) -> tuple[str, ...]:
         size = self._version.GetFileVersionInfoSizeExW(FILE_VER_GET_NEUTRAL, path, None)
         if not size:
             return ()
@@ -82,7 +87,7 @@ class Win32Files:
             return ()
         language, codepage = (ctypes.c_uint16 * 2).from_address(pairs[0])
         found = []
-        for key in ("CompanyName", "ProductName", "OriginalFilename"):
+        for key in keys:
             value = self._value(data, f"\\StringFileInfo\\{language:04x}{codepage:04x}\\{key}")
             found.append(ctypes.wstring_at(value[0]).strip() if value is not None else "")
         return tuple(found) if any(found) else ()

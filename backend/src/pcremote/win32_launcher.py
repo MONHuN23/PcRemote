@@ -15,7 +15,7 @@ from uuid import UUID
 from .apps import EDITORS, SOUND_SETTINGS, AppEntry
 from .win32_display import RECT
 from .win32_dll import system_dll
-from .win32_video import GW_OWNER, _window_api, activate_window, send_alt_key
+from .win32_video import GW_OWNER, _window_api, _window_monitor_info, activate_window, send_alt_key
 
 log = logging.getLogger("pcremote.launcher")
 
@@ -113,6 +113,10 @@ class Win32Desk:
         value = ctypes.c_uint32()
         return (self._dwm.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(value), 4) == 0
                 and value.value != 0)
+
+    def screen(self, window: int) -> tuple[int, int, int, int] | None:
+        info = _window_monitor_info(window, self._api)
+        return info[1] if info is not None else None
 
     def bring_forward(self, window: int, entry: AppEntry) -> bool:
         # Asked again, because Windows reuses window and process numbers.

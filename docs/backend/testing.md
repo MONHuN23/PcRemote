@@ -38,6 +38,7 @@
 | `test_sleep_timer.py` | sleep timer (M8.5) | fake clock: sleep before and across the end, late, clock changes; failed saves, crash on either side of the action, competing edits, duplicate and stale requests, permission withdrawn, takeover, PIN off, display trial, Power conflict, wire limits over a real WebSocket. `test_gui_window.py`, `test_tray_ui.py` and `test_desktop.py` cover the PC side |
 | `test_apps.py` | approved apps (M8.6) | what can be approved: interpreters, network paths, links, non-ASCII and spaces, fixed start options, replaced programs, new IDs after a change, damaged config entries; the owner's actions; on Windows CI the file questions against real Windows files (read-only) |
 | `test_launcher.py` | approved apps (M8.6) | one window, none, several, unclear, minimized, denied focus, store apps, another program with the same name; time limit, repeated and stale requests, permission or session lost midway, locked, administrator rights; home and remote route over a real WebSocket; no path in replies or logs. Never starts an app |
+| `test_window_desk.py` | front window, icons, cursor (M8.9) | the new messages over a real WebSocket, refusal over the remote route, moving with a fake `user32` (maximized, fullscreen, hung), PNG and mask conversion, one read per file, cursor changes only |
 | `test_auth_throttle.py` | pairing | PIN attempt limits, local-network check |
 | `test_discovery.py` | `M2.7` | UDP `discover` probe -> unicast `announce` reply (`< 50 ms`); resilience to non-UTF8, malformed JSON, and wrong `"app"` packets |
 

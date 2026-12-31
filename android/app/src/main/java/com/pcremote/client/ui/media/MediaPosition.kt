@@ -46,10 +46,12 @@ internal fun MediaPosition(target: MediaSessionInfo, receivedAtMs: Long, liveClo
         val fraction = (shown / duration).toFloat().coerceIn(0f, 1f)
         if (target.canSeek) {
             val ink = if (target.isPlaying) AccentBlue else TextSecondary
-            LineSlider("Position", shown.toFloat().coerceIn(0f, duration.toFloat()), 0f..duration.toFloat(),
-                { dragged = it }, { dragged?.let { seekTo(it.toDouble()) }; dragged = null },
-                Modifier.fillMaxWidth().testTag("media_progress"), ink = ink, rest = CardEdge, line = 6.dp, handle = 18.dp,
-                says = "${formatMediaTime(shown)} of ${formatMediaTime(duration)}")
+            Box(Modifier.padding(horizontal = 6.dp)) {
+                LineSlider("Position", shown.toFloat().coerceIn(0f, duration.toFloat()), 0f..duration.toFloat(),
+                    { dragged = it }, { dragged?.let { seekTo(it.toDouble()) }; dragged = null },
+                    Modifier.fillMaxWidth().testTag("media_progress"), ink = ink,
+                    says = "${formatMediaTime(shown)} of ${formatMediaTime(duration)}")
+            }
         } else Box(Modifier.padding(vertical = 21.dp).fillMaxWidth().height(6.dp)
             .progressSemantics(fraction).testTag("media_progress").background(CardEdge, CircleShape)) {
             Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(TextSecondary, CircleShape))

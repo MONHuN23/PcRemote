@@ -6,12 +6,11 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -19,6 +18,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -45,59 +45,57 @@ internal fun ActionTile(
     label: String? = if (icon == null) name else null, enabled: Boolean = true,
     chosen: Boolean? = null, primary: Boolean = false, flat: Boolean = false,
     ink: Color = TextPrimary, padding: Dp = 12.dp, style: TextStyle = Action,
-    fill: Color = ButtonSurface, outlined: Boolean = false, shape: Shape = RoundedCornerShape(8.dp),
-    iconTint: Color? = null, iconSize: Dp = 22.dp,
+    fill: Color = ControlSurface, outlined: Boolean = false, shape: Shape = buttonShape,
+    iconTint: Color? = null, iconSize: Dp = 24.dp,
     click: () -> Unit,
 ) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
     val color by animateColorAsState(when {
-        !enabled -> if (flat) Color.Transparent else SlateSurface
         primary -> if (pressed) PressBlue else AccentBlue
         chosen == true || pressed -> Selected
         flat -> Color.Transparent
         else -> fill
     }, tween(100))
     val foreground = when {
-        !enabled -> DisabledInk
         primary -> OnAccent
-        chosen == true -> OnSelected
+        chosen == true -> OnSelectedBlue
         else -> ink
     }
-    Row(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+    Row(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).alpha(if (enabled) 1f else DISABLED_ALPHA)
         .background(color, shape)
-        .then(if (outlined) Modifier.border(1.dp, SlateBorder, shape) else Modifier)
+        .then(if (outlined) Modifier.border(1.dp, CardEdge, shape) else Modifier)
         .then(if (focused) Modifier.border(2.dp, if (primary) OnAccent else AccentBlue, shape) else Modifier)
         .semantics {
             if (name != label) contentDescription = name
             if (chosen != null) selected = chosen
         }.clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = click)
         .padding(horizontal = if (label == null) 0.dp else padding),
-        Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+        Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
         if (icon != null) Icon(icon, null, Modifier.size(iconSize),
-            iconTint?.takeIf { enabled } ?: foreground)
-        if (label != null) Text(label, color = foreground, style = style,
+            iconTint ?: foreground)
+        if (label != null) Text(label, color = foreground, style = if (primary) style.copy(fontWeight = FontWeight.SemiBold) else style,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center)
     }
 }
 
 @Composable
 internal fun Close(tag: String, onClose: () -> Unit) =
-    ActionTile("Close", Modifier.testTag(tag), Icons.Default.Close, flat = true, click = onClose)
+    ActionTile("Close", Modifier.testTag(tag), Glyphs.Close, flat = true, click = onClose)
 
 @Composable
 internal fun ChoiceMenu(open: Boolean, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val width = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp - 32.dp
     DropdownMenu(open && !LocalBlocked.current, dismiss, Modifier.width(minOf(width, 320.dp)),
-        shape = RoundedCornerShape(12.dp), containerColor = SlateSurfaceVariant, tonalElevation = 0.dp,
+        shape = RoundedCornerShape(17.dp), containerColor = CardSurface, border = BorderStroke(1.dp, CardEdge), tonalElevation = 0.dp,
         content = content)
 }
 
 @Composable
-internal fun ChoiceRow(name: String, checked: Boolean, click: () -> Unit) {
-    DropdownMenuItem({ Text(name) }, click, Modifier.semantics { selected = checked },
-        trailingIcon = { if (checked) Icon(Icons.Default.Done, null) })
+internal fun ChoiceRow(name: String, checked: Boolean, modifier: Modifier = Modifier, click: () -> Unit) {
+    DropdownMenuItem({ Text(name, color = if (checked) OnSelectedBlue else TextPrimary, style = Body) }, click, modifier.semantics { selected = checked },
+        trailingIcon = { if (checked) Icon(Glyphs.Check, null, Modifier.size(19.dp), OnSelectedBlue) })
 }
 
 internal val ConnectionState.status get() = when (this) {

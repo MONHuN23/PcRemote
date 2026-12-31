@@ -249,6 +249,48 @@ Needs the new PcRemote.exe and the new phone app. No app was started in any test
 20. Connected over Tailscale, Controls has no Apps. Turn on **Tailscale > Approved apps** and **Allow over Tailscale** for Calculator only. Now only Calculator is there, and it opens.
 21. Pinned apps that are not allowed there are hidden. Back at home they return in the same order.
 
+<a id="r8-s-m88"></a>
+
+### R8-S: what to try for M8.8, Codex after waking the PC (not yet run)
+
+Nothing new to install: M8.8 added no code. Codex for Windows is now part of the ChatGPT desktop app from the Microsoft Store, and that app is the "host" the phone's ChatGPT connects to. OpenAI's [Remote connections guide](https://learn.chatgpt.com/docs/remote-connections) says the PC must be awake, online, signed in to the same account and the app running; it says nothing about reconnecting after sleep on Windows. Note pass, fail or not tried for each step.
+
+**8a: is anything needed at all?** (do this first)
+
+1. With the PC on and unlocked, open the ChatGPT app on the PC, then check that the phone's ChatGPT lists the PC as connected.
+2. Put the PC to sleep for at least 10 minutes. Wake it the usual way and sign in. Don't touch the ChatGPT app on the PC. Within a minute or two, is the PC connected in the phone's ChatGPT again?
+3. In ChatGPT on the phone, edit a throwaway text file in a local test folder. Check the file on the PC.
+4. Repeat step 2, but leave the PC at the lock screen. Note whether the phone can still reach it.
+5. Restart the PC and sign in. Is ChatGPT running by itself (taskbar or tray)? If not, turn it on under Windows **Settings > Apps > Startup**. If it isn't listed there: press Win+R, run `shell:AppsFolder`, right-click ChatGPT > **Create shortcut**, then run `shell:startup` and move the new desktop shortcut into that folder. Restart and check again.
+
+If 2, 3 and 5 pass, M8.8 is done: wake the PC and switch to ChatGPT. Nothing else is needed.
+
+**8b: only if the app is often closed when you need it**
+
+M8.6's **Settings > Approved apps** takes a program file. The ChatGPT app is a Store package: its folder changes with every update, so an approval would turn into `missing`, and users report that Windows refuses to start the file directly ([report](https://community.openai.com/t/running-multiple-isolated-codex-desktop-profiles-on-windows-store-msix/1400772), not tried here). Don't count on a favorite for it. It needs a small addition first: a built-in **ChatGPT** target next to **Sound settings** that opens the app by its Store identity. To build it, run this in PowerShell on the PC and keep the output:
+
+```powershell
+Get-StartApps | Where-Object Name -match 'ChatGPT|Codex'
+```
+
+**8c: automatic route choice** is not built. It needs the [M8.3 network steps](#r8-n-m83) done on the real phone, and a way to tell that a network is really the home one or the VPN before a saved PIN is sent. An address alone doesn't prove that. Until then the route is chosen by hand in **Connect to PC**.
+
+<a id="r8-m-m89"></a>
+
+### R8-M: what to try for M8.9, the phone as in the prototype (not yet run)
+
+Needs the new PcRemote.exe and the new phone app, at home. Note pass, fail or not tried for each step.
+
+1. **Controls** and **Controls > Apps**: does each approved app show its own logo? Note the ones that don't. They need **Settings > Approved apps** turned on.
+2. Open Brave on the PC, then **Controls > Windows**. The card should say Brave and the right display, and follow within 2 seconds when you click another program.
+3. **Show desktop**, then again to bring the windows back.
+4. **Move active window to** another display, with a normal, a maximized and a fullscreen (F11) window. Does it arrive whole, and does the card name the new display?
+5. Leave a window on the TV and tap **Recover window from TV**.
+6. Start a program as administrator (Task Manager) and try to move it. The phone should say that it didn't work, and nothing else should happen.
+7. Touch the touchpad. An arrow should appear where the cursor is on its display and follow without lag. Move to another display: the arrow should come in from the other side.
+8. Open **Displays** and move the finger on the strip of touchpad above it. The arrow on the map should follow, also from one display to the next.
+9. Compare Settings, Sleep timer and Displays with the prototype on the phone. Note what still looks different.
+
 <a id="r8-n-m83"></a>
 
 ### R8-N: what to try for M8.3 (not yet run)

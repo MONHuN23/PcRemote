@@ -137,7 +137,7 @@ class MediaScreenshotTest {
         }
         for (name in listOf("settings", "settings-end", "connect", "shortcuts", "keyboard", "pin")) {
             scene.value = name
-            if (name == "settings-end") rule.onNodeWithTag("last_button_zoom").performScrollTo()
+            if (name == "settings-end") rule.onNodeWithTag("btn_quick_buttons").performScrollTo()
             rule.runOnIdle { rule.activity.saveScreenshot(name) }
         }
     }

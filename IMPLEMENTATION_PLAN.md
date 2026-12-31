@@ -384,6 +384,16 @@ All three were built on 30 December 2026 and checked with automated tests only. 
 | [ ] 8b · Start Codex through one ordinary favorite if needed | 8a, 6e · S | Approve the actual desktop host locally. One tap requests startup or reports already running. Switch manually to ChatGPT. No CLI session, project parameters, mobile link or status polling. | Test stopped and running hosts, blocked launch and backgrounding PcRemote. Verify no duplicate instance and confirm readiness in ChatGPT only. |
 | [ ] 8c · Optional Auto mode | 3c–d, R8-N, trustworthy route evidence · M | Keep a healthy socket. After loss select one eligible endpoint at a time. Never send a cached PIN to an ambiguous network. Suggest a route for manual choice if trust cannot be established. Bound retries, suppress stale results and stop on rejection, replacement, cancellation or downgrade. | Fake Wi-Fi, VPN, cellular, overlapping private addresses, slow relay, DNS change, captive network, `4001` and `4002`. Compare LAN input and release timing before and after. No two authenticated sockets. |
 
+M8.8 added no code (30 December 2026). 8a needs the real PC and phone ([steps](research/OPEN_QUESTIONS.md#r8-s-m88)). 8b is not shown to be needed; if it is, the M8.6 editor is unlikely to be enough, because the ChatGPT desktop app is a Store package whose folder changes with updates. 8c has no route evidence: R8-N has not been run.
+
+#### M8.9 — The phone matches the prototype
+
+| Task and scope | Needs · size | Acceptance | Tests |
+|---|---|---|---|
+| [x] 9a · Icons, front window and cursor from the PC | 5a, 6a · M | The PC gives each approved program's own icon, names the app in front without its title, moves it to a named display and reads back where it is, and says where the cursor is while the phone shows it. At home only, except the icons. | Fake windows and `user32`, real sockets, remote refusal, dry run. |
+| [x] 9b · Every panel as in the prototype | 9a · L | Controls, Settings, Sleep timer, Windows, Displays, profiles, Apps and favorites match the prototype's layout, words, sizes and colors. Small phones, large text and landscape still work. | Rendered pages beside the prototype, existing panel tests. |
+| [ ] 9c · Try it on the real PC, phone and TV | 9a–b, new exe and APK · S | [Steps](research/OPEN_QUESTIONS.md#r8-m-m89). | Hands-on. |
+
 #### Independent experiments and parking list
 
 **These tasks do not block M8.** Each experiment starts with evidence from existing tools. A positive trial can justify a separate implementation decision. No live power or network changes in automated tests.

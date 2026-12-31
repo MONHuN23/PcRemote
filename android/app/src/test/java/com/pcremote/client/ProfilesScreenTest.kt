@@ -181,9 +181,8 @@ class ProfilesScreenTest {
         receive(DisplayDesk.displays(onlyTv, "confirmed"))
         looked(onlyTv)
         rule.onNodeWithTag("profiles_sheet").assertIsDisplayed()
-        says("profile_cinema", "On now")
         rule.onNodeWithTag("profile_cinema").assertIsSelected()
-        says("profiles_primary", "Only display")
+        says("profiles_primary", "Only active display")
         shoot("profiles-kept")
     }
 

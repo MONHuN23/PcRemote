@@ -3,12 +3,8 @@ package com.pcremote.client.ui.power
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -82,55 +78,28 @@ internal fun PowerMenu(
         ) {
             PowerRows(actions, onPick)
             if (timer != null) {
-                Divider()
+                Rule()
                 timer()
             }
         }
     }
 }
 
-@Composable
-private fun Divider() =
-    Box(Modifier.padding(horizontal = 14.dp, vertical = 6.dp).fillMaxWidth().height(1.dp).background(CardEdge))
-
 /** The offered actions, the two that ask first under a line. Also the Power page of Controls. */
 @Composable
-internal fun PowerRows(actions: List<PowerAction>, onPick: (PowerAction) -> Unit) {
+internal fun PowerRows(actions: List<PowerAction>, onPick: (PowerAction) -> Unit, gap: Dp = 0.dp) {
     val quick = QUICK.filter { it.action in actions }
     val askFirst = ASK_FIRST.filter { it.action in actions }
-    Column {
+    Column(verticalArrangement = Arrangement.spacedBy(gap)) {
         quick.forEach { ActionRow(it, onPick) }
-        if (quick.isNotEmpty() && askFirst.isNotEmpty()) Divider()
+        if (quick.isNotEmpty() && askFirst.isNotEmpty()) Rule()
         askFirst.forEach { ActionRow(it, onPick) }
     }
 }
 
 @Composable
-private fun ActionRow(item: PowerItem, onPick: (PowerAction) -> Unit) =
-    MenuRow(item.label, item.detail, item.icon, "power_${item.action.name.lowercase()}") { onPick(item.action) }
-
-@Composable
-internal fun MenuRow(label: String, detail: String, icon: ImageVector, tag: String, click: () -> Unit) {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val focused by source.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(14.dp)
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp)
-            .background(if (pressed) Selected else Color.Transparent, shape)
-            .then(if (focused) Modifier.border(2.dp, AccentBlue, shape) else Modifier)
-            .clickable(source, indication = null, role = Role.Button, onClick = click)
-            .testTag(tag)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, Modifier.size(22.dp), TextPrimary)
-        Column {
-            Text(label, style = Action.copy(fontWeight = FontWeight.Medium))
-            Text(detail, color = TextSecondary, style = Detail)
-        }
-    }
-}
+private fun ActionRow(item: PowerItem, onPick: (PowerAction) -> Unit) = Entry(item.label, item.detail, item.icon,
+    "power_${item.action.name.lowercase()}", flat = true, end = null) { onPick(item.action) }
 
 /** Restart and Shut down ask first: they can't be undone from the phone. */
 @Composable

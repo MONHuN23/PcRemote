@@ -23,7 +23,7 @@ internal object Glyphs {
     val VolumeUp = glyph("Volume up", "M16 12h5M18.5 9.5v5", SPEAKER)
     val Keyboard = glyph("Keyboard", "M5 5.5h14a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5H5A2.5 2.5 0 0 1 2.5 16V8A2.5 2.5 0 0 1 5 5.5z" +
         "M6.5 9.5h.01M10 9.5h.01M13.5 9.5h.01M17.3 9.5h.01M6.5 12.5h.01M10 12.5h.01M13.5 12.5h.01M17.3 12.5h.01M9 15.5h6")
-    val Displays = glyph("Displays", "M5 4h14a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM12 16.5V20M8.5 20h7")
+    val Displays = glyph("Displays", box(2f, 3f, 20f, 14f, 2f) + "M8 21h8M12 21v-4")
     val Media = glyph("Media", circle(12f, 12f, 9f), "M10 8.5v7l5.5-3.5z")
     val Video = glyph("Video", "M5 4.5h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2zM8 21h8",
         "M10.3 8.3v5.4l4.4-2.7z")
@@ -47,18 +47,55 @@ internal object Glyphs {
     val ZoomOff = glyph("Zoom off", LENS + "M8.7 8.7l3.6 3.6M12.3 8.7l-3.6 3.6")
 
     val Controls = glyph("Controls", "M21 5h-7M10 5H3M21 12h-9M8 12H3M21 19h-5M12 19H3M14 3v4M8 10v4M16 17v4")
-    val Windows = glyph("Windows", "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM2 9h20M10 4v5")
+    val Windows = glyph("Windows", box(2f, 4f, 20f, 16f, 2f) + "M10 4v4M2 8h20M6 4v4")
     val Power = glyph("Power", "M12 3v8.5M7 6.3a8 8 0 1 0 10 0")
-    val Lock = glyph("Lock", "M7 10.5h10a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-5.5a2 2 0 0 1 2-2z" +
-        "M8 10.5V7.5a4 4 0 0 1 8 0v3")
-    val Sleep = glyph("Sleep", "M20 14.2A8.3 8.3 0 0 1 9.8 4a8.3 8.3 0 1 0 10.2 10.2z")
-    val Timer = glyph("Timer", circle(12f, 13.4f, 7.8f) + "M9.6 2.6h4.8M12 9.2v4.2l2.6 2")
-    val Restart = glyph("Restart", "M19.5 12.5a7.5 7.5 0 1 1-2.2-5.8L19.5 9M19.5 4.5V9H15")
+    val Lock = glyph("Lock", box(3f, 11f, 18f, 11f, 2f) + "M7 11V7a5 5 0 0 1 10 0v4")
+    val LockOpen = glyph("Lock open", box(3f, 11f, 18f, 11f, 2f) + "M7 11V7a5 5 0 0 1 9.9-1")
+    val Sleep = glyph("Sleep", "M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401")
+    val Timer = glyph("Timer", circle(12f, 14f, 8f) + "M10 2h4M12 14l3-3")
+    val Restart = glyph("Restart", "M3 12a9 9 0 0 1 9-9a9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9" +
+        "a9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5")
+    val ChevronRight = glyph("Chevron right", "M9 18l6-6-6-6")
+    val Check = glyph("Check", "M20 6L9 17l-5-5")
+    val Plus = glyph("Plus", "M5 12h14M12 5v14")
+    val Pencil = glyph("Pencil", "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622" +
+        "l4.353-1.32a2 2 0 0 0 .83-.497zM15 5l4 4")
+    val Trash = glyph("Trash", "M10 11v6M14 11v6M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2")
+    val Stack = glyph("Previous app", "M4 10c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h4c1.1 0 2 .9 2 2M10 16c-1.1 0-2-.9-2-2v-4c0-1.1.9-2 2-2h4" +
+        "c1.1 0 2 .9 2 2" + box(14f, 14f, 8f, 8f, 2f))
+    val Launch = glyph("Launch", "M7 7h10v10M7 17L17 7")
+    val Clock = glyph("Clock", circle(12f, 12f, 10f) + "M12 6v6l4 2")
+    val Cinema = glyph("Cinema", "M12.296 3.464l3.02 3.956M20.2 6L3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3z" +
+        "M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM6.18 5.276l3.1 3.899")
+    val Sun = glyph("Sun", circle(12f, 12f, 4f) + "M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2" +
+        "M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41")
+    val Star = glyph("Star", "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.12 2.12 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904" +
+        "l-3.736 3.638a2.12 2.12 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.12 2.12 0 0 0-1.973 0" +
+        "L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.12 2.12 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906" +
+        "l5.165-.755a2.12 2.12 0 0 0 1.597-1.16z")
+    val Settings = glyph("Settings", "M9.671 4.136a2.34 2.34 0 0 1 4.659 0a2.34 2.34 0 0 0 3.319 1.915a2.34 2.34 0 0 1 2.33 4.033" +
+        "a2.34 2.34 0 0 0 0 3.831a2.34 2.34 0 0 1-2.33 4.033a2.34 2.34 0 0 0-3.319 1.915a2.34 2.34 0 0 1-4.659 0" +
+        "a2.34 2.34 0 0 0-3.32-1.915a2.34 2.34 0 0 1-2.33-4.033a2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051" +
+        "a2.34 2.34 0 0 0 3.319-1.915" + circle(12f, 12f, 3f))
+    val Apps = glyph("Apps", box(3f, 3f, 7f, 7f, 1f) + box(14f, 3f, 7f, 7f, 1f) + box(14f, 14f, 7f, 7f, 1f) + box(3f, 14f, 7f, 7f, 1f))
+    val Layers = glyph("Layers", "M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9" +
+        "a1 1 0 0 0 0-1.83zM2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12" +
+        "M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17")
+    val Wifi = glyph("Wi-Fi", "M12 20h.01M2 8.82a15 15 0 0 1 20 0M5 12.859a10 10 0 0 1 14 0M8.5 16.429a5 5 0 0 1 7 0")
+
+    /** The PC's cursor: filled for the display map, an outline on the touchpad. */
+    const val POINTER = "M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435" +
+        "l-1.579 6.126a.5.5 0 0 1-.947.063z"
 
     private fun circle(x: Float, y: Float, r: Float) =
         "M${x - r} ${y}a$r $r 0 1 0 ${2 * r} 0a$r $r 0 1 0 ${-2 * r} 0"
 
-    private fun glyph(name: String, line: String = "", fill: String = "", width: Float = 1.9f): ImageVector {
+    /** A rounded rectangle. */
+    private fun box(x: Float, y: Float, w: Float, h: Float, r: Float) =
+        "M${x + r} ${y}h${w - 2 * r}a$r $r 0 0 1 $r ${r}v${h - 2 * r}a$r $r 0 0 1 ${-r} ${r}h${-(w - 2 * r)}" +
+            "a$r $r 0 0 1 ${-r} ${-r}v${-(h - 2 * r)}a$r $r 0 0 1 $r ${-r}z"
+
+    private fun glyph(name: String, line: String = "", fill: String = "", width: Float = 1.85f): ImageVector {
         val ink = SolidColor(Color.Black)
         return ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
             if (fill.isNotEmpty()) addPath(PathParser().parsePathString(fill).toNodes(), fill = ink)

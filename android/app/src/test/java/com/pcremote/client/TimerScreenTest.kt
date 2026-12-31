@@ -85,6 +85,12 @@ class TimerScreenTest {
     private fun target(tag: String) = rule.onNodeWithTag(tag).performScrollTo().assertIsDisplayed()
         .assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
 
+    /** Opens a field and picks one of its choices. */
+    private fun choose(field: String, choice: String) {
+        tap(field)
+        tap("${field}_$choice")
+    }
+
     private fun openTimer() {
         press("btn_controls")
         tap("controls_power")
@@ -99,9 +105,15 @@ class TimerScreenTest {
         rule.onNodeWithTag("controls_timer").performScrollTo().assertIsDisplayed()
         shoot("timer-power$size")
         tap("controls_timer")
-        for (tag in listOf("timer_action_sleep", "timer_action_shut_down", "timer_action_hibernate", "timer_preset_15_min",
-            "timer_preset_60_min", "timer_amount", "timer_unit_seconds", "timer_unit_hours", "timer_review")) target(tag)
-        rule.onNodeWithTag("timer_action_sleep").performScrollTo()
+        for (tag in listOf("timer_action", "timer_preset_15_min", "timer_preset_60_min", "timer_amount", "timer_unit",
+            "timer_review")) target(tag)
+        tap("timer_action")
+        for (tag in listOf("timer_action_shutdown", "timer_action_hibernate", "timer_action_sleep")) target(tag)
+        press("timer_action_sleep")
+        tap("timer_unit")
+        for (tag in listOf("timer_unit_seconds", "timer_unit_hours", "timer_unit_minutes")) target(tag)
+        press("timer_unit_minutes")
+        rule.onNodeWithTag("timer_action").performScrollTo()
         shoot("timer-form$size")
         rule.onNodeWithTag("timer_review").performScrollTo()
         shoot("timer-form-end$size")
@@ -134,8 +146,8 @@ class TimerScreenTest {
     @Test
     fun startingAsksFirstAndSendsWhatWasChosen() {
         openTimer()
-        tap("timer_action_shut_down")
-        tap("timer_unit_hours")
+        choose("timer_action", "shutdown")
+        choose("timer_unit", "hours")
         rule.onNodeWithTag("timer_amount").performScrollTo().performTextReplacement("0")
         rule.onNodeWithTag("timer_invalid", useUnmergedTree = true).assertExists()
         rule.onNodeWithTag("timer_review").performScrollTo().assertIsNotEnabled()
@@ -144,7 +156,8 @@ class TimerScreenTest {
         rule.onNodeWithTag("timer_invalid", useUnmergedTree = true).assertDoesNotExist()
         tap("timer_review")
         rule.onNodeWithTag("timer_start_dialog").assertIsDisplayed()
-        rule.onNodeWithText("The PC shuts down in 24 hours", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("24:00:00 from confirmation", substring = true).assertIsDisplayed()
+        rule.onAllNodesWithText("Shut down").onLast().assertIsDisplayed()
         press("timer_start_cancel")
         assertTrue(sent<TimerSetMessage>().isEmpty())
         tap("timer_preset_45_min")
@@ -162,7 +175,7 @@ class TimerScreenTest {
         press("btn_controls")
         tap("timer_edit")
         rule.onNodeWithTag("timer_replaces").assertIsDisplayed()
-        rule.onNodeWithTag("timer_action_shut_down").assertIsSelected()
+        rule.onNodeWithTag("timer_action").assertContentDescriptionEquals("Action, Shut down")
         rule.onNodeWithTag("timer_preset_30_min").assertIsSelected()
         shoot("timer-edit")
         tap("timer_discard")
@@ -243,7 +256,7 @@ class TimerScreenTest {
         }
         rule.waitForIdle()
         press("btn_controls")
-        rule.onNodeWithText("Lock, sleep, restart, shut down").assertIsDisplayed()
+        rule.onNodeWithTag("controls_power").assertTextEquals("Power")
         tap("controls_power")
         rule.onNodeWithTag("controls_timer").assertDoesNotExist()
         press("controls_close")
@@ -288,11 +301,11 @@ class TimerScreenTest {
     @Test
     fun rotationKeepsTheHalfFilledForm() {
         openTimer()
-        tap("timer_action_hibernate")
+        choose("timer_action", "hibernate")
         rule.onNodeWithTag("timer_amount").performScrollTo().performTextReplacement("7")
         controller.recreate()
         rule.waitForIdle()
-        rule.onNodeWithTag("timer_action_hibernate").performScrollTo().assertIsSelected()
+        rule.onNodeWithTag("timer_action").performScrollTo().assertContentDescriptionEquals("Action, Hibernate")
         rule.onNodeWithTag("timer_amount").performScrollTo().assertTextContains("7")
         assertTrue(sent<TimerSetMessage>().isEmpty())
     }

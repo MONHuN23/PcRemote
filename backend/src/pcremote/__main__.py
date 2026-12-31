@@ -9,6 +9,7 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from .app_icons import IconStore, sample_icon
 from .auth_throttle import AuthThrottle
 from .browser_tabs import DemoBrowserTabs
 from .config import (
@@ -29,7 +30,8 @@ from .media import DemoMediaProvider, MediaController, MediaProvider
 from .power import MockPower, PowerProvider
 from .server import PcRemoteServer
 from .tray import start_tray
-from .win32_files import pc_files
+from .win32_files import Win32Files, pc_files
+from .window_desk import MockWindows, WindowDesk
 
 log = logging.getLogger("pcremote")
 
@@ -41,7 +43,9 @@ PIN_OFF_WARNING = "PIN is off: any device on this network can control this PC."
 def build_input_backend(cfg: ServerConfig) -> InputBackend:
     """Mock controller for ``--dry-run``; otherwise the real Win32 ``SendInput`` one."""
     if cfg.dry_run:
-        return LoggingMockInputController()
+        mock = LoggingMockInputController()
+        mock.cursor = (640, 540)  # so that a phone has something to show
+        return mock
     from .win32_input import Win32InputController  # Windows-only ctypes setup
 
     return Win32InputController(cfg.mouse_mode)
@@ -145,6 +149,23 @@ def build_launcher(cfg: ServerConfig, power: PowerProvider | None) -> AppLaunche
         return None
 
 
+def build_window_desk(cfg: ServerConfig) -> tuple[WindowDesk | None, IconStore | None]:
+    """The foreground window and the programs' icons: samples for ``--dry-run``, else Win32."""
+    if cfg.dry_run:
+        return MockWindows(), IconStore(sample_icon)
+    files = pc_files(False)
+    if sys.platform != "win32" or not isinstance(files, Win32Files):
+        return None, None
+    from .win32_icons import icon_reader
+    from .win32_windows import Win32Windows
+
+    try:
+        return Win32Windows(files.description), IconStore(icon_reader())
+    except (AttributeError, OSError) as exc:
+        log.warning("window control unavailable: %s", exc)
+        return None, None
+
+
 async def run(
     cfg: ServerConfig,
     backend: InputBackend,
@@ -167,11 +188,12 @@ async def run(
 
         clipboard = WindowsClipboard()
     power = build_power_provider(cfg)
+    windows, icons = build_window_desk(cfg)
     server = PcRemoteServer(cfg, backend, focus_probe_factory=build_focus_probe_factory(cfg),
                             clipboard=clipboard, media=build_media_controller(cfg),
                             displays=build_display_provider(cfg),
                             power=power, throttle=AUTH_THROTTLE,
-                            launcher=build_launcher(cfg, power))
+                            launcher=build_launcher(cfg, power), icons=icons, windows=windows)
     await server.start()
     discovery = None
     tray = None

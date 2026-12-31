@@ -35,6 +35,7 @@
 | [backend/sleep-timer.md](backend/sleep-timer.md) | `sleep_timer.py`, `sleep_clock.py`, `timer_text.py`, `gui_timer.py` | M8.5 the PC's sleep timer: sleep, shut down or hibernate later (`timer_get` / `timer_set` / `timer_cancel` / `timer_state`) |
 | [backend/display-profiles.md](backend/display-profiles.md) | `display_profiles.py`, `display_geometry.py`, `display_setup.py`, `win32_display_targets.py` | M8.7 display profiles and displays that are off: Desktop, Cinema, All displays, Enable (`display_setup_get` / `display_profile_save` / `display_profile_delete` / `display_setup`) |
 | [backend/apps.md](backend/apps.md) | `apps.py`, `launcher.py`, `win32_launcher.py`, `win32_files.py`, `app_service.py`, `gui_apps.py` | M8.6 approved apps: the owner's list, permissions, and opening one from the phone (`apps_get` / `app_launch` / `apps_state` / `app_result`) |
+| [backend/windows-and-icons.md](backend/windows-and-icons.md) | `window_desk.py`, `win32_windows.py`, `app_icons.py`, `win32_icons.py`, `cursor_watch.py` | M8.9 the front window and moving it, app icons, and where the cursor is (`windows_get` / `window_move` / `icon_get` / `cursor_watch`) |
 | [backend/testing.md](backend/testing.md) | `backend/tests/test_*.py` | Mock-first test strategy, required test files and coverage checklist per milestone |
 | [backend/release.md](backend/release.md) | `.github/workflows/backend.yml`, `backend/packaging/pcremote_exe.py`, `backend/packaging/make_icon.py` | CI tests, PyInstaller `PcRemote.exe` build (windowed), and how to cut a GitHub Release (`v*` tag) |
 

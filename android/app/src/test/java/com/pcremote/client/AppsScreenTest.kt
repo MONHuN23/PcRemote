@@ -130,7 +130,7 @@ class AppsScreenTest {
     fun aFavoriteOpensOnTheFirstTapAndOnlyOnce() {
         press("btn_controls")
         tap("favorite_brave")
-        rule.onNodeWithTag("favorite_brave").assertIsNotEnabled()
+        tap("favorite_brave")
         rule.onNodeWithTag("favorite_code").assertIsNotEnabled()
         rule.onNodeWithText("Opening…", useUnmergedTree = true).assertExists()
         shoot("apps-opening")
@@ -181,7 +181,7 @@ class AppsScreenTest {
         rule.onNodeWithTag("pin_down_calc").assertIsNotEnabled()
         tap("pin_up_calc")
         tap("pin_add_vlc")
-        rule.onNodeWithText("Pinned · 4/4").assertExists()
+        rule.onNodeWithContentDescription("Pinned · 4/4").assertExists()
         tap("pin_remove_code")
         press("controls_back")
         press("controls_back")

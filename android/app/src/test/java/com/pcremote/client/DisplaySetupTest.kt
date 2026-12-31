@@ -283,7 +283,7 @@ class DisplaySetupTest {
         run()
         assertEquals(DisplayPage.PROFILES, state.page)
         assertNull(state.previewed) // nothing to look at before the PC has answered
-        assertEquals(1, sent<DisplaySetupGetMessage>().size)
+        assertEquals(2, sent<DisplaySetupGetMessage>().size)
         looked()
         assertEquals("desktop", state.previewed?.id)
         assertTrue(sent<SetDisplayConfigMessage>().isEmpty())

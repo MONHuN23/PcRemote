@@ -30,6 +30,7 @@ enum class KeyboardShortcut(
 
     // Single taps only. They act on whatever window is in front on the PC.
     PREVIOUS_APP("Previous app", KeyMessage("tab", listOf(KeyModifier.ALT))),
+    SHOW_DESKTOP("Show desktop", KeyMessage("d", listOf(KeyModifier.WIN))),
     MOVE_WINDOW_LEFT("Move window left", KeyMessage("left", listOf(KeyModifier.WIN, KeyModifier.SHIFT))),
     MOVE_WINDOW_RIGHT("Move window right", KeyMessage("right", listOf(KeyModifier.WIN, KeyModifier.SHIFT)));
 

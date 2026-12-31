@@ -1,6 +1,7 @@
 """Wire protocol v1: strict parsing/serialization (pure; no I/O, no Win32)."""
 from __future__ import annotations
 
+import base64
 import json
 import math
 import re
@@ -74,6 +75,9 @@ APP_RESULTS = frozenset({  # CONTEXT.md §6.5 item 10
     "focused", "opened", "started", "focus_denied", "multiple", "missing", "changed", "stale",
     "disabled", "locked", "admin", "busy", "failed", "unverified",
 })
+WINDOW_RESULTS = frozenset({  # CONTEXT.md §6.5 item 12
+    "ok", "no_window", "not_found", "failed", "busy"})
+MAX_ICON_BYTES = 48 * 1024  # one app icon as PNG
 JUMP_DETAILS = frozenset({"tab_activated", "focused", "window_only", "focus_denied", "cursor_only"})
 # Phone keyboard popup modes, least to most automatic (order matters: see focus_rules).
 KEYBOARD_POPUP_MODES = ("disabled", "manual", "smart")
@@ -329,7 +333,38 @@ class AppLaunchMessage:
     id: str
 
 
+@dataclass(frozen=True)
+class CursorWatchMessage:
+    """Report the PC's cursor position while ``on``: the phone shows it now."""
+
+    on: bool
+
+
+@dataclass(frozen=True)
+class WindowsGetMessage:
+    request_id: str
+
+
+@dataclass(frozen=True)
+class WindowMoveMessage:
+    """Move the foreground window to ``display_id``, or, with ``from_display_id``, the topmost
+    window of that display."""
+
+    request_id: str
+    display_id: str
+    from_display_id: str | None = None
+
+
+@dataclass(frozen=True)
+class IconGetMessage:
+    request_id: str
+    key: str  # an ``icon_key`` that this PC sent before
+
+
+DeskMessage = Union[WindowsGetMessage, WindowMoveMessage, IconGetMessage]
+
 ClientMessage = Union[
+    CursorWatchMessage, WindowsGetMessage, WindowMoveMessage, IconGetMessage,
     ClipboardGetMessage, ClipboardSetMessage,
     AuthMessage, MoveMessage, ClickMessage, MouseButtonMessage, ScrollMessage,
     TextMessage, KeyMessage, MediaMessage, ConfigMessage, PingMessage,
@@ -357,6 +392,8 @@ class AuthOkMessage:
     timer: tuple[str, ...] | None = None  # what the sleep timer offers; None: no timer here
     apps: bool | None = None  # may this phone open the approved apps; None: not here
     display_setup: bool = False  # displays that are off and profiles are offered (M8.7)
+    windows: bool = False  # the foreground window can be shown and moved
+    cursor: bool = False  # the cursor's position can be watched
 
 
 @dataclass(frozen=True)
@@ -602,6 +639,8 @@ class AppInfo:
     icon: str
     pin: bool
     running: bool | None = None
+    icon_key: str | None = None  # the program's own icon, for ``icon_get``
+    display_id: str | None = None  # the display with its only window
 
 
 @dataclass(frozen=True)
@@ -618,7 +657,39 @@ class AppResultMessage:
     result: str  # one of APP_RESULTS
 
 
+@dataclass(frozen=True)
+class CursorMessage:
+    """Physical pixels of the virtual desktop, like the places in ``displays``."""
+
+    x: int
+    y: int
+
+
+@dataclass(frozen=True)
+class WindowInfo:
+    """All that a phone learns about the foreground window: the program, never its title."""
+
+    name: str
+    display_id: str | None = None
+    icon_key: str | None = None
+
+
+@dataclass(frozen=True)
+class WindowsStateMessage:
+    request_id: str
+    window: WindowInfo | None = None  # None: the desktop or nothing is in front
+    result: str | None = None  # one of WINDOW_RESULTS, for a move
+
+
+@dataclass(frozen=True)
+class IconMessage:
+    request_id: str
+    key: str
+    png: bytes | None = field(default=None, repr=False)  # None: not known (any more)
+
+
 ServerMessage = Union[
+    CursorMessage, WindowsStateMessage, IconMessage,
     AppsStateMessage, AppResultMessage, DisplaySetupMessage,
     DisplayChangePendingMessage, PowerResultMessage, LockStateMessage, TimerStateMessage,
     ClipboardResultMessage,
@@ -984,6 +1055,28 @@ def _app(d: dict[str, Any]) -> AppsGetMessage | AppLaunchMessage:
     raise _invalid("Invalid app payload")
 
 
+def _desk(d: dict[str, Any]) -> DeskMessage:
+    """Exact field sets, as for the apps."""
+    rid = _request_id(d)
+    extra = set(d) - {"type", "request_id"}
+    kind = d["type"]
+    if kind == "windows_get" and not extra:
+        return WindowsGetMessage(rid)
+    if kind == "window_move" and "display_id" in extra and extra <= {"display_id", "from_display_id"}:
+        return WindowMoveMessage(rid, _display_id(d, "display_id"),
+                                 _display_id(d, "from_display_id") if "from_display_id" in d else None)
+    key = d.get("key")
+    if kind == "icon_get" and extra == {"key"} and isinstance(key, str) and re.fullmatch(r"[0-9a-f]{1,64}", key):
+        return IconGetMessage(rid, key)
+    raise _invalid("Invalid window payload")
+
+
+def _cursor_watch(d: dict[str, Any]) -> CursorWatchMessage:
+    if "on" not in d:
+        raise _invalid("Missing field: 'on'")
+    return CursorWatchMessage(_bool(d, "on", False))
+
+
 _PARSERS: dict[str, Callable[[dict[str, Any]], ClientMessage]] = {
     "clipboard_get": _clipboard, "clipboard_set": _clipboard,
     "auth": _p_auth, "move": _p_move, "click": _p_click,
@@ -997,6 +1090,7 @@ _PARSERS: dict[str, Callable[[dict[str, Any]], ClientMessage]] = {
     "focus_display": _p_focus_display, "rename_display": _p_rename_display,
     "timer_get": _timer, "timer_set": _timer, "timer_cancel": _timer,
     "apps_get": _app, "app_launch": _app,
+    "windows_get": _desk, "window_move": _desk, "icon_get": _desk, "cursor_watch": _cursor_watch,
     "display_setup_get": _display_setup, "display_profile_save": _display_setup,
     "display_profile_delete": _display_setup,
     "power": lambda d: PowerMessage(_choice(d, "action", POWER_ACTIONS, "power action")),
@@ -1035,6 +1129,10 @@ def _dumps(obj: dict[str, Any]) -> str:
     text = json.dumps(obj, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     # Half an emoji (a title cut in the middle) can't be sent as UTF-8: it becomes "?".
     return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _no_nones(d: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in d.items() if v is not None}
 
 
 def _seconds(v: float | None) -> float | None:
@@ -1086,7 +1184,18 @@ def serialize_server_message(msg: ServerMessage) -> str:
                        **({"power": list(msg.power)} if msg.power else {}),
                        **({"timer": list(msg.timer)} if msg.timer is not None else {}),
                        **({"apps": msg.apps} if msg.apps is not None else {}),
-                       **({"display_setup": True} if msg.display_setup else {})})
+                       **({"display_setup": True} if msg.display_setup else {}),
+                       **({"windows": True} if msg.windows else {}),
+                       **({"cursor": True} if msg.cursor else {})})
+    if isinstance(msg, CursorMessage):
+        return _dumps({"type": "cursor", "x": msg.x, "y": msg.y})
+    if isinstance(msg, WindowsStateMessage):
+        return _dumps({"type": "windows_state", "request_id": msg.request_id,
+                       "window": None if msg.window is None else _no_nones(asdict(msg.window)),
+                       **({"result": msg.result} if msg.result is not None else {})})
+    if isinstance(msg, IconMessage):
+        return _dumps({"type": "icon", "request_id": msg.request_id, "key": msg.key,
+                       "png": None if msg.png is None else base64.b64encode(msg.png).decode("ascii")})
     if isinstance(msg, ClipboardResultMessage):
         payload = {"type": "clipboard_result", "request_id": msg.request_id, "result": msg.result}
         if msg.result == "ok" and msg.text is not None:
@@ -1136,7 +1245,9 @@ def serialize_server_message(msg: ServerMessage) -> str:
             **({"request_id": msg.request_id} if msg.request_id is not None else {}),
             "allowed": msg.allowed,
             "apps": [{"id": a.id, "name": a.name, "icon": a.icon, "pin": a.pin,
-                      **({"running": a.running} if a.running is not None else {})} for a in msg.apps]})
+                      **({"running": a.running} if a.running is not None else {}),
+                      **({"icon_key": a.icon_key} if a.icon_key is not None else {}),
+                      **({"display_id": a.display_id} if a.display_id is not None else {})} for a in msg.apps]})
     if isinstance(msg, AppResultMessage):
         return _dumps({"type": "app_result", **asdict(msg)})
     if isinstance(msg, DisplaySetupMessage):
@@ -1254,6 +1365,12 @@ def serialize_client_message(msg: ClientMessage) -> str:
     if isinstance(msg, DisplayProfileSaveMessage):
         return _dumps({"type": "display_profile_save",
                        **{k: v for k, v in asdict(msg).items() if v is not None}})
+    if isinstance(msg, CursorWatchMessage):
+        return _dumps({"type": "cursor_watch", "on": msg.on})
+    if isinstance(msg, (WindowsGetMessage, WindowMoveMessage, IconGetMessage)):
+        kind = {WindowsGetMessage: "windows_get", WindowMoveMessage: "window_move",
+                IconGetMessage: "icon_get"}[type(msg)]
+        return _dumps({"type": kind, **_no_nones(asdict(msg))})
     raise TypeError(f"Not a client message: {type(msg).__name__}")
 
 
@@ -1272,7 +1389,18 @@ def parse_server_message(raw: str) -> ServerMessage:
         if t == "auth_ok":
             return AuthOkMessage(d["session_id"], d.get("clipboard_text") is True, tuple(d.get("power", ())),
                                  tuple(d["timer"]) if "timer" in d else None, d.get("apps"),
-                                 d.get("display_setup") is True)
+                                 d.get("display_setup") is True, d.get("windows") is True,
+                                 d.get("cursor") is True)
+        if t == "cursor":
+            return CursorMessage(d["x"], d["y"])
+        if t == "windows_state":
+            if d.get("result") is not None and d["result"] not in WINDOW_RESULTS:
+                raise _invalid("Invalid result")
+            return WindowsStateMessage(
+                _request_id(d), None if d["window"] is None else WindowInfo(**d["window"]), d.get("result"))
+        if t == "icon":
+            return IconMessage(_request_id(d), d["key"],
+                               None if d["png"] is None else base64.b64decode(d["png"], validate=True))
         if t == "clipboard_result":
             result = d["result"]
             if result not in ("ok", "disabled", "empty", "not_text", "too_large", "busy", "failed"):

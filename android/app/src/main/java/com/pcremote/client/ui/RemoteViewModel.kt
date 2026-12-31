@@ -2,6 +2,7 @@ package com.pcremote.client.ui
 
 import com.pcremote.client.data.KeyboardShortcut
 import com.pcremote.client.data.GesturePreferences
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -55,6 +56,9 @@ import com.pcremote.client.protocol.RenameDisplayMessage
 import com.pcremote.client.protocol.SetAppVolumeMessage
 import com.pcremote.client.protocol.SetBrightnessMessage
 import com.pcremote.client.protocol.AppInfo
+import com.pcremote.client.protocol.CursorMessage
+import com.pcremote.client.protocol.IconMessage
+import com.pcremote.client.protocol.WindowsStateMessage
 import com.pcremote.client.protocol.AppResultMessage
 import com.pcremote.client.protocol.AppsStateMessage
 import com.pcremote.client.protocol.TimerAction
@@ -69,6 +73,9 @@ import com.pcremote.client.ui.display.DisplaySetupState
 import com.pcremote.client.ui.power.PowerStage
 import com.pcremote.client.ui.apps.AppsLink
 import com.pcremote.client.ui.apps.AppsUiState
+import com.pcremote.client.ui.apps.PictureLink
+import com.pcremote.client.ui.windows.DeskLink
+import com.pcremote.client.ui.windows.DeskUiState
 import com.pcremote.client.ui.timer.PcTimer
 import com.pcremote.client.ui.timer.TimerLink
 import com.pcremote.client.ui.timer.TimerUiState
@@ -80,6 +87,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -211,6 +220,8 @@ data class UiState(
     val hapticsEnabled: Boolean = true,
     val focusVideoForFullscreen: Boolean = false,
     val lastButton: LastButton = LastButton.DOUBLE_CLICK,
+    val autoEnter: Boolean = true,
+    val livePreview: Boolean = true,
     /** This phone switched the Windows magnifier on. */
     val zoomed: Boolean = false,
     val isConnectionSheetOpen: Boolean = false,
@@ -229,6 +240,9 @@ data class UiState(
     val power: PowerUiState = PowerUiState(),
     val timer: TimerUiState = TimerUiState(),
     val apps: AppsUiState = AppsUiState(),
+    val desk: DeskUiState = DeskUiState(),
+    /** The programs' own icons, by the key the PC gave them. */
+    val pictures: Map<String, ImageBitmap> = emptyMap(),
     /** Bumped each time the PC reports a focused text field: re-shows the soft keyboard. */
     val previewEpoch: Int = 0,
     val keyboardFocusRequest: Int = 0,
@@ -294,7 +308,24 @@ class RemoteViewModel(
         update = { apps -> _uiState.update { it.copy(apps = apps) } },
         // The Controls panel shows it until the next try.
         failed = { if (!_uiState.value.isControlsSheetOpen) _videoFeedback.tryEmit(it) },
+        opened = { app, display ->
+            _uiState.value.displays.displays.find { it.id == display }?.let { deskLink.place(app, it) }
+        },
     )
+
+    private val pictureLink = PictureLink(
+        { sendTransportMessage(it) }, { _uiState.value.pictures },
+        update = { pictures -> _uiState.update { it.copy(pictures = pictures) } },
+    )
+
+    private val deskLink = DeskLink(
+        viewModelScope, { sendTransportMessage(it) }, { _uiState.value.desk },
+        update = { desk -> _uiState.update { it.copy(desk = desk) } },
+        notify = { _videoFeedback.tryEmit(it) }, pictures = { pictureLink.need(listOfNotNull(it)) },
+    )
+
+    /** The PC's cursor while a finger is on the touchpad or the display map is open. */
+    val cursor: StateFlow<CursorMessage?> get() = deskLink.cursor
 
     private val displaySetupLink = DisplaySetupLink(
         viewModelScope, { sendTransportMessage(it) }, { _uiState.value.displaySetup },
@@ -381,6 +412,16 @@ class RemoteViewModel(
         viewModelScope.launch { settingsStore.saveLastButton(button) }
     }
 
+    fun setAutoEnter(enabled: Boolean) {
+        _uiState.update { it.copy(autoEnter = enabled) }
+        viewModelScope.launch { settingsStore.saveAutoEnter(enabled) }
+    }
+
+    fun setLivePreview(enabled: Boolean) {
+        _uiState.update { it.copy(livePreview = enabled) }
+        viewModelScope.launch { settingsStore.saveLivePreview(enabled) }
+    }
+
     fun setMediaVolumeTarget(target: MediaVolumeTarget) {
         _uiState.update { it.copy(mediaVolumeTarget = target) }
         viewModelScope.launch { settingsStore.saveMediaVolumeTarget(target) }
@@ -402,6 +443,13 @@ class RemoteViewModel(
         observeSettings()
         observeConnectionState()
         observeIncomingMessages()
+        viewModelScope.launch {
+            _uiState.map { it.isControlsSheetOpen && it.controlsPage == ControlsPage.WINDOWS }.distinctUntilChanged()
+                .collect(deskLink::shown)
+        }
+        viewModelScope.launch {
+            _uiState.map { it.isDisplaySheetOpen }.distinctUntilChanged().collect(deskLink::map)
+        }
     }
 
     private fun observeSettings() {
@@ -423,6 +471,8 @@ class RemoteViewModel(
                         dragLockEnabled = settings.dragLockEnabled,
                         mediaVolumeTarget = settings.mediaVolumeTarget,
                         lastButton = settings.lastButton,
+                        autoEnter = settings.autoEnter,
+                        livePreview = settings.livePreview,
                         localHost = settings.lastHost?.takeUnless { it.isBlank() || isRemoteAddress(it) },
                         localPort = settings.lastPort,
                         remote = settings.remote,
@@ -579,7 +629,9 @@ class RemoteViewModel(
                 }
                 if (changed) {
                     timerLink.sessionChanged(connected)
+                    pictureLink.sessionChanged()
                     appsLink.sessionChanged(connected)
+                    deskLink.sessionChanged(connected)
                     displaySetupLink.sessionChanged(connected, _uiState.value.isDisplaySheetOpen)
                     showPins()
                 }
@@ -681,6 +733,16 @@ class RemoteViewModel(
                 }
                 if (msg is AppsStateMessage) {
                     appsLink.onState(msg)
+                    pictureLink.need(_uiState.value.apps.apps.mapNotNull { it.iconKey })
+                }
+                if (msg is IconMessage) {
+                    pictureLink.onIcon(msg)
+                }
+                if (msg is CursorMessage) {
+                    deskLink.onCursor(msg)
+                }
+                if (msg is WindowsStateMessage) {
+                    deskLink.onState(msg)
                 }
                 if (msg is AppResultMessage) {
                     appsLink.onResult(msg)
@@ -963,6 +1025,8 @@ class RemoteViewModel(
                 isConnectionSheetOpen = false, power = it.power.closed())
         }
         appsLink.shown() // the favorites are on the first page
+        // Whether there is a Cinema profile to offer. Once is enough: the Displays panel asks again.
+        if (!_uiState.value.displaySetup.ready && !_uiState.value.displaySetup.loading) displaySetupLink.refresh()
     }
 
     fun closeControls() {
@@ -992,9 +1056,10 @@ class RemoteViewModel(
 
     // -- approved apps -------------------------------------------------------------------
 
-    fun openApp(app: AppInfo) {
+    /** [display]: where its window should go; null leaves it where it opens. */
+    fun openApp(app: AppInfo, display: String? = null) {
         resetPad?.invoke(false) // a drag must not go on in the window that comes forward
-        appsLink.open(app)
+        appsLink.open(app, display)
     }
 
     fun refreshApps() = appsLink.shown()
@@ -1016,6 +1081,22 @@ class RemoteViewModel(
         val pins = pcName?.let { latestSettings.favorites[it] }.orEmpty()
         _uiState.update { it.copy(apps = it.apps.copy(pins = pins)) }
     }
+
+    // -- windows -------------------------------------------------------------------------
+
+    /** A shortcut for the window in front, such as Previous app. */
+    fun windowKey(message: KeyMessage, session: String?): Boolean {
+        resetPad?.invoke(true)
+        return sendTransportMessage(message, session).also { if (it) deskLink.changed() }
+    }
+
+    fun moveWindow(to: DisplayInfo, from: DisplayInfo?) {
+        resetPad?.invoke(false)
+        deskLink.move(to, from)
+    }
+
+    /** A finger is on the touchpad, or the last one has just left it. */
+    fun padTouched(active: Boolean) = deskLink.touching(active)
 
     // -- sleep timer ---------------------------------------------------------------------
 
@@ -1060,9 +1141,18 @@ class RemoteViewModel(
     }
 
     /** Back to the desk: shows the saved Desktop profile, which the user then tries. */
-    fun openDesktopFromControls() {
+    fun openDesktopFromControls() = openProfileFromControls(DisplayProfile.DESKTOP)
+
+    /** Shows what a profile would do. Nothing changes before the user tries it. */
+    fun openProfileFromControls(id: String) {
         openDisplaysFromControls()
-        openDisplayProfiles(DisplayProfile.DESKTOP)
+        openDisplayProfiles(id)
+    }
+
+    /** From the Displays panel. */
+    fun openWindows() {
+        openControls()
+        if (_uiState.value.isControlsSheetOpen) showControlsPage(ControlsPage.WINDOWS)
     }
 
     fun openSettingsFromControls() {

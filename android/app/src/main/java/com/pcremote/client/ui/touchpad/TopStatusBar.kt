@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.power.PowerStage
@@ -73,7 +74,7 @@ private fun HeaderButton(name: String, icon: ImageVector, open: Boolean, modifie
             .semantics { contentDescription = name; selected = open },
         Alignment.Center,
     ) {
-        Icon(icon, null, Modifier.size(22.dp), if (open) OnSelectedBlue else TextPrimary)
+        Icon(icon, null, Modifier.size(24.dp), if (open) OnSelectedBlue else TextPrimary)
     }
 }
 
@@ -87,9 +88,11 @@ private fun PcStatus(
         .clickable(role = Role.Button, onClick = onClick)
         .semantics { contentDescription = listOfNotNull(status, host).joinToString(", ") }
         .padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
+        val nameSize = if (maxWidth < 130.dp) 14.sp else 16.sp
         val showHost = host != null && LocalDensity.current.fontScale <= 1.3f
         if (showHost || measure(status) + 12.dp <= maxWidth) Column {
-            if (showHost) Text(host.orEmpty(), style = Action.copy(lineHeight = Control.lineHeight, fontWeight = FontWeight.SemiBold),
+            if (showHost) Text(host.orEmpty(), style = Action.copy(fontSize = nameSize,
+                lineHeight = Control.lineHeight, fontWeight = FontWeight.SemiBold),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             ConnectionStatus(state, status, singleLine = true, color = if (power != null) StatusConnectingColor else null)
         } else Icon(if (power != null) Glyphs.Power else when (state) {
@@ -125,7 +128,7 @@ private fun DisplaysButton(displays: DisplayUiState, open: Boolean, onClick: () 
         Arrangement.spacedBy(if (lock != null) 4.dp else 7.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
     ) {
         Icon(if (lock != null) Icons.Default.Lock else Glyphs.Displays, null,
-            Modifier.size(if (lock != null) 20.dp else 22.dp), ink)
+            Modifier.size(if (lock != null) 20.dp else 24.dp), ink)
         if (name != null) Text(name, Modifier.testTag("displays_chip_label"), ink, style = Compact, maxLines = 1,
             overflow = TextOverflow.Ellipsis)
         else if (lock == null && count > 0) Text("$count", Modifier.testTag("displays_count"), ink, style = Control,

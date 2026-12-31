@@ -1,10 +1,15 @@
 package com.pcremote.client
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.pcremote.client.data.KeyboardShortcut
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.protocol.ClientMessage
+import com.pcremote.client.protocol.DeskWindow
 import com.pcremote.client.protocol.DisplayInfo
 import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.KeyModifier
@@ -14,6 +19,8 @@ import com.pcremote.client.ui.display.DisplaySheet
 import com.pcremote.client.ui.keyboard.KeyboardSheet
 import com.pcremote.client.ui.theme.PcRemoteTheme
 import com.pcremote.client.ui.touchpad.TouchpadScreen
+import com.pcremote.client.ui.windows.DeskUiState
+import com.pcremote.client.ui.windows.WindowsPanel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Rule
@@ -35,10 +42,14 @@ class WindowRecoveryTest {
     private val moveRight = KeyMessage("right", listOf(KeyModifier.WIN, KeyModifier.SHIFT))
     private val keys = mutableListOf<ClientMessage>()
 
-    private fun sheet(vararg displays: DisplayInfo) = rule.setContent {
+    private val moves = mutableListOf<Pair<String, String?>>()
+
+    private fun windows(vararg displays: DisplayInfo, state: DeskUiState = DeskUiState()) = rule.setContent {
         PcRemoteTheme {
-            DisplaySheet(DisplayUiState(available = true, displays = displays.toList()), false, { true },
-                { _, _ -> true }, { _, _ -> }, {}, onKey = { keys.add(it) })
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                WindowsPanel(state, DisplayUiState(available = true, displays = displays.toList()), false, { keys.add(it) },
+                    { to, from -> moves.add(to.id to from?.id) }, {})
+            }
         }
     }
 
@@ -80,22 +91,55 @@ class WindowRecoveryTest {
     }
 
     @Test
-    fun displaysCardMovesTheFrontWindow() {
-        sheet(desk, tv)
-        rule.onNodeWithTag("display_move_window_left").performScrollTo().performClick()
-        rule.onNodeWithTag("display_move_window_right").performScrollTo().performClick()
-        assertEquals(listOf<ClientMessage>(moveLeft, moveRight), keys)
-        rule.onNodeWithText("Disconnect from desktop").assertExists()
-        rule.onNodeWithTag("display_setup_hint").assertTextContains("not a screen's power", substring = true)
+    fun anOlderPcStillGetsTheKeys() {
+        windows(desk, tv)
+        for (tag in listOf("previous_app", "show_desktop", "move_window_left", "move_window_right")) {
+            rule.onNodeWithTag("controls_$tag").performScrollTo().performClick()
+        }
+        assertEquals(listOf<ClientMessage>(previous, KeyMessage("d", listOf(KeyModifier.WIN)), moveLeft, moveRight), keys)
+        // It can't say which window that is.
+        rule.onNodeWithTag("windows_front").assertDoesNotExist()
+        rule.onNodeWithTag("windows_to_a-2").assertDoesNotExist()
+        rule.onNodeWithTag("windows_recover").assertDoesNotExist()
     }
 
     @Test
-    fun oneScreenKeepsExtendAllButNothingToMoveOrDisconnect() {
-        sheet(desk)
-        rule.onNodeWithTag("display_extend_all").assertExists()
-        rule.onNodeWithTag("display_setup_hint").assertExists()
-        rule.onNodeWithTag("display_disable").assertDoesNotExist()
-        rule.onNodeWithTag("display_move_window_left").assertDoesNotExist()
+    fun theWindowInFrontGoesToTheOtherDisplay() {
+        windows(desk, tv, state = DeskUiState(true, DeskWindow("Brave", "a-1"), loaded = true))
+        rule.onNodeWithTag("windows_front").assertTextContains("Brave").assertTextContains("Desk")
+        rule.onNodeWithTag("windows_to_a-1").performScrollTo().assertIsNotEnabled()
+        rule.onNodeWithTag("windows_to_a-2").performScrollTo().assertIsEnabled().performClick()
+        rule.onNodeWithTag("windows_recover").performScrollTo().performClick()
+        assertEquals(listOf("a-2" to null, "a-1" to "a-2"), moves)
+    }
+
+    @Test
+    fun theEmptyDesktopHasNothingToMove() {
+        windows(desk, tv.copy(name = "HDTV-Scaler"), state = DeskUiState(true, null, loaded = true))
+        rule.onNodeWithTag("windows_front").assertTextContains("Desktop")
+        rule.onNodeWithTag("windows_to_a-2").performScrollTo().assertIsNotEnabled()
+        rule.onNodeWithTag("windows_recover").assertDoesNotExist()
+    }
+
+    @Test
+    fun oneScreenHasNowhereToMoveAWindowTo() {
+        windows(desk, state = DeskUiState(true, DeskWindow("Brave", "a-1"), loaded = true))
+        rule.onNodeWithTag("controls_move_window_left").performScrollTo().assertIsNotEnabled()
+        rule.onNodeWithTag("windows_to_a-1").performScrollTo().assertIsNotEnabled()
+        rule.onNodeWithTag("controls_show_desktop").performScrollTo().assertIsEnabled()
+    }
+
+    @Test
+    fun oneScreenKeepsExtendButNothingToDisconnect() {
+        rule.setContent {
+            PcRemoteTheme {
+                DisplaySheet(DisplayUiState(available = true, displays = listOf(desk)), false, { true }, { _, _ -> true }, { _, _ -> }, {})
+            }
+        }
+        rule.onNodeWithTag("display_extend_all").performScrollTo().assertIsEnabled()
+        rule.onNodeWithTag("display_setup_hint").assertTextContains("Panel power is unchanged", substring = true)
+        rule.onNodeWithTag("display_only").assertIsNotEnabled()
+        rule.onNodeWithTag("display_disable").assertIsNotEnabled()
     }
 
     @Test

@@ -31,6 +31,8 @@ Pure Kotlin class (zero Compose imports) converting raw Android pointer events i
 
 * Fills the space between the 48 dp header and the controls. At 360 × 800 dp with playback visible the pad is 584 dp tall. Opening Keyboard, Media, Displays or Controls removes the dock and playback row. The exposed pad stays usable.
 * Uses `Modifier.pointerInput` with `awaitPointerEventScope`, iterating `change.historical` first and calling `change.consume()`.
+* Ends 8 dp above an open panel (`LocalPanelCover` in `ui/Panel.kt`), so its frame and label stay in sight. On its side the panel leaves room beside it, and the pad keeps its height.
+* While a finger is down, an arrow shows where the PC's cursor is (M8.9): the whole pad stands for the display that the cursor is on (`ui/display/PcPointer.kt`). It fades after the finger lifts. It is only a picture and changes no gesture. The PC is asked for the place (`cursor_watch`) only then and while the display map is open.
 * Applies `Modifier.systemGestureExclusion()` on side edges so near-edge pointer drags don't trigger Android's system Back gesture.
 * Shows the PC name over its connection status. Tap either line to open **Connect to PC**.
 

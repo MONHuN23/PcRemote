@@ -2,8 +2,10 @@ package com.pcremote.client
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
@@ -29,17 +31,19 @@ class ShortcutSettingsTest {
         var cancelled = false
         rule.setContent {
             PcRemoteTheme {
-                ShortcutSettings(KeyboardShortcut.defaults, { saved += it }, { cancelled = true })
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    ShortcutSettings(KeyboardShortcut.defaults, { saved += it }, { cancelled = true })
+                }
             }
         }
         fun button(label: String) = rule.onNodeWithContentDescription(label).performScrollTo()
-        button("Move Left arrow earlier").assertIsNotEnabled()
-        button("Move Esc later").assertIsNotEnabled()
+        button("Move Left arrow up").assertIsNotEnabled()
+        button("Move Esc down").assertIsNotEnabled()
         button("Add Up arrow").assertIsNotEnabled()
-        button("Move Right arrow earlier").performClick()
+        button("Move Right arrow up").performClick()
         button("Remove Copy").performClick()
         button("Add Copy").performClick()
-        button("Move Copy later").assertIsNotEnabled()
+        button("Move Copy down").assertIsNotEnabled()
         rule.onNodeWithText("Restore defaults").performScrollTo().performClick()
         for (shortcut in KeyboardShortcut.defaults) button("Remove ${shortcut.spokenLabel}").performClick()
         rule.onNodeWithText("Only PC edit will appear.").assertExists()

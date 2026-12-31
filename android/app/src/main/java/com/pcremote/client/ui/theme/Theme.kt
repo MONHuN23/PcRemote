@@ -44,12 +44,26 @@ val CardSurface = Color(0xFF1B212D)
 /** A card's edge, and the empty part of a slider. */
 val CardEdge = Color(0xFF323B4E)
 val SegmentSurface = Color(0xFF0C0F16)
-val WarningColor = Color(0xFFD8AD65)
-val NoteSurface = Color(0xFF29241B)
+val WarningColor = Color(0xFFF5BE68)
+val NoteSurface = Color(0xFF2B261F)
 val OnSelectedBlue = Color(0xFFC6DEFF)
-val SelectedBorder = Color(0xFF385B83)
+val SelectedBorder = Color(0xFF446C97)
 val BrightnessDivider = Color(0xFF35445A)
 val DisplayDetailText = Color(0xFFA9B6CA)
+/** The icon in front of a row. */
+val ItemIcon = Color(0xFF91BFF6)
+val FieldSurface = Color(0xFF10151E)
+val FieldLine = Color(0xFF53617A)
+val SwitchOff = Color(0xFF424E62)
+val SwitchThumb = Color(0xFFC0CCDF)
+/** Amber words on [NoteSurface]. */
+val NoteText = Color(0xFFF4C884)
+val MapSurface = Color(0xFF0E1219)
+val MapDisplay = Color(0xFF242E3F)
+val MapEdge = Color(0xFF49566B)
+val ToastSurface = Color(0xFF293E5B)
+val ToastEdge = Color(0xFF3C597A)
+val ToastText = Color(0xFFE3EFFF)
 val StatusNoteBlue = Color(0xFF8FC2FF)
 val GrabHandle = Color(0xFF586579)
 val TransferBorder = Color(0xFF3A4965)
@@ -62,13 +76,15 @@ val Title = type(24, 32, FontWeight.Bold).copy(letterSpacing = (-0.3).sp)
 /** What plays, in the Media panel. */
 val Headline = type(20, 26, FontWeight.SemiBold)
 val Section = type(17, 24, FontWeight.SemiBold)
-val Body = type(16, 22)
+val Body = type(15, 20, FontWeight.Medium)
+/** What is typed or chosen. */
+val Field = type(16, 22)
 val Action = Body
 val Detail = type(13, 18)
 val Control = type(15, 20, FontWeight.Medium)
 val CardTitle = type(14, 20, FontWeight.SemiBold)
 val Compact = type(13, 18, FontWeight.Medium)
-val Category = type(12, 16, FontWeight.SemiBold)
+val Category = type(12, 16, FontWeight.SemiBold).copy(letterSpacing = .7.sp)
 
 private val PcRemoteDarkColorScheme = darkColorScheme(
     primary = AccentBlue,

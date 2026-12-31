@@ -161,7 +161,6 @@ internal fun LastButtonTile(
     kind: LastButton,
     zoomed: Boolean,
     modifier: Modifier = Modifier,
-    outlined: Boolean = false,
     click: () -> Unit,
 ) {
     val source = remember { MutableInteractionSource() }
@@ -172,10 +171,9 @@ internal fun LastButtonTile(
         LastButton.ZOOM -> "Zoom 2×"
         LastButton.CONTROLS -> "Controls"
     }
-    val lit = pressed || outlined || (zoom && zoomed)
+    val lit = pressed || (zoom && zoomed)
     Box(
         modifier.size(48.dp, 56.dp).clip(controlShape).background(if (lit) Selected else ControlSurface)
-            .then(if (outlined) Modifier.border(2.dp, AccentBlue, controlShape) else Modifier)
             .testTag(when (kind) {
                 LastButton.DOUBLE_CLICK -> "double_click"
                 LastButton.ZOOM -> "zoom_2x"
@@ -190,19 +188,5 @@ internal fun LastButtonTile(
     ) {
         Icon(kind.icon, null, Modifier.size(24.dp),
             if (lit) OnSelectedBlue else TextPrimary)
-    }
-}
-
-/** The row as it looks on the touchpad, for Settings. Nothing in it can be pressed. */
-@Composable
-internal fun QuickRowPreview(lastButton: LastButton, modifier: Modifier = Modifier) {
-    val sample = MediaSessionInfo("preview", "Preview", status = "playing", canPlayPause = true, canSeek = true, canJump = true)
-    Box(modifier.focusProperties { canFocus = false }.pointerInput(Unit) {
-        awaitPointerEventScope {
-            while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-        }
-    }.clearAndSetSemantics { testTag = "quick_preview" }) {
-        QuickRow(MediaUiState(available = true, loading = false, sessions = listOf(sample), target = sample.id), sample,
-            false, { _, _ -> }, {}, {}, {}) { LastButtonTile(lastButton, zoomed = false, outlined = true) {} }
     }
 }

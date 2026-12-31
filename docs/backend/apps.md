@@ -13,6 +13,8 @@ The phone opens programs that the owner approved on the PC, or brings their wind
 | `AppService` | `app_service.py` | Who may see and open what; the same request is never carried out twice |
 | `AppsPage`, `AppEditor` | `gui_apps.py` | The owner's page ([desktop.md](desktop.md)). `SubPage` in `gui_page.py` is shared with the Tailscale page |
 
+`apps_state` also carries the program's own icon as a key and the display of its window ([windows-and-icons.md](windows-and-icons.md)).
+
 ## What can be approved
 
 Up to 12 entries: an `.exe` on a fixed drive, or the built-in **Sound settings** target. An optional working directory. Start options are a fixed list for each program, with the arguments written in the code: New window for Chromium browsers, Fullscreen for VLC, Open project folder (also in a new window) for VS Code.
@@ -39,6 +41,8 @@ All of these, checked for every message and again right before Windows is asked:
 3. Wait up to 6 s for its window. None yet is `started`, and the same entry isn't started again for 15 s.
 
 VS Code with a project and Sound settings are always handed to the program itself, which has a single instance and picks the right window. VS Code's own trust question stays.
+
+**Store apps** (packages under `WindowsApps`, such as the ChatGPT desktop app) aren't supported: their folder changes with every update, and starting the file directly may be refused. Not tried on a real PC ([M8.8 steps](../../research/OPEN_QUESTIONS.md#r8-s-m88)).
 
 There is no elevation. A program that asks for administrator rights is `admin`. If PcRemote itself runs as administrator, it only brings windows forward, because a started program would inherit the rights.
 

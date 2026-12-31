@@ -2,17 +2,12 @@ package com.pcremote.client.ui.display
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.ImeAction
@@ -91,16 +86,8 @@ internal fun ProfileEditor(
         } else if (profile != null) {
             Hint(profileProblem(profile).orEmpty(), "profile_editor_problem", WarningColor)
         }
-        if (profile != null) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(capture, role = Role.Switch) { capture = it }
-                .testTag("profile_capture"), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Use the current layout", style = Control)
-                    Text("Saves which displays are on now and where they are.", color = TextSecondary, style = Detail)
-                }
-                Switch(capture, null)
-            }
-        }
+        if (profile != null) SwitchRow("Use the current layout", "Saves which displays are on now and where they are.",
+            "profile_capture", capture) { capture = it }
         Hint("Used when you apply this profile. Saving doesn’t change your displays.", "profile_editor_hint")
     }
 }
@@ -108,34 +95,15 @@ internal fun ProfileEditor(
 /** Which of [displays] is the primary one. With a single display there is nothing to pick. */
 @Composable
 internal fun PrimaryPicker(name: String, displays: List<DisplayInfo>, enabled: Boolean, tag: String, onPick: (String) -> Unit) {
-    fun numbered(index: Int) = "${index + 1} · ${displays[index].label}"
-    var open by remember { mutableStateOf(false) }
-    val current = displays.indexOfFirst { it.primary }
-    val choice = displays.size > 1
-    Box {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp)).background(ControlSurface)
-                .then(if (choice) Modifier.clickable(enabled = enabled, onClickLabel = "Choose", role = Role.DropdownList) {
-                    open = true
-                } else Modifier)
-                .testTag(tag).semantics(mergeDescendants = true) {}.padding(horizontal = 14.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(name, color = TextSecondary, style = Detail)
-                Text(listOfNotNull(if (current >= 0) numbered(current) else "Unknown",
-                    "Only display".takeIf { !choice }).joinToString(" · "),
-                    color = if (enabled || !choice) TextPrimary else DisabledInk, style = Control)
-            }
-            if (choice) Icon(Icons.Default.ExpandMore, null, tint = if (enabled) TextSecondary else DisabledInk)
-        }
-        ChoiceMenu(open && enabled && choice, { open = false }) {
-            displays.forEachIndexed { index, display ->
-                ChoiceRow(numbered(index), index == current) {
-                    open = false
-                    if (index != current) onPick(display.id)
-                }
-            }
+    val current = displays.find { it.primary }
+    if (displays.size > 1) SelectField(name, current, displays, { "${displays.indexOf(it) + 1} · ${it.label}" }, tag, enabled = enabled,
+        none = "Unknown") { if (it != current) onPick(it.id) }
+    else Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(tag).semantics(mergeDescendants = true) {},
+        Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Icon(Glyphs.Displays, null, Modifier.size(24.dp), ItemIcon)
+        Column {
+            Text(name, style = Body)
+            Text(listOfNotNull(displays.firstOrNull()?.label, "Only active display").joinToString(" · "), color = TextSecondary, style = Detail)
         }
     }
 }
@@ -146,20 +114,17 @@ private fun ProfileDialog(
     title: String, tag: String, yes: String, enabled: Boolean,
     onCancel: () -> Unit, onConfirm: () -> Unit, body: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(20.dp)
     Dialog(onCancel, DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.imePadding().padding(16.dp).widthIn(max = 400.dp).background(SlateSurface, shape)
-            .border(1.dp, CardEdge, shape).padding(18.dp).testTag(tag), Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.imePadding().padding(16.dp).widthIn(max = 352.dp).background(CardSurface, cardShape)
+            .border(1.dp, CardEdge, cardShape).padding(20.dp).testTag(tag), Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
                 Arrangement.spacedBy(12.dp)) {
                 Text(title, Modifier.semantics { heading() }, style = Headline)
                 body()
             }
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-                val round = RoundedCornerShape(14.dp)
-                ActionTile("Cancel", Modifier.weight(1f).testTag("${tag}_cancel"), shape = round, click = onCancel)
-                ActionTile(yes, Modifier.weight(1f).testTag("${tag}_confirm"), enabled = enabled, primary = true,
-                    shape = round, click = onConfirm)
+                ActionTile("Cancel", Modifier.weight(1f).testTag("${tag}_cancel"), click = onCancel)
+                ActionTile(yes, Modifier.weight(1f).testTag("${tag}_confirm"), enabled = enabled, primary = true, click = onConfirm)
             }
         }
     }

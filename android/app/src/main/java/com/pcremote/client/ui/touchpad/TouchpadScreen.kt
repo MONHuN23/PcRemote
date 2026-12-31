@@ -17,6 +17,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
@@ -27,6 +28,7 @@ import com.pcremote.client.data.LastButton
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.protocol.ClickMessage
 import com.pcremote.client.protocol.ClientMessage
+import com.pcremote.client.protocol.CursorMessage
 import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.MediaSessionAction
 import com.pcremote.client.protocol.MouseAction
@@ -35,6 +37,9 @@ import com.pcremote.client.protocol.MouseButtonMessage
 import com.pcremote.client.protocol.PowerAction
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.controls.QuickControlsDock
+import com.pcremote.client.ui.display.pcPointer
+import com.pcremote.client.ui.display.pointerPlace
+import com.pcremote.client.ui.display.rememberPointer
 import com.pcremote.client.ui.media.*
 import com.pcremote.client.ui.power.*
 import com.pcremote.client.ui.theme.*
@@ -66,7 +71,13 @@ fun TouchpadScreen(
     onConfirmPower: (Boolean) -> Unit = {},
     onOpenTimer: () -> Unit = {},
     timerClock: () -> Long = { 0L },
+    /** The PC's cursor right now, where the PC tells. Read only while drawing. */
+    cursor: () -> CursorMessage? = { null },
+    /** A finger has come down on the pad, or the last one has left it. */
+    onTouching: (Boolean) -> Unit = {},
     onReconnect: () -> Unit = {},
+    /** How many pixels of the pad an open panel covers from below. */
+    covered: () -> Int = { 0 },
     registerReset: (((Boolean) -> Unit)?) -> Unit = {},
     onDragLockChange: (Boolean) -> Unit = {},
     onReleaseFailure: () -> Unit = {},
@@ -164,6 +175,10 @@ fun TouchpadScreen(
         return dispatchEvents(gestureProcessor.onCancel(flushPending))
     }
 
+    val touching = activePointers.isNotEmpty() && session != null
+    val currentTouching by rememberUpdatedState(onTouching)
+    LaunchedEffect(touching) { currentTouching(touching) }
+
     DisposableEffect(gestureProcessor) {
         registerReset { flush -> reset(flush) }
         onDispose {
@@ -240,12 +255,15 @@ fun TouchpadScreen(
                 isPowerOpen = uiState.power.menuOpen,
                 onTogglePower = onTogglePower,
             )
+            // The pad ends above an open panel, but always keeps a strip to touch. On its side the panel leaves room beside it.
+            val under = with(LocalDensity.current) { covered().toDp() }
+            val lift = if (under > 0.dp && !single) (under + 8.dp).coerceAtMost((room - 72.dp).coerceAtLeast(0.dp)) else 0.dp
             Row(Modifier.weight(1f).fillMaxWidth()) {
             Surface(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .padding(horizontal = 12.dp).padding(top = 4.dp)
+                    .padding(horizontal = 12.dp).padding(top = 4.dp, bottom = lift)
                     .semantics { contentDescription = "Touchpad" }
                     .systemGestureExclusion()
                     .testTag("touchpad_surface"),
@@ -314,6 +332,17 @@ fun TouchpadScreen(
                         }
                     }
 
+                    // Only looks: the whole pad stands for the display that the cursor is on.
+                    val arrow = rememberPointer()
+                    val currentCursor by rememberUpdatedState(cursor)
+                    val shown by androidx.compose.animation.core.animateFloatAsState(if (touching) 1f else 0f,
+                        androidx.compose.animation.core.tween(if (touching) 80 else 400, if (touching) 0 else 900))
+                    if (session != null) Canvas(Modifier.fillMaxSize().testTag("touchpad_pointer")) {
+                        val place = pointerPlace(currentCursor(), uiState.displays.displays)
+                        if (place != null && shown > 0f) pcPointer(arrow, Offset(
+                            size.width * place.x, size.height * place.y), 25.dp, alpha = shown)
+                    }
+
                     val hint = when {
                         locked -> "Dragging · tap to drop"
                         isDraggingVisual -> "Dragging"
@@ -326,8 +355,8 @@ fun TouchpadScreen(
                     if (hint != null) Text(hint, Modifier.align(Alignment.Center).testTag("touchpad_hint")
                         .semantics { liveRegion = LiveRegionMode.Polite },
                         color = if (isDraggingVisual) TextPrimary else TextSecondary, style = Section)
-                    else if (uiState.isMediaSheetOpen && stage == null) Text("Touchpad", Modifier.align(Alignment.Center)
-                        .clearAndSetSemantics {}, color = PadLabel, style = Detail)
+                    else if (panelOpen && cards.open == null && stage == null) Text("Touchpad", Modifier.align(Alignment.Center)
+                        .clearAndSetSemantics {}, color = PadLabel, style = Body)
 
                     if (stage != null) PowerNotice(stage, onReconnect)
 
@@ -388,7 +417,8 @@ fun TouchpadScreen(
         if (uiState.power.menuOpen && power.isNotEmpty()) {
             val timer = uiState.timer
             PowerMenu(power, barHeight, onPower, onTogglePower, if (timer.actions.isNullOrEmpty()) null else ({
-                MenuRow("Sleep timer", timerDetail(timer, timerClock), Glyphs.Timer, "power_timer", onOpenTimer)
+                Entry("Sleep timer", if (timer.running == null || timer.stale) "" else timerDetail(timer, timerClock), Glyphs.Timer, "power_timer",
+                    flat = true, click = onOpenTimer)
             }))
         }
     }
