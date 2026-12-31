@@ -46,6 +46,14 @@ Tray and single-instance callbacks never touch Tk: they post `"show"` / `"quit"`
 | Require PIN | `auth_enabled` | live; switching it on disconnects a phone that connected without the PIN |
 | Auto keyboard | `keyboard_popup_mode` (`"smart"` / `"disabled"`) | live; `"disabled"` makes no UI Automation call |
 | Allow text transfer | `clipboard_enabled` | live; switching it on makes the phone reconnect, because the app learns about it at login |
+| Tailscale > Allow remote access | `remote_enabled` | live; switching it off cuts a remote phone (`1001`). Needs Require PIN |
+| Tailscale > Approve | `remote_phone`, `remote_address` | live; saves the phone's address together with the PC address shown at that moment. An empty field withdraws the approval |
+| Tailscale > Text transfer, Display nicknames | `remote_clipboard_enabled`, `remote_rename_enabled` | live |
+| Sleep timer | `timer_enabled` | live; switching it off ends a running timer. Needs Require PIN |
+| Approved apps > Allow phone to open apps | `launcher_enabled` | live; the phone hears about it. Needs Require PIN |
+| Approved apps > Add app, Edit, up / down, Remove approval | `apps` | live; the open phone gets the new list |
+| Tailscale > Approved apps | `remote_launcher_enabled` | live; each app also needs its own **Allow over Tailscale** |
+| Display profiles > Save, Edit, Delete | `display_profiles` | live; the phone sees it the next time it opens the page |
 | Start with Windows | — (registry) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `PcRemote` = `"<PcRemote.exe>" --minimized` |
 
 No switch restarts the server. `ServerThread.settings_changed()` / `pin_changed()` tell it on its own thread. Auto keyboard respects a configured `manual` ceiling until you change the switch. Turning the switch back on selects `smart`.
@@ -58,6 +66,30 @@ Text transfer requires actual PIN authentication. Turning off Require PIN disabl
 
 `single_instance.SingleInstance` listens on `127.0.0.1:39876` (loopback only; `SO_EXCLUSIVEADDRUSE` on Windows). A second window-mode launch cannot bind it, sends `PCREMOTE SHOW\n`, gets `PCREMOTE OK\n`, and exits with code 0 while the first instance shows its window. If something else owns the port (no `OK`), the app runs without the guard. Console mode (`--no-gui`) does not take the lock.
 
+### Tailscale page (`gui_remote.py`, M8.3)
+
+**Settings > Tailscale > Open** replaces the window's content with one page; **Back** or Esc returns. It shows this PC's `100.x.y.z` address (no approval without exactly one), the approved phone, one line about the state (`remote_state`) and the extra permissions. When a shared address was refused, the line names it, so the owner can compare it with the Tailscale app. It never fills it in: approving stays a decision. If the PC gets another Tailscale address later, the route is closed until the phone is approved again.
+
+The Phone connection card lists home addresses only, because the Tailscale address does not work before the approval.
+
+### Sleep timer in the window (M8.5)
+
+While a [sleep timer](sleep-timer.md) runs, a card at the top counts down with **Cancel timer**, and the tray menu shows it. New PIN, turning off Require PIN, Quit in the window and Quit in the tray ask first, because each of them ends it.
+
+### Approved apps page (`gui_apps.py`, M8.6)
+
+**Settings > Approved apps > Open** lists up to 12 [approved apps](apps.md) in the order the phone shows them, each with what it may do or what is wrong with it. **Add app** suggests installed browsers, players, Calculator, VS Code and Sound settings, or takes a program with **Browse**. A new app starts with **Allow launch** off. Changing the program, folder, start option or project turns **Allow launch** and **Allow over Tailscale** off again, and the editor says so before saving. **Back** or Esc returns without saving. The button reads **Approve** while Allow launch is on, otherwise **Save**.
+
+### Display profiles page (`gui_profiles.py`, `gui_profile_view.py`, M8.7)
+
+**Settings > Display profiles > Open** shows the displays that are on, with a choice of the primary one, and the [profiles](display-profiles.md). **Save current layout** makes a profile of what is on now and suggests Desktop, then Cinema as its name. **Edit** changes the name and default primary display, replaces the layout with the current one, or deletes the profile. **Try** first shows what would be on and off; **Try layout** there starts the change with the usual question. Saving never changes the displays. The page asks the server, so it is empty while the server is stopped. It reads the displays when it opens and after each change, never on a timer.
+
+### Display changes in the window (M8.2)
+
+While a new display setup waits for an answer, "Keep this display setup?" covers the window, with a small map, the server's countdown and **Revert** / **Keep** (`gui_display.py`). It opens with the focus on Revert, Tab stays inside and Escape means Revert. The phone shows the same question; the first answer counts. The window doesn't come to the front by itself, because the screen it would open on may be the one that is off.
+
+If the PC couldn't go back, couldn't save, or can't tell what is on, a yellow note at the top says so and names Win+P and Windows Settings > System > Display. It goes away by itself once the displays are in order. When the window is in the tray, a notification tells about the first and the last case.
+
 ## 5. CLI
 
 | Flag | Purpose |
@@ -67,6 +99,6 @@ Text transfer requires actual PIN authentication. Turning off Require PIN disabl
 
 ## 6. Tests
 
-`tests/test_desktop.py` (no display needed): `ServerThread` start/health/connected client/port-in-use/restart/stop, `SettingsActions`, `update_config_file`, `main()` window vs console routing, single instance hand-off, Run-key fake (+ a real-registry round trip on Windows CI), IP filtering, icon. `tests/test_gui_window.py` builds the real window and is skipped without customtkinter or a display (CI runs it under `xvfb-run`).
+`tests/test_desktop.py` (no display needed): `ServerThread` start/health/connected client/port-in-use/restart/stop, `SettingsActions`, `update_config_file`, `main()` window vs console routing, single instance hand-off, Run-key fake (+ a real-registry round trip on Windows CI), IP filtering, icon, Keep / Revert from the PC. `tests/test_gui_window.py` builds the real window and is skipped without customtkinter or a display (CI runs it under `xvfb-run`).
 
 `tests/test_tray_ui.py` uses fake menus, notifications, clocks and server callbacks. Widget tests use synthetic addresses and PINs, a fake clipboard and parented dialog stubs. On Windows with Pillow supporting capture by window handle, set `PCREMOTE_CAPTURE_DIR` to an isolated output directory to include the synthetic window captures. Check the resulting client dimensions and all four switches before updating this guide’s image. Narrator, mixed-DPI movement, taskbar behavior, actual tray notifications and packaged startup still need hands-on verification.

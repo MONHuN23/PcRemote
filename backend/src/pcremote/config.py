@@ -7,7 +7,7 @@ import logging
 import os
 import secrets
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -15,6 +15,9 @@ from tempfile import NamedTemporaryFile
 from threading import Lock
 from typing import Any, Sequence
 
+from .apps import AppEntry, apps_to_json, read_apps
+from .display_profiles import DisplayProfile, profiles_to_json, read_profiles
+from .net_policy import is_shared_address
 from .protocol import KEYBOARD_POPUP_MODES, normalize_display_nickname
 
 log = logging.getLogger("pcremote.config")
@@ -53,6 +56,18 @@ class ServerConfig:
     keyboard_popup_mode: str = "smart"
     media_control_enabled: bool = True
     display_names: dict[str, str] = field(default_factory=dict)
+    display_profiles: tuple[DisplayProfile, ...] = ()  # M8.7
+    # Approved apps (M8.6): off, needs the PIN; each entry has its own permissions, too.
+    launcher_enabled: bool = False
+    apps: tuple[AppEntry, ...] = ()
+    timer_enabled: bool = False  # the sleep timer (M8.5); needs the PIN, never on the remote route
+    # Remote route (Tailscale, M8.3): off until the owner allows one phone, PIN only.
+    remote_enabled: bool = False
+    remote_phone: str = ""  # the phone's address, 100.64.0.0/10
+    remote_address: str = ""  # this PC's own address on that network
+    remote_clipboard_enabled: bool = False
+    remote_rename_enabled: bool = False
+    remote_launcher_enabled: bool = False
     # Runtime fields (never persisted)
     dry_run: bool = False
     verbose: bool = False
@@ -91,6 +106,19 @@ def candidate_paths() -> list[Path]:
 def _check_port(name: str, value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
         raise ConfigError(f"{name} must be an integer in 1..65535")
+    return value
+
+
+REMOTE_SWITCHES = ("remote_enabled", "remote_clipboard_enabled", "remote_rename_enabled",
+                   "remote_launcher_enabled")
+
+
+def shared_ipv4(name: str, value: Any) -> str:
+    """``value`` if it is empty or a plain ``100.64.0.0/10`` address, else ConfigError."""
+    if value == "":
+        return ""
+    if not isinstance(value, str) or ":" in value or "%" in value or not is_shared_address(value):
+        raise ConfigError(f"{name} must be an IPv4 address from 100.64.0.0 to 100.127.255.255")
     return value
 
 
@@ -178,8 +206,28 @@ def config_from_dict(data: dict[str, Any]) -> ServerConfig:
         if not isinstance(data["media_control_enabled"], bool):
             raise ConfigError("media_control_enabled must be a boolean")
         cfg.media_control_enabled = data["media_control_enabled"]
+    if "timer_enabled" in data:
+        if not isinstance(data["timer_enabled"], bool):
+            raise ConfigError("timer_enabled must be a boolean")
+        cfg.timer_enabled = data["timer_enabled"]
+    if "launcher_enabled" in data:
+        if not isinstance(data["launcher_enabled"], bool):
+            raise ConfigError("launcher_enabled must be a boolean")
+        cfg.launcher_enabled = data["launcher_enabled"]
+    if "apps" in data:
+        cfg.apps = read_apps(data["apps"])
     if "display_names" in data:
         cfg.display_names = _read_display_names(data["display_names"])
+    if "display_profiles" in data:
+        cfg.display_profiles = read_profiles(data["display_profiles"])
+    for name in REMOTE_SWITCHES:
+        if name in data:
+            if not isinstance(data[name], bool):
+                raise ConfigError(f"{name} must be a boolean")
+            setattr(cfg, name, data[name])
+    for name in ("remote_phone", "remote_address"):
+        if name in data:
+            setattr(cfg, name, shared_ipv4(name, data[name]))
     return cfg
 
 
@@ -187,7 +235,9 @@ def config_to_dict(cfg: ServerConfig) -> dict[str, Any]:
     d = asdict(cfg)
     for k in _RUNTIME_ONLY:
         d.pop(k, None)
+    d["apps"] = apps_to_json(cfg.apps)
     d["display_names"] = _read_display_names(d["display_names"])
+    d["display_profiles"] = profiles_to_json(cfg.display_profiles)
     return d
 
 
@@ -246,6 +296,18 @@ def load_config(path: Path | None = None) -> ServerConfig:
     return cfg
 
 
+def read_config_value(path: Path, key: str) -> Any:
+    """One raw value of the file, None if it is missing. For records that aren't settings."""
+    try:
+        with _config_write_lock:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return None
+    except (json.JSONDecodeError, UnicodeError) as exc:
+        raise ConfigError(f"{path}: invalid JSON: {exc}") from exc
+    return data.get(key) if isinstance(data, dict) else None
+
+
 @contextmanager
 def _edit_config_file(path: Path) -> Iterator[dict[str, Any]]:
     with _config_write_lock:
@@ -280,6 +342,16 @@ def update_display_name(path: Path, key: str, name: str | None) -> dict[str, str
             names[key] = name
         data["display_names"] = names
     return names
+
+
+def update_display_profiles(
+    path: Path, change: Callable[[tuple[DisplayProfile, ...]], tuple[DisplayProfile, ...]],
+) -> tuple[DisplayProfile, ...]:
+    """Change the saved profiles and return all of them."""
+    with _edit_config_file(path) as data:
+        profiles = change(read_profiles(data.get("display_profiles", [])))
+        data["display_profiles"] = profiles_to_json(profiles)
+    return profiles
 
 
 def build_arg_parser() -> argparse.ArgumentParser:

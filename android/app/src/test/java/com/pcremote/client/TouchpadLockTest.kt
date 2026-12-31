@@ -48,7 +48,7 @@ class TouchpadLockTest {
                         uiState = state,
                         uptimeMs = { rule.mainClock.currentTime },
                         onOpenConnectionSheet = {},
-                        onOpenSettingsSheet = {},
+                        onToggleControls = {},
                         onToggleKeyboard = {},
                         onSendMessage = { !reject && transport.send(it, session) },
                         onReleaseFailure = { failedReleases++ },

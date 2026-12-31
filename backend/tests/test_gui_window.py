@@ -1,15 +1,24 @@
 """Window smoke test: only where customtkinter and a display exist (CI runs it under xvfb)."""
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from pcremote.apps import SOUND_SETTINGS, AppEntry, approve
 from pcremote.config import ServerConfig
-from pcremote.desktop import ServerStatus
+from pcremote.desktop import DisplayTrial, ServerStatus
+from pcremote.display_backend import MOCK_DISPLAYS, MockDisplayController
+from pcremote.display_setup import DisplaySetup
+from pcremote.display_switch import DisplayChangeGuard
+from pcremote.protocol import SetDisplayConfigMessage, TimerOutcome
+from pcremote.timer_text import TimerStatus
+from pcremote.win32_files import AnyFiles
 
 ctk = pytest.importorskip("customtkinter")
 tk = pytest.importorskip("tkinter")
@@ -44,6 +53,69 @@ class FakeActions:
 
     def set_focus_detection(self, enabled: bool) -> None:
         self.calls.append(("focus", enabled))
+
+    def answer_display_change(self, keep: bool) -> None:
+        self.calls.append(("display", keep))
+
+    def set_timer_enabled(self, enabled: bool) -> None:
+        self.cfg.timer_enabled = enabled
+        self.calls.append(("timer", enabled))
+
+    def cancel_timer(self, timer_id: str, revision: int) -> None:
+        self.calls.append(("cancel", (timer_id, revision)))
+
+    def set_remote_enabled(self, enabled: bool) -> None:
+        self.cfg.remote_enabled = enabled
+        self.calls.append(("remote", enabled))
+
+    def set_remote_clipboard(self, enabled: bool) -> None:
+        self.cfg.remote_clipboard_enabled = enabled
+
+    def set_remote_rename(self, enabled: bool) -> None:
+        self.cfg.remote_rename_enabled = enabled
+
+    def set_remote_phone(self, phone: str, address: str) -> None:
+        self.cfg.remote_phone, self.cfg.remote_address = phone, address
+        self.calls.append(("phone", (phone, address)))
+
+    def set_remote_launcher(self, enabled: bool) -> None:
+        self.cfg.remote_launcher_enabled = enabled
+
+    def set_launcher_enabled(self, enabled: bool) -> None:
+        self.cfg.launcher_enabled = enabled
+        self.calls.append(("launcher", enabled))
+
+    def display_setup(self, msg: Any) -> Any:
+        return None  # the server isn't up
+
+    def try_displays(self, msg: Any) -> Any:
+        return None
+
+    files = AnyFiles()
+
+    def suggested_apps(self) -> list[AppEntry]:
+        return [AppEntry("draft", "VLC", r"C:\Programs\VLC\vlc.exe"),
+                AppEntry("draft", "Sound settings", SOUND_SETTINGS)]
+
+    def app_problems(self) -> dict[str, str]:
+        return {}
+
+    def save_app(self, draft: AppEntry, before: AppEntry | None = None) -> AppEntry:
+        entry = approve(draft, self.files, before)
+        self.cfg.apps = tuple(entry if app is before else app for app in self.cfg.apps)
+        if before is None:
+            self.cfg.apps += (entry,)
+        return entry
+
+    def remove_app(self, app_id: str) -> None:
+        self.cfg.apps = tuple(app for app in self.cfg.apps if app.id != app_id)
+
+    def move_app(self, app_id: str, step: int) -> None:
+        self.calls.append(("move", (app_id, step)))
+        apps = list(self.cfg.apps)
+        place = next(i for i, app in enumerate(apps) if app.id == app_id)
+        apps.insert(place + step, apps.pop(place))
+        self.cfg.apps = tuple(apps)
 
     def set_autostart(self, enabled: bool) -> None:
         raise OSError("registry says no")
@@ -509,3 +581,472 @@ if os.environ.get("PCREMOTE_CAPTURE_DIR") and sys.platform == "win32":
         root.update()
         win.fit_window()
         save("desktop-window.png")
+
+
+# ---- display changes (M8.2) ------------------------------------------------------------------
+
+def asked(seconds: int, displays: Any = MOCK_DISPLAYS, note: str | None = None) -> ServerStatus:
+    return ServerStatus("running", 9876, client="192.168.1.50",
+                        trial=DisplayTrial(seconds, tuple(displays)), display_note=note)
+
+
+@pytest.mark.parametrize("size", ["400x500", "480x800", "900x720"])
+def test_display_question_covers_the_window_and_fits(root: Any, size: str) -> None:
+    win = window(root)
+    root.deiconify()
+    root.geometry(size)
+    win.show_status(asked(15))
+    root.update()
+    question = win.question
+    assert question.visible and question.cover.winfo_width() == root.winfo_width()
+    assert question.cover.winfo_height() == root.winfo_height()
+    for button in (question.revert, question.keep):
+        bottom = button.winfo_rooty() + button.winfo_height()
+        assert root.winfo_rooty() < button.winfo_rooty() and bottom < root.winfo_rooty() + root.winfo_height()
+    assert question.countdown.cget("text") == "Reverting in 15 s"
+    assert question.summary.cget("text") == "Primary · LG 27GL850\n3 active"
+    win.show_status(asked(9))
+    assert question.countdown.cget("text") == "Reverting in 9 s"
+    win.show_status(ServerStatus("running", 9876, client="192.168.1.50"))
+    root.update()
+    assert not question.visible and not question.cover.winfo_ismapped()
+
+
+@pytest.mark.parametrize(("keep", "text"), [(True, "Saving…"), (False, "Going back…")])
+def test_display_question_is_answered_once(root: Any, keep: bool, text: str) -> None:
+    win = window(root)
+    win.show_status(asked(15))
+    button = win.question.keep if keep else win.question.revert
+    button.invoke()
+    assert win.question.countdown.cget("text") == text
+    win.show_status(asked(14))  # an old countdown value doesn't bring the buttons back
+    win.question.revert.invoke()
+    win.question.keep.invoke()
+    assert win.actions.calls == [("display", keep)]
+    assert win.question.keep.cget("state") == win.question.revert.cget("state") == "disabled"
+    win.show_status(asked(0))
+    win.show_status(ServerStatus("running", 9876))
+    win.show_status(asked(15))  # the next change is asked about again
+    assert win.question.keep.cget("state") == "normal"
+
+
+def test_display_question_when_the_phone_answered(root: Any) -> None:
+    win = window(root)
+    win.show_status(asked(12))
+    win.show_status(asked(0))
+    assert win.question.countdown.cget("text") == "One moment…"
+    win.question.keep.invoke()
+    assert win.actions.calls == []
+
+
+def test_display_note_stays_on_top_until_it_is_settled(root: Any) -> None:
+    win = window(root)
+    root.deiconify()
+    root.update()
+    assert not win.display_note.card.winfo_ismapped()
+    for note, words in (("temporary", "could not save"), ("not_restored", "Win+P"),
+                        ("unverified", "can't tell")):
+        win.show_status(ServerStatus("running", 9876, display_note=note))
+        root.update()
+        assert words in win.display_note.text.cget("text")
+        assert win.display_note.card.winfo_rooty() < win.status_card.winfo_rooty()
+    win.show_status(ServerStatus("running", 9876))
+    root.update()
+    assert not win.display_note.card.winfo_ismapped()
+
+
+def test_layout_rects_keep_the_shape_inside_the_box() -> None:
+    from pcremote.gui_display import layout_rects
+
+    rects = layout_rects(MOCK_DISPLAYS, 284, 88)
+    assert [r[0] for r in rects] == sorted(r[0] for r in rects)
+    assert all(x >= 0 and y >= 0 and x + w <= 284 and y + h <= 88 for x, y, w, h in rects)
+    assert rects[2][2] > rects[0][2]  # the 4K TV is wider
+    assert layout_rects([], 284, 88) == []
+
+
+def test_approved_apps_page(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pcremote import gui_apps, gui_window
+
+    errors: list[str] = []
+    monkeypatch.setattr(gui_window.messagebox, "showerror", lambda *a, **k: errors.append(a[1]))
+    win = window(root)
+    page, cfg = win.apps, win.cfg
+    root.deiconify()
+    root.update()
+    assert page.summary.cget("text").startswith("Off.") and not page.visible
+    page.open()
+    root.update()
+    assert page.frame.winfo_ismapped() and not win.body.winfo_ismapped()
+    page.switch.toggle()
+    assert cfg.launcher_enabled and "no app is allowed yet" in page.summary.cget("text")
+
+    page.add.invoke()  # a new one: nothing is allowed by itself
+    editor = page.editor
+    editor.approve.invoke()
+    assert errors and cfg.apps == () and page.editor is editor
+    editor._suggested("VLC")
+    root.update()
+    assert editor.name.get() == "VLC" and not editor.draft.allowed and not editor.sw_allowed.get()
+    assert editor.sw_remote.cget("state") == "disabled" and editor.approve.cget("text") == "Save"
+    editor._choose_preset("Fullscreen")
+    editor.sw_allowed.toggle()
+    editor.sw_remote.toggle()
+    assert editor.approve.cget("text") == "Approve"
+    editor.approve.invoke()
+    root.update()
+    (vlc,) = cfg.apps
+    assert vlc.allowed and vlc.remote and vlc.preset == "fullscreen" and page.editor is None
+    assert page.summary.cget("text") == "The phone can open 1 app."
+    assert "VLC" not in page._window.actions.calls
+
+    page.edit(None)
+    page.editor._suggested("Sound settings")
+    root.update()
+    assert not page.editor.details.winfo_ismapped()  # nothing to choose there
+    page.editor.approve.invoke()
+    sound = cfg.apps[1]
+    page.row_buttons[sound.id, "up"].invoke()
+    assert cfg.apps == (sound, vlc)
+    assert page.row_buttons[sound.id, "up"].cget("state") == "disabled"
+
+    # Another program: both permissions have to be given again, and the ID is a new one.
+    page.edit(vlc)
+    monkeypatch.setattr(gui_apps.filedialog, "askopenfilename",
+                        lambda **k: "D:/Zen\u00e9k/M\u00e1sik lej\u00e1tsz\u00f3.exe")
+    page.editor._browse_program()
+    assert not page.editor.draft.allowed and not page.editor.draft.remote
+    assert "Allow it again" in page.editor.sw_allowed.detail.cget("text")
+    assert page.editor.name.get() == "M\u00e1sik lej\u00e1tsz\u00f3" and page.editor.draft.preset == ""
+    root.focus_force()
+    root.event_generate("<Escape>")
+    root.update()
+    assert page.editor is None and page.visible and cfg.apps == (sound, vlc)  # nothing was saved
+
+    page.edit(vlc)
+    page.editor.remove.invoke()
+    assert cfg.apps == (sound,)
+    page.close()
+    root.update()
+    assert win.body.winfo_ismapped()
+    win.sw_pin.toggle()
+    assert page.switch.cget("state") == "disabled" and "Require PIN is off" in page.summary.cget("text")
+
+
+def test_approved_apps_page_shows_what_is_broken_and_resizes(root: Any) -> None:
+    cfg = ServerConfig(pin="0123", launcher_enabled=True, apps=tuple(
+        AppEntry(f"a{i}", "W" * 32, rf"C:\Apps\app{i}.exe", identity="x", allowed=i % 2 == 0) for i in range(12)))
+    win = window(root, cfg)
+    win.actions.app_problems = lambda: {"a3": "changed", "a4": "missing"}
+    root.geometry("400x500")
+    root.deiconify()
+    win.apps.open()
+    root.update()
+    assert win.apps.add.cget("state") == "disabled"  # 12 of 12
+    lines = [label.cget("text") for label in win._wrap if str(label).startswith(str(win.apps.rows))]
+    assert sum("Edit" in line for line in lines) == 2
+    win.apps.edit(cfg.apps[0])
+    root.geometry("640x700")
+    root.update()
+    win.apps.escape()
+    root.geometry("480x700")
+    root.update()  # texts that are gone must not be laid out any more
+    assert all(label.winfo_exists() for label in win._wrap)
+
+
+def test_tailscale_page_allows_one_phone(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pcremote import gui_window
+
+    errors: list[str] = []
+    monkeypatch.setattr(gui_window.messagebox, "showerror", lambda *a, **k: errors.append(a[1]))
+    win = window(root)
+    page, cfg, calls = win.remote, win.cfg, win.actions.calls
+    assert page.summary.cget("text").startswith("Off.")
+    win.refresh_addresses(["192.168.1.20", "100.84.0.10"])
+    assert win.address.cget("text") == "192.168.1.20:9876"  # the remote address isn't offered at home
+    assert "100.84" not in win.more_ips.cget("text")
+
+    win.show_status(ServerStatus("running", 9876, refused="100.84.0.17"))
+    assert "100.84.0.17 was refused" in page.summary.cget("text")
+    assert not cfg.remote_enabled and not cfg.remote_phone and page.phone.get() == ""
+
+    page.open()
+    root.update_idletasks()
+    assert page.visible and not win.body.grid_info() and page.frame.grid_info()
+    page.sw_remote.toggle()
+    assert cfg.remote_enabled and page.sw_clipboard.cget("state") == "normal"
+    page.phone.insert(0, " 100.84.0.17 ")
+    page.approve.invoke()
+    assert ("phone", ("100.84.0.17", "100.84.0.10")) in calls and errors == []
+    assert "may connect with the PIN" in page.state.cget("text")
+
+    win.refresh_addresses(["192.168.1.20", "100.84.0.99"])
+    assert "not this PC's address now" in page.state.cget("text")
+    win.refresh_addresses(["192.168.1.20", "100.84.0.99", "100.70.0.1"])
+    page.approve.invoke()
+    assert "several addresses" in errors[-1] and cfg.remote_address == "100.84.0.10"
+
+    page.phone.delete(0, "end")  # empty = nobody
+    page.approve.invoke()
+    assert cfg.remote_phone == cfg.remote_address == ""
+
+    win.sw_pin.toggle()
+    assert page.sw_remote.cget("state") == "disabled" and "Require PIN is off" in page.state.cget("text")
+    page.close()
+    assert win.body.grid_info() and not page.frame.grid_info()
+
+
+def test_status_names_the_remote_phone(root: Any) -> None:
+    win = window(root)
+    win.show_status(ServerStatus("running", 9876, client="100.84.0.17", remote=True))
+    assert "approved remote phone" in win.subline.cget("text")
+
+
+def test_sleep_timer_without_a_phone(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pcremote import gui_window
+
+    asked: list[str] = []
+    answer = [False]
+
+    def ask(title: str, question: str, **_: Any) -> bool:
+        asked.append(question)
+        return answer[0]
+
+    monkeypatch.setattr(gui_window.messagebox, "askyesno", ask)
+    cfg = ServerConfig(pin="1234")
+    actions = FakeActions(cfg)
+    win = gui_window.PcRemoteWindow(root, cfg, actions, on_hide=lambda: None,  # type: ignore[arg-type]
+                                    on_quit=lambda: None)
+    card = win.timer_card
+    assert not card.card.winfo_manager() and card.allows_quit() and card.allows_new_pin() and not asked
+    assert win.timer.switch.get() == 0 and not win.timer.outcome.winfo_manager()
+    win.timer.switch.toggle()
+    assert cfg.timer_enabled and ("timer", True) in actions.calls
+
+    win.show_status(ServerStatus("running", 1, timer=TimerStatus("a", 3, "shutdown", 3725, "23:41")))
+    assert card.card.winfo_manager() == "pack"
+    assert card.headline.cget("text") == "Shut down in 1:02:05"
+    assert "shuts down at 23:41" in card.detail.cget("text")
+    assert card.card.cget("fg_color") == gui_window.CARD
+    card.cancel.invoke()
+    assert not any(c[0] == "cancel" for c in actions.calls)  # said no
+    answer[0] = True
+    card.cancel.invoke()
+    assert ("cancel", ("a", 3)) in actions.calls and "23:41" in asked[-1]
+    answer[0] = False
+    assert not card.allows_quit() and "will be canceled" in asked[-1]
+    win._new_pin()
+    assert cfg.pin == "1234" and "cancels the running sleep timer" in asked[-1]
+    win.sw_pin.toggle()
+    assert cfg.auth_enabled and "sleep timer will be canceled" in asked[-1]
+
+    win.show_status(ServerStatus("running", 1, timer=TimerStatus("a", 3, "sleep", 59, "23:41")))
+    assert card.headline.cget("text") == "Sleep in 0:59" and card.card.cget("fg_color") == gui_window.WARN_BG
+    win.show_status(ServerStatus("running", 1, timer=TimerStatus("a", 3, "sleep", 0, "23:41", True)))
+    assert card.cancel.cget("state") == "disabled" and "now" in card.headline.cget("text")
+
+    for result, color in (("done", gui_window.MUTED), ("missed", gui_window.WARNING)):
+        win.show_status(ServerStatus("running", 1, timer_last=TimerOutcome("sleep", result, 1_800_000_000_000)))
+        assert not card.card.winfo_manager() and win.timer.outcome.winfo_manager() == "pack"
+        assert win.timer.outcome.cget("text").startswith("Last timer (Sleep, ")
+        assert win.timer.outcome.cget("text_color") == color
+
+    answer[0] = True
+    win.sw_pin.toggle()  # no PIN, no timer
+    assert win.timer.switch.cget("state") == "disabled" and win.timer.switch.get() == 0
+    assert "PIN is off" in win.timer.switch.detail.cget("text")
+    win.sw_pin.toggle()
+    assert win.timer.switch.cget("state") == "normal" and win.timer.switch.get() == 1
+
+
+# ---- display profiles (M8.7) ----------------------------------------------------------------------
+
+class SetupActions(FakeActions):
+    """Answers like the server, from the mock desk. ``later`` holds the answers back."""
+
+    def __init__(self, cfg: ServerConfig) -> None:
+        super().__init__(cfg)
+        self.desk = MockDisplayController()
+        self.guard = DisplayChangeGuard(self.desk)
+        self.setup = DisplaySetup(self.desk, cfg, self.guard)
+        self.result = "pending"
+        self.tried: list[SetDisplayConfigMessage] = []
+        self.later: list[tuple[Future[Any], Any]] | None = None
+
+    def _done(self, value: Any) -> Future[Any]:
+        future: Future[Any] = Future()
+        if self.later is None:
+            future.set_result(value)
+        else:
+            self.later.append((future, value))
+        return future
+
+    def display_setup(self, msg: Any) -> Future[Any]:
+        return self._done(asyncio.run(self.setup.answer(msg)))
+
+    def try_displays(self, msg: SetDisplayConfigMessage) -> Future[Any]:
+        self.tried.append(msg)
+        return self._done(self.result)
+
+
+def profiles_window(root: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, SetupActions]:
+    from pcremote import gui_window
+
+    monkeypatch.setattr(sys.modules[__name__], "FakeActions", SetupActions)
+    monkeypatch.setattr(gui_window.messagebox, "showerror", lambda *a, **k: pytest.fail(a[1]))
+    win = window(root, ServerConfig(pin="0123", config_path=tmp_path / "config.json"))
+    root.deiconify()
+    root.update()
+    return win, win.actions
+
+
+def texts(win: Any, parent: Any) -> str:
+    return "\n".join(label.cget("text") for label in win._wrap if str(label).startswith(str(parent) + "."))
+
+
+def test_profiles_page_saves_edits_and_deletes(root: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    win, actions = profiles_window(root, tmp_path, monkeypatch)
+    page, cfg = win.profiles, win.cfg
+    assert "Save your desk" in page.summary.cget("text") and actions.desk.target_reads == 0
+    page.open()
+    root.update()
+    assert page.frame.winfo_ismapped() and "All displays · on now" in texts(win, page.rows)
+
+    actions.desk.displays = actions.desk.displays[:2]  # the TV is off
+    page.reload()
+    page.save.invoke()
+    view = page.view
+    assert view.name.get() == "Desktop" and view.delete is None
+    assert "2 · LG 27GL850 · Primary" in view.list.cget("text") and "TCL TV · Off" in view.list.cget("text")
+    view.name.delete(0, "end")
+    view.confirm.invoke()
+    assert "Enter a name" in view.message.cget("text") and cfg.display_profiles == ()
+    view.name.insert(0, "All displays")
+    view.confirm.invoke()
+    assert "already has this name" in view.message.cget("text")
+    view.name.delete(0, "end")
+    view.name.insert(0, "Desktop")
+    view._choose("1 · DELL U2719D")
+    view.confirm.invoke()
+    root.update()
+    (desktop,) = cfg.display_profiles
+    assert page.view is None and (desktop.id, desktop.primary) == ("desktop", "mock:left")
+    assert page.summary.cget("text") == "Desktop" and page.message.cget("text") == "Profile saved."
+    assert [d.id for d in actions.desk.displays] == ["mock-left", "mock-main"] and actions.tried == []
+
+    page.row_buttons["desktop", "edit"].invoke()
+    page.view._choose("2 · LG 27GL850")
+    page.view.name.insert("end", " 2")
+    page.view.confirm.invoke()
+    assert (cfg.display_profiles[0].name, cfg.display_profiles[0].primary) == ("Desktop 2", "mock:main")
+
+    actions.desk.displays = actions.desk.displays[1:]  # another layout: save it into the same profile
+    page.reload()
+    page.row_buttons["desktop", "edit"].invoke()
+    page.view.sw_capture.toggle()
+    assert "TCL TV · Off" in page.view.list.cget("text") and "DELL U2719D · Off" in page.view.list.cget("text")
+    page.view.confirm.invoke()
+    assert [s.key for s in cfg.display_profiles[0].screens] == ["mock:main"]
+
+    page.row_buttons["desktop", "edit"].invoke()
+    page.view.delete.invoke()
+    assert cfg.display_profiles == () and page.view is None
+    page.row_buttons["all", "edit"].invoke()
+    assert page.view.delete is None  # All displays always exists
+    root.focus_force()
+    root.event_generate("<Escape>")
+    root.update()
+    assert page.view is None and page.visible
+
+
+def test_profiles_page_previews_before_it_tries(root: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    win, actions = profiles_window(root, tmp_path, monkeypatch)
+    page = win.profiles
+    actions.desk.displays = actions.desk.displays[:2]
+    page.open()
+    page.row_buttons["all", "try"].invoke()
+    assert actions.tried == [] and "3 · TCL TV · On" in page.view.list.cget("text")
+    page.view.confirm.invoke()
+    (tried,) = actions.tried
+    assert (tried.action, tried.id, tried.primary) == ("profile", "all", None) and tried.revision
+    assert page.view is None and page.message.cget("text") == ""
+
+    page.row_buttons["all", "try"].invoke()
+    page.view._choose("3 · TCL TV")
+    assert "2 · LG 27GL850 · On" in page.view.list.cget("text")
+    actions.result = "rejected"
+    page.view.confirm.invoke()
+    assert actions.tried[-1].primary == "mock-tv" and "Windows refused" in page.message.cget("text")
+
+    # The question comes with the status. When it is answered, the list is read again.
+    reads = actions.desk.target_reads
+    win.show_status(asked(15))
+    assert actions.desk.target_reads == reads and win.question.visible
+    win.show_status(ServerStatus("running", 9876))
+    assert actions.desk.target_reads == reads + 1
+
+    page._new_primary("1 · DELL U2719D")  # no profile is on: just this one change
+    assert (actions.tried[-1].action, actions.tried[-1].id) == ("set_primary", "mock-left")
+    page._new_primary("2 · LG 27GL850")  # it is already
+    assert len(actions.tried) == 3
+    actions.desk.displays = list(actions.desk.all_displays)
+    page.reload()
+    page._new_primary("1 · DELL U2719D")
+    assert (actions.tried[-1].action, actions.tried[-1].id, actions.tried[-1].primary) == (
+        "profile", "all", "mock-left")
+
+
+def test_profiles_page_with_a_missing_display_a_slow_or_a_stopped_server(
+        root: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    win, actions = profiles_window(root, tmp_path, monkeypatch)
+    page = win.profiles
+    page.open()
+    page.edit(None)
+    page.view.confirm.invoke()
+    actions.desk.displays = actions.desk.displays[:1]
+    actions.desk.all_displays = actions.desk.all_displays[:1]
+    page.reload()
+    assert "Not connected, or on another port now: LG 27GL850, TCL TV" in texts(win, page.rows)
+    assert page.row_buttons["desktop", "try"].cget("state") == "disabled"
+    page.row_buttons["desktop", "edit"].invoke()
+    assert "Not connected" in page.view.list.cget("text") and page.view.primary.cget("state") == "disabled"
+    page.escape()
+
+    actions.later = []
+    page.reload()
+    assert page.message.cget("text").startswith("Looking") and page.save.cget("state") == "disabled"
+    future, answer = actions.later.pop()
+    future.set_result(answer)
+    root.after(100, root.quit)
+    root.mainloop()
+    assert page.message.cget("text") == "" and page.save.cget("state") == "normal"
+    page.reload()
+    actions.later.pop()[0].cancel()  # the server stopped meanwhile
+    root.after(100, root.quit)
+    root.mainloop()
+    assert "can't read the displays" in page.message.cget("text") and page.save.cget("state") == "disabled"
+    page.close()
+    root.update()
+    assert win.body.winfo_ismapped()
+
+
+@pytest.mark.parametrize("size", ["400x500", "640x800"])
+def test_profiles_page_fits(root: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: str) -> None:
+    win, actions = profiles_window(root, tmp_path, monkeypatch)
+    root.geometry(size)
+    page = win.profiles
+    page.open()
+    page.edit(None)
+    page.view.name.delete(0, "end")
+    page.view.name.insert(0, "W" * 30)
+    page.view.confirm.invoke()
+    root.update()
+    for button in page.row_buttons.values():
+        right = button.winfo_rootx() + button.winfo_width()
+        assert right <= root.winfo_rootx() + root.winfo_width()
+    page.row_buttons["all", "edit"].invoke()
+    root.update()
+    assert page.view.confirm.winfo_ismapped()
+    page.escape()
+    root.update()
+    assert all(label.winfo_exists() for label in win._wrap)

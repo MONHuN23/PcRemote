@@ -25,10 +25,10 @@ import time
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, TypeVar
 
-from .display_backend import Rect, sort_displays
-from .protocol import DisplayInfo
+from .display_backend import Layout, Rect, sort_displays
+from .protocol import DisplayInfo, DisplayTarget
 from .win32_brightness import brightness, forget_ranges
 
 log = logging.getLogger("pcremote.display")
@@ -46,6 +46,7 @@ ERROR_INSUFFICIENT_BUFFER = 122
 MONITORINFOF_PRIMARY = 0x1
 MDT_EFFECTIVE_DPI = 0
 BASE_DPI = 96
+MAX_CONFIG_ITEMS = 4096  # sources x targets of every graphics card; real ones stay far below
 SLOW_READ_S = 0.5  # a failed brightness read that took this long is not repeated...
 SLOW_RETRY_S = 60.0  # ...for this long: one bad monitor must not delay every list
 
@@ -209,7 +210,7 @@ def monitor_key(target: DISPLAYCONFIG_TARGET_DEVICE_NAME) -> str | None:
     return None
 
 
-def _number_name(gdi_name: str) -> str:
+def number_name(gdi_name: str) -> str:
     m = re.search(r"DISPLAY(\d+)$", gdi_name, re.IGNORECASE)
     return f"Display {m.group(1)}" if m else (gdi_name or "Display")
 
@@ -236,17 +237,17 @@ def build_displays(paths: Sequence[PathRecord], monitors: Sequence[MonitorRecord
             continue  # path without a desktop (shouldn't happen for active paths)
         used.add(mon.gdi_name.upper())
         out.append(_info(path_id(p.adapter, p.target_id), p.friendly_name.strip()
-                         or _number_name(p.gdi_name), mon, p.refresh_hz, p.stable_key))
+                         or number_name(p.gdi_name), mon, p.refresh_hz, p.stable_key))
     for m in monitors:
         if m.gdi_name.upper() not in used:
-            out.append(_info(m.gdi_name, _number_name(m.gdi_name), m, None))
+            out.append(_info(m.gdi_name, number_name(m.gdi_name), m, None))
     # The EDID fallback can collide when identical monitors share a connector
     # instance across adapters. Suppress ambiguous keys for the whole list.
     counts = Counter(d.stable_key for d in out if d.stable_key is not None)
     for i, d in enumerate(out):
         if d.stable_key is not None and counts[d.stable_key] > 1:
             out[i] = replace(d, stable_key=None, can_rename=False)
-    return _dedupe_names(sort_displays(out))
+    return dedupe_names(sort_displays(out))
 
 
 def _info(display_id: str, name: str, mon: MonitorRecord, hz: float | None,
@@ -257,7 +258,10 @@ def _info(display_id: str, name: str, mon: MonitorRecord, hz: float | None,
                        stable_key=stable_key)
 
 
-def _dedupe_names(displays: list[DisplayInfo]) -> list[DisplayInfo]:
+_Named = TypeVar("_Named", DisplayInfo, DisplayTarget)
+
+
+def dedupe_names(displays: list[_Named]) -> list[_Named]:
     seen: dict[str, int] = {}
     out = []
     for d in displays:
@@ -391,18 +395,21 @@ class Win32DisplayProvider:
     def _query_paths(self) -> list[DISPLAYCONFIG_PATH_INFO]:
         return self._query_config()[0]
 
-    def _query_config(self) -> tuple[list[DISPLAYCONFIG_PATH_INFO], list[DISPLAYCONFIG_MODE_INFO]]:
-        """Active paths and the modes they reference (copied out of the raw arrays)."""
+    def _query_config(
+        self, flags: int = QDC_ONLY_ACTIVE_PATHS,
+    ) -> tuple[list[DISPLAYCONFIG_PATH_INFO], list[DISPLAYCONFIG_MODE_INFO]]:
+        """The (active) paths and the modes they reference (copied out of the raw arrays)."""
         u = self.user32
         for _ in range(3):  # the topology can change between the two calls
             n_paths, n_modes = UINT32(0), UINT32(0)
-            rc = u.GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(n_paths),
-                                               ctypes.byref(n_modes))
+            rc = u.GetDisplayConfigBufferSizes(flags, ctypes.byref(n_paths), ctypes.byref(n_modes))
             if rc != ERROR_SUCCESS:
                 raise OSError(f"GetDisplayConfigBufferSizes failed ({rc})")
+            if max(n_paths.value, n_modes.value) > MAX_CONFIG_ITEMS:
+                raise OSError(f"Windows lists too many display paths ({n_paths.value})")
             paths = (DISPLAYCONFIG_PATH_INFO * max(1, n_paths.value))()
             modes = (DISPLAYCONFIG_MODE_INFO * max(1, n_modes.value))()
-            rc = u.QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(n_paths), paths,
+            rc = u.QueryDisplayConfig(flags, ctypes.byref(n_paths), paths,
                                       ctypes.byref(n_modes), modes, None)
             if rc == ERROR_INSUFFICIENT_BUFFER:
                 continue
@@ -423,15 +430,27 @@ class Win32DisplayProvider:
 
         apply_change(self, action, display_id, cancel)
 
-    def commit_config(self) -> None:
+    def commit_config(self, snapshot: Any) -> None:
         from .win32_display_switch import commit_config
 
-        commit_config(self)
+        commit_config(self, snapshot)
 
     def restore_config(self, snapshot: Any) -> None:
         from .win32_display_switch import restore
 
         restore(self, snapshot)
+
+    # -- display setup (M8.7, see win32_display_targets.py) --------------------------
+
+    def list_targets(self) -> list[DisplayTarget]:
+        from .win32_display_targets import list_targets
+
+        return list_targets(self)
+
+    def apply_layout(self, layout: Layout, exact: bool = True, cancel: Any = None) -> None:
+        from .win32_display_targets import apply_layout
+
+        apply_layout(self, layout, exact, cancel)
 
     def _device_info(self, packet: Any, kind: int, adapter: LUID, dev_id: int) -> bool:
         h = packet.header

@@ -32,10 +32,13 @@ import com.pcremote.client.protocol.MediaSessionAction
 import com.pcremote.client.protocol.MouseAction
 import com.pcremote.client.protocol.MouseButton
 import com.pcremote.client.protocol.MouseButtonMessage
+import com.pcremote.client.protocol.PowerAction
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.controls.QuickControlsDock
 import com.pcremote.client.ui.media.*
+import com.pcremote.client.ui.power.*
 import com.pcremote.client.ui.theme.*
+import com.pcremote.client.ui.timer.timerDetail
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -45,7 +48,7 @@ import kotlinx.coroutines.launch
 fun TouchpadScreen(
     uiState: UiState,
     onOpenConnectionSheet: () -> Unit,
-    onOpenSettingsSheet: () -> Unit,
+    onToggleControls: () -> Unit,
     onToggleKeyboard: () -> Unit,
     onSendMessage: (ClientMessage) -> Boolean,
     modifier: Modifier = Modifier,
@@ -58,6 +61,12 @@ fun TouchpadScreen(
     onJumpTab: (String, Boolean) -> Boolean = { _, _ -> false },
     onToggleMedia: () -> Unit = {},
     onToggleDisplays: () -> Unit = {},
+    onTogglePower: () -> Unit = {},
+    onPower: (PowerAction) -> Unit = {},
+    onConfirmPower: (Boolean) -> Unit = {},
+    onOpenTimer: () -> Unit = {},
+    timerClock: () -> Long = { 0L },
+    onReconnect: () -> Unit = {},
     registerReset: (((Boolean) -> Unit)?) -> Unit = {},
     onDragLockChange: (Boolean) -> Unit = {},
     onReleaseFailure: () -> Unit = {},
@@ -69,10 +78,12 @@ fun TouchpadScreen(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val displayMetrics = context.resources.displayMetrics
-    val session = (uiState.connectionState as? ConnectionState.Connected)?.sessionId
+    val stage = uiState.power.stage
+    // A PC that is locked or going off counts as gone, even if the connection still lives.
+    val session = (uiState.connectionState as? ConnectionState.Connected)?.sessionId.takeIf { stage == null }
     val overlays = listOf(
         uiState.isKeyboardSheetOpen, uiState.isSettingsSheetOpen, uiState.isConnectionSheetOpen,
-        uiState.isMediaSheetOpen, uiState.isDisplaySheetOpen,
+        uiState.isMediaSheetOpen, uiState.isDisplaySheetOpen, uiState.isControlsSheetOpen,
     )
     val gestureProcessor = remember(
         displayMetrics.xdpi, displayMetrics.ydpi, uiState.dragLockEnabled, uiState.gestures, session, overlays,
@@ -165,7 +176,8 @@ fun TouchpadScreen(
     val media = uiState.media
     val playback = media.targetSession?.takeIf { session != null && media.supported && media.available && it.isEligibleForJump }
     val cards = remember(session, overlays) { PadCards() }
-    val panelOpen = uiState.isKeyboardSheetOpen || uiState.isMediaSheetOpen || uiState.isDisplaySheetOpen
+    val panelOpen = uiState.isKeyboardSheetOpen || uiState.isMediaSheetOpen || uiState.isDisplaySheetOpen ||
+        uiState.isControlsSheetOpen
     fun tap(sent: Boolean) {
         if (sent) dispatchEvents(listOf(GestureEvent.Haptic(HapticCue.TAP_LIGHT)))
     }
@@ -173,8 +185,13 @@ fun TouchpadScreen(
         val double = uiState.lastButton == LastButton.DOUBLE_CLICK
         LastButtonTile(uiState.lastButton, uiState.zoomed, place) {
             // A tap that still waits for a second one would make this a triple click.
-            tap(reset(flushPending = !double) &&
-                send(if (double) ClickMessage(MouseButton.LEFT, 2) else if (uiState.zoomed) ZOOM_OFF else ZOOM_IN))
+            val ready = reset(flushPending = !double)
+            when (uiState.lastButton) {
+                // Only opens the panel: nothing there acts on the PC by itself.
+                LastButton.CONTROLS -> if (ready) onToggleControls()
+                LastButton.DOUBLE_CLICK -> tap(ready && send(ClickMessage(MouseButton.LEFT, 2)))
+                LastButton.ZOOM -> tap(ready && send(if (uiState.zoomed) ZOOM_OFF else ZOOM_IN))
+            }
         }
     }
     val quickRow: @Composable (Modifier) -> Unit = { place ->
@@ -211,12 +228,17 @@ fun TouchpadScreen(
                 connectionState = uiState.connectionState,
                 currentHost = uiState.hostname,
                 onOpenConnectionSheet = onOpenConnectionSheet,
-                onOpenSettingsSheet = onOpenSettingsSheet,
+                isControlsOpen = uiState.isControlsSheetOpen,
+                onToggleControls = onToggleControls,
                 isMediaOpen = uiState.isMediaSheetOpen,
                 onToggleMedia = onToggleMedia,
                 displays = uiState.displays,
                 isDisplaysOpen = uiState.isDisplaySheetOpen,
                 onToggleDisplays = onToggleDisplays,
+                status = uiState.status,
+                powerStage = stage,
+                isPowerOpen = uiState.power.menuOpen,
+                onTogglePower = onTogglePower,
             )
             Row(Modifier.weight(1f).fillMaxWidth()) {
             Surface(
@@ -295,6 +317,7 @@ fun TouchpadScreen(
                     val hint = when {
                         locked -> "Dragging · tap to drop"
                         isDraggingVisual -> "Dragging"
+                        stage != null -> null
                         uiState.isSettingsSheetOpen || uiState.isConnectionSheetOpen -> null
                         session != null -> null
                         uiState.connectionState == ConnectionState.Disconnected -> "Disconnected · tap connection status"
@@ -303,8 +326,10 @@ fun TouchpadScreen(
                     if (hint != null) Text(hint, Modifier.align(Alignment.Center).testTag("touchpad_hint")
                         .semantics { liveRegion = LiveRegionMode.Polite },
                         color = if (isDraggingVisual) TextPrimary else TextSecondary, style = Section)
-                    else if (uiState.isMediaSheetOpen) Text("Touchpad", Modifier.align(Alignment.Center)
+                    else if (uiState.isMediaSheetOpen && stage == null) Text("Touchpad", Modifier.align(Alignment.Center)
                         .clearAndSetSemantics {}, color = PadLabel, style = Detail)
+
+                    if (stage != null) PowerNotice(stage, onReconnect)
 
                     val inPad = Modifier.align(Alignment.BottomCenter).padding(8.dp)
                     if (session != null && !panelOpen) {
@@ -352,12 +377,23 @@ fun TouchpadScreen(
                         isKeyboardOpen = uiState.isKeyboardSheetOpen,
                         keyboardHint = uiState.showKeyboardHint,
                         muted = media.systemMuted == true,
+                        keyboardEnabled = stage == null,
                         onSendMessage = { message -> reset(true) && send(message) },
                         onToggleKeyboard = { if (reset(true)) onToggleKeyboard() },
                     )
                 }
             }
         }
+        val power = (uiState.connectionState as? ConnectionState.Connected)?.power.orEmpty()
+        if (uiState.power.menuOpen && power.isNotEmpty()) {
+            val timer = uiState.timer
+            PowerMenu(power, barHeight, onPower, onTogglePower, if (timer.actions.isNullOrEmpty()) null else ({
+                MenuRow("Sleep timer", timerDetail(timer, timerClock), Glyphs.Timer, "power_timer", onOpenTimer)
+            }))
+        }
+    }
+    uiState.power.asking?.let { action ->
+        PowerDialog(action, onCancel = { onConfirmPower(false) }, onConfirm = { onConfirmPower(true) })
     }
     // Composed last, so Back closes a card before the panel under it.
     BackHandler(enabled = cards.open != null) { cards.close() }

@@ -91,6 +91,9 @@ Media snapshots can report `video_fullscreen` for their target. The backend chec
 
 * All provider calls run on **one worker thread** (`pcremote-media`); WinRT objects are created there
   (MTA apartment). The provider is created in the background at server start (`warm_up()`).
+  COM's multithreaded apartment stays for the life of the program (`CoIncrementMTAUsage`): PyWinRT keeps its
+  class factories, and the provider of the next server start could otherwise call into a DLL that Windows has
+  already unloaded. Without this the full test suite crashed on Windows every time.
 * Each WinRT async call is waited for with `IAsyncOperation.wait(1.5 s)` and cancelled after; the whole
   request is bounded by `asyncio.wait_for(4 s)`. The server handles `media_session` in a background task,
   so a hung app never delays `move`/`click` frames.

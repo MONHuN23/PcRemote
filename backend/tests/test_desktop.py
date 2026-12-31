@@ -1,6 +1,7 @@
 """Desktop app logic without a display: server thread, settings, single instance, autostart."""
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 import threading
@@ -23,6 +24,7 @@ from pcremote.desktop import (
     local_ipv4_addresses,
 )
 from pcremote.input_backend import LoggingMockInputController
+from pcremote.protocol import DisplayProfileSaveMessage, DisplaySetupGetMessage, SetDisplayConfigMessage
 from pcremote.single_instance import SingleInstance, notify_running_instance
 from pcremote.tray import start_tray
 
@@ -105,6 +107,63 @@ def test_server_thread_reports_connected_client() -> None:
         assert wait_for(lambda: st.status().client is None)
     finally:
         st.stop()
+
+
+def test_display_change_is_shown_and_answered_on_the_pc() -> None:
+    from websockets.sync.client import connect
+
+    st = ServerThread(local_cfg(auth_enabled=False, dry_run=True), LoggingMockInputController(), cli.run)
+    st.start()
+    try:
+        assert wait_for(lambda: st.status().state == "running")
+        assert st.status().trial is None and st.status().display_note is None
+        st.answer_display_change(True)  # nothing to answer
+        with connect(f"ws://127.0.0.1:{st.status().port}/ws", proxy=None) as ws:
+            def result() -> str:
+                while (msg := json.loads(ws.recv(5)))["type"] != "displays":
+                    pass
+                return msg["result"]
+
+            for keep, outcome in ((False, "reverted"), (True, "confirmed")):
+                ws.send(json.dumps({"type": "set_display_config", "action": "only", "id": "mock-tv"}))
+                assert result() == "pending"
+                assert st.needs_time()
+                trial = st.status().trial
+                assert trial is not None and 10 < trial.seconds <= 15
+                assert [(d.name, d.primary) for d in trial.displays] == [("TCL TV", True)]
+                st.answer_display_change(keep)
+                assert result() == outcome  # the phone is told what the PC answered
+                assert wait_for(lambda: st.status().trial is None)
+        st.recheck_displays()
+    finally:
+        st.stop()
+
+
+def test_display_profiles_are_read_and_tried_from_the_window(tmp_path: Path) -> None:
+    cfg = local_cfg(dry_run=True, config_path=tmp_path / "config.json")
+    st = ServerThread(cfg, LoggingMockInputController(), cli.run)
+    actions = SettingsActions(cfg, tmp_path / "config.json", st, None)
+    assert actions.display_setup(DisplaySetupGetMessage("a")) is None  # not running yet
+    assert actions.try_displays(SetDisplayConfigMessage("profile", "all")) is None
+    st.start()
+    try:
+        assert wait_for(lambda: st.status().state == "running")
+        asked = actions.display_setup(DisplaySetupGetMessage("a"))
+        assert asked is not None
+        setup = asked.result(5)
+        assert setup.available and [p.id for p in setup.profiles] == ["all"]
+        asked = actions.display_setup(DisplayProfileSaveMessage("b", setup.revision, "Desktop"))
+        assert asked is not None and asked.result(5).result == "ok"
+        assert [p.name for p in cfgmod.load_config(tmp_path / "config.json").display_profiles] == ["Desktop"]
+
+        tried = actions.try_displays(SetDisplayConfigMessage("only", "mock-tv"))
+        assert tried is not None and tried.result(5) == "pending"
+        assert wait_for(lambda: st.status().trial is not None)
+        st.answer_display_change(False)
+        assert wait_for(lambda: st.status().trial is None)
+    finally:
+        st.stop()
+    assert actions.display_setup(DisplaySetupGetMessage("c")) is None
 
 
 def test_server_thread_port_in_use_is_reported_not_raised() -> None:
@@ -285,6 +344,9 @@ class FakeServerThread:
     def settings_changed(self) -> None:
         self.calls.append("settings")
 
+    def cancel_timer(self, timer_id: str, revision: int) -> None:
+        self.calls.append(f"cancel {timer_id} {revision}")
+
 
 def make_actions(tmp_path: Path, autostart: Autostart | None = None):
     path = tmp_path / "config.json"
@@ -316,6 +378,32 @@ def test_focus_and_pin_switches_save_and_apply(tmp_path: Path) -> None:
     saved = json.loads(path.read_text("utf-8"))
     assert saved["keyboard_popup_mode"] == "disabled" and saved["auth_enabled"] is False
     assert saved["ws_port"] == 9876
+
+
+def test_remote_access_settings_save_and_apply(tmp_path: Path) -> None:
+    cfg, path, fake, actions = make_actions(tmp_path)
+    actions.set_remote_enabled(True)
+    actions.set_remote_phone("100.84.0.17", "100.84.0.10")
+    actions.set_remote_clipboard(True)
+    actions.set_remote_rename(True)
+    assert fake.calls == ["settings"] * 4
+    saved = json.loads(path.read_text("utf-8"))
+    names = ("remote_enabled", "remote_phone", "remote_address", "remote_clipboard_enabled",
+             "remote_rename_enabled")
+    assert [saved[n] for n in names] == [getattr(cfg, n) for n in names] == [
+        True, "100.84.0.17", "100.84.0.10", True, True]
+    for phone, address in (("192.168.1.5", "100.84.0.10"), ("100.84.0.17", ""), ("", "100.84.0.10"),
+                           ("100.84.0.10", "100.84.0.10"), ("phone", "100.84.0.10")):
+        with pytest.raises(ValueError):
+            actions.set_remote_phone(phone, address)
+    assert json.loads(path.read_text("utf-8")) == saved and cfg.remote_phone == "100.84.0.17"
+    actions.set_remote_phone("", "")
+    assert cfg.remote_phone == cfg.remote_address == ""
+
+
+def test_split_addresses() -> None:
+    assert desktop.split_addresses(["192.168.1.2", "100.84.0.10", "10.0.0.3"]) == (
+        ["192.168.1.2", "10.0.0.3"], ["100.84.0.10"])
 
 
 def test_autostart_switch_without_windows_raises(tmp_path: Path) -> None:
@@ -804,3 +892,47 @@ def test_startup_error_uses_hidden_parent(monkeypatch: pytest.MonkeyPatch) -> No
     toolkit.Tk.assert_called_once_with()
     assert parent.method_calls == [call.withdraw(), call.destroy()]
     toolkit.messagebox.showerror.assert_called_once_with("PcRemote", "bad configuration", parent=parent)
+
+
+def test_timer_switch_and_cancel(tmp_path: Path) -> None:
+    cfg, path, fake, actions = make_actions(tmp_path)
+    actions.set_timer_enabled(True)
+    assert cfg.timer_enabled and json.loads(path.read_text("utf-8"))["timer_enabled"] is True
+    actions.cancel_timer("a", 4)
+    assert fake.calls == ["settings", "cancel a 4"]
+
+
+def test_every_way_a_timer_ends_has_its_words() -> None:
+    from pcremote.protocol import TIMER_OUTCOMES, TimerInfo, TimerOutcome
+    from pcremote.timer_text import _ENDED, ended
+
+    assert set(_ENDED) | {"done"} == TIMER_OUTCOMES
+    text, problem = ended(TimerOutcome("hibernate", "done", 1_800_000_000_000))
+    assert not problem and text.endswith("the PC hibernated.")
+    text, problem = ended(TimerOutcome("shutdown", "blocked", 10**30))  # a record someone edited
+    assert problem and text.startswith("Last timer (Shut down, earlier)")
+    status = desktop.timer_status(TimerInfo("a", 1, "running", "sleep", 60, 59_001))
+    assert status is not None and status.seconds_left == 60 and status.urgent
+    assert desktop.timer_status(None) is None
+
+
+def test_timer_through_the_server_thread(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    st = ServerThread(local_cfg(timer_enabled=True, dry_run=True, config_path=path),
+                      LoggingMockInputController(), cli.run)
+    st.start()
+    try:
+        wait_for(lambda: st.status().state == "running")
+        assert st.server is not None and st._loop is not None
+        asyncio.run_coroutine_threadsafe(st.server.timer.set("sleep", 1800), st._loop).result(5)
+        timer = st.status().timer
+        assert timer is not None and timer.seconds_left == 1800 and not timer.urgent
+        st.cancel_timer(timer.id, timer.revision + 1)  # not the one that is running
+        st.cancel_timer(timer.id, timer.revision)
+        wait_for(lambda: st.status().timer is None)
+        last = st.status().timer_last
+        assert last is not None and last.result == "canceled"
+        asyncio.run_coroutine_threadsafe(st.server.timer.set("sleep", 1800), st._loop).result(5)
+    finally:
+        st.stop()
+    assert json.loads(path.read_text("utf-8"))["sleep_timer"]["last"]["result"] == "interrupted"

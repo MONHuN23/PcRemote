@@ -53,7 +53,7 @@ internal fun ActionTile(
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
     val color by animateColorAsState(when {
-        !enabled -> SlateSurface
+        !enabled -> if (flat) Color.Transparent else SlateSurface
         primary -> if (pressed) PressBlue else AccentBlue
         chosen == true || pressed -> Selected
         flat -> Color.Transparent
@@ -108,7 +108,15 @@ internal val ConnectionState.status get() = when (this) {
     is ConnectionState.PinRequired -> "PIN required"
     is ConnectionState.NoPinConfirmation -> "PIN is off"
     ConnectionState.ReplacedElsewhere -> "Connected elsewhere"
+    is ConnectionState.RouteFailed -> problem.title
     ConnectionState.Disconnected -> "Disconnected"
+}
+
+/** With the route, unless it is the home network. */
+internal val UiState.status get() = when (connectionState) {
+    is ConnectionState.Connected, is ConnectionState.Authenticating, is ConnectionState.Reconnecting,
+    ConnectionState.Connecting -> connectionState.status + if (onRemote) " · Tailscale" else ""
+    else -> connectionState.status
 }
 
 internal val UiState.hostname get() = when (val c = connectionState) {
@@ -117,19 +125,20 @@ internal val UiState.hostname get() = when (val c = connectionState) {
     is ConnectionState.PinRequired -> c.hostname
     is ConnectionState.NoPinConfirmation -> c.hostname
     else -> null
-} ?: currentHost
+} ?: remote?.takeIf { onRemote && it.host == currentHost && it.port == currentPort }?.hostname ?: power.hostname ?: currentHost
 
 @Composable
-internal fun ConnectionStatus(state: ConnectionState, label: String = state.status, singleLine: Boolean = false) {
-    val color = when (state) {
+internal fun ConnectionStatus(state: ConnectionState, label: String = state.status, singleLine: Boolean = false,
+    color: Color? = null) {
+    val ink = color ?: when (state) {
         is ConnectionState.Connected -> StatusConnectedColor
-        ConnectionState.ReplacedElsewhere -> StatusErrorColor
+        ConnectionState.ReplacedElsewhere, is ConnectionState.RouteFailed -> StatusErrorColor
         ConnectionState.Disconnected -> TextSecondary
         else -> StatusConnectingColor
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(8.dp).background(color, androidx.compose.foundation.shape.CircleShape))
-        Text(label, Modifier.padding(start = 4.dp), color = color, style = Detail,
+        Box(Modifier.size(8.dp).background(ink, androidx.compose.foundation.shape.CircleShape))
+        Text(label, Modifier.padding(start = 4.dp), color = ink, style = Detail,
             maxLines = if (singleLine) 1 else Int.MAX_VALUE,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }

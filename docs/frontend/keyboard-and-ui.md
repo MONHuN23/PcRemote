@@ -37,7 +37,9 @@ A pinned arrow or Backspace repeats after 350 ms and then every 50 ms. A quick t
 
 Tap the status in the header to open **Connect to PC**. Use **Reconnect** after another phone takes over. **Disconnect** stops automatic retries. A discovery lock reports the advertised PIN policy. Only a challenge from the PC opens the masked field. Enter four ASCII digits, including any leading zero, and tap **Verify PIN**. Rescan retains the last results. An empty port uses 9876. Invalid ports block Connect.
 
-**Settings** applies touchpad, gesture, keyboard and fullscreen preferences immediately. The two sliders save once, on release. **Keyboard shortcuts** keeps a local draft until Save. Cancel and Back discard edits. **Displays** also works with a single monitor. **Switch PC** opens the connection sheet.
+**Remote access (`RemoteAccess.kt`, M8.3):** a collapsed section for the PC's Tailscale address and port, with **Connect via Tailscale**, **Forget remote address** and short help. Once both a home and a remote PC are saved, the card at the top shows **Local / Tailscale**. A tap switches at once; nothing switches by itself. The status says "Connected · Tailscale", and a name also shows the address behind it. A `RouteProblem` is shown as the status (`title`) with what to do (`help`). Manual connection keeps showing the home address. Over Tailscale the Displays card replaces the setup buttons with a note when the PC sends `can_switch: false`.
+
+**Settings** (in [Controls](#controls-panel-m84)) applies touchpad, gesture, keyboard and fullscreen preferences immediately. The two sliders save once, on release. **Keyboard shortcuts** keeps a local draft until Save. Cancel and Back discard edits. **Displays** also works with a single monitor. **Switch PC** opens the connection sheet.
 
 ---
 
@@ -53,7 +55,7 @@ While connected in the foreground, the app polls the PC for media state: every 1
 **Main screen** (`ui/touchpad/TouchpadScreen.kt`, `ui/media/QuickRow.kt`)
 * The **quick row** under the pad has −15 s, play / pause, +15 s, fullscreen and **Jump to media** in one group. With more than one place to go, Jump has a second half with their number, which opens the [list](#jump-list-uimediajumplistkt) on the pad. The row wraps on very narrow screens and at large type.
 * A short note on the pad says where the cursor went after a jump, and that the magnifier is on.
-* The **last button** is a double click, or the magnifier with **Settings → Quick buttons → Zoom 2×**. It sends Win+Plus and Win+Esc. The PC opens the Magnifier at 200 %. `UiState.zoomed` only remembers what the phone sent.
+* The **last button** is a double click, or with **Settings → Quick buttons** the magnifier (**Zoom 2×**) or **Controls**, which only opens that panel. The magnifier sends Win+Plus and Win+Esc. The PC opens the Magnifier at 200 %. `UiState.zoomed` only remembers what the phone sent.
 * With nothing playing the media parts disappear and the pad takes their place, with the last button in its corner.
 * In a window lower than 480 dp the header is 48 dp, the quick row lies inside the pad and the Media panel opens beside it.
 
@@ -63,6 +65,58 @@ While connected in the foreground, the app polls the PC for media state: every 1
 * Previous, −15 s, play / pause, +15 s and next follow the player's capabilities.
 * **Jump to this tab** (or player) moves the cursor there. **Video** opens the video card on the pad (`VideoCard`): fullscreen and Windows Magnifier.
 * `VolumeSection`: **Whole PC** (the volume keys) or only the playing app (a slider). The app's mute button needs `app_muted`, the PC's mute state needs `system_muted`. A tap shows the new state at once, and the PC is asked 0.4 s later.
+
+### Controls panel (M8.4)
+
+`ui/controls/ControlsSheet.kt`, `isControlsSheetOpen` / `controlsPage` / `fromControls` in `RemoteViewModel.kt`. The header's **Controls** button stands where Settings was. It is a `WorkPanel` like Displays, so the dock and the quick row make room and the pad above stays usable.
+
+| Entry | Shown when | Opens |
+|---|---|---|
+| **Displays** | the PC lists its screens (also one) or the cursor is locked | the Displays card |
+| **Desktop** | `auth_ok.display_setup` is there (never over Tailscale) | the preview of the saved Desktop profile, or the profiles page with a hint if there is none. It changes nothing by itself |
+| **Windows** | the PC can be controlled | a page with Previous app and Move window left / right (the M8.1 `key` messages). The moves are off with one screen |
+| **Active timer** | the PC's sleep timer runs, also on a locked PC. Offline it is what was last seen | countdown, Edit and Cancel timer |
+| **Favorites** and **Apps** | `auth_ok.apps` is there (over Tailscale only if the owner allows it) | up to four tiles that act on the first tap, and the list of approved apps |
+| **Power** (**Power & timer** when the PC has a timer) | `auth_ok` offered power actions (never over Tailscale) | the same rows as the header's Power menu, and the way to the sleep timer. Restart and Shut down ask first |
+| **Connect to PC** | the PC can't be controlled: offline, locked or going off | the connection sheet |
+| **Settings** | always | Settings |
+
+* Displays and Settings opened from here have a Back arrow that returns. System Back does the same, then closes the panel. Close leaves everything.
+* Opening it releases a held or locked drag once, like every panel. A `focus` hint does not open the keyboard over it.
+* A display trial closes it, and Controls can't be opened until Keep / Revert is answered. The Power button, Media and Keyboard replace it.
+* It stays open over a rotation and a lost connection. A TV entry comes with its own milestone; no empty section is shown before.
+
+### Sleep timer (M8.5)
+
+`ui/timer/`: `TimerLink` (`PcTimer.kt`) talks to the PC, `TimerPanel.kt` is the page in Controls, `TimerText.kt` has the words and the limits. The header's Power menu leads there, too, while the PC allows the timer.
+
+* **The PC owns the timer.** The phone shows only what `timer_state` says and never runs one of its own. The countdown uses `SystemClock.elapsedRealtime()`, which goes on while the phone sleeps. The time of day is an estimate.
+* Sleep, Shut down or Hibernate (what the PC offers), 15 / 30 / 45 / 60 min or a custom number of seconds, minutes or hours up to 24 h. **Review timer** asks with the finish time and a warning about unsaved work. Edit replaces the running one after the same question.
+* **Lost answer:** after 5 s the phone asks for the state (`timer_get`). It never sends the command again.
+* **Offline** the card says "Last seen" and has no buttons. A new connection asks the PC first.
+* In the last minute a short message appears. When the PC begins, the Power notice takes over (`PowerStage`, with **Hibernating** as its own). If the PC is still there, the remote comes back and says why.
+* While a timer runs, Sleep, Restart and Shut down answer "Cancel it first". Lock works.
+* A PC that has the timer turned off gets a page that says where to turn it on. A PC from before M8.5 shows nothing new.
+
+### Apps and favorites (M8.6)
+
+`ui/apps/`: `AppsLink` (`PcApps.kt`) talks to the PC, `AppsPanel.kt` has the favorite tiles and the pages **Apps** and **Favorites** in Controls.
+
+* **The PC owns the list.** The phone gets a name and an icon for each approved app and sends back only its ID. There is no file picker and nothing to set up on the phone.
+* A favorite acts on the first tap. In the **Apps** list a running app comes forward at once, and a start asks first.
+* Up to four favorites for each PC, saved by the PC's name (`AppSettings.favorites`), so home and Tailscale share them. One that this route doesn't offer is hidden and keeps its place; one that the PC removed is gone.
+* While the PC works on one, no other can be tapped. The result stands in the panel until the next tap.
+* **Lost answer:** after 15 s, or when the connection drops, the phone says that it can't tell. It asks only for the list (`apps_get`) and never sends the launch again.
+* A PC that doesn't allow it gets a page that says where to turn it on. A PC from before M8.6 shows nothing new.
+
+### Power menu (M7.12)
+
+`ui/power/PowerMenu.kt`, `PowerUiState` in `RemoteViewModel.kt`. The header (`TopStatusBar.kt`) shows only icons, so the PC's name has room. **Power** is at the right end while the PC offers at least one action in `auth_ok`.
+
+* The menu lists what the PC offers: **Lock**, **Sleep**, **Restart**, **Shut down**. The last two ask first. A tap beside it, Back, or another panel closes it.
+* After a command a notice (`PowerStage`) takes the place of the touchpad's content, and the dock is off. "Shutting down" becomes "Off", and "Going to sleep" becomes "Asleep", only when the connection really ends. If the PC is still there after 60 s, the remote comes back with a message that an app may be waiting.
+* **Locked** also appears when the PC gets locked in another way (`lock_state`), and goes away when someone signs in.
+* The app keeps trying to connect in the background, and a new connection clears the notice. **Reconnect** clears it and tries at once.
 
 ### Jump list (`ui/media/JumpList.kt`)
 
@@ -83,9 +137,23 @@ Spread or pinch two fingers on the touchpad to zoom the focused browser page usi
 ![Media card on the main screen](img/media-card.png)
 
 ### Displays Card (`ui/display/DisplaySheet.kt`, M5.2)
-On connect `RemoteViewModel` sends `get_displays` once and keeps the reply in `UiState.displays` (`DisplayUiState`). With 2+ displays a **Displays** chip appears in the top bar (lock icon + the locked display's name while locked); Settings > **Displays** opens the card too. The card (bottom-aligned, exclusive with the keyboard and media cards; `focus` hints don't open the keyboard while it is open) re-sends `get_displays`, shows a small map of the desktop layout (tap = Jump; the cursor's display filled, the locked one outlined) and one row per display (name, resolution, Hz, scale, "cursor here" / "main display") with **Jump** (`focus_display {id, lock: <keep if same display>, jump: true}`) and a **Lock** toggle (`{id, lock: true, jump: false}` / `{id: null, lock: false, jump: false}`). Jumping to another display releases a lock. The lock is forgotten on disconnect (the PC drops it too). An older PC (`UNKNOWN_TYPE`) hides the chip and shows "Update PcRemote on the PC" in the card. Wire: [CONTEXT.md](../../CONTEXT.md) §6.4 items 11-12, §6.5 item 6.
+On connect `RemoteViewModel` sends `get_displays` once and keeps the reply in `UiState.displays` (`DisplayUiState`). Once the list has arrived a **Displays** chip appears in the top bar, also with one active screen so that Extend all stays in reach (lock icon + the locked display's name while locked); Settings > **Displays** opens the card too. The card (bottom-aligned, exclusive with the keyboard and media cards; `focus` hints don't open the keyboard while it is open) re-sends `get_displays`, shows a small map of the desktop layout (tap = Jump; the cursor's display filled, the locked one outlined) and one row per display (name, resolution, Hz, scale, "cursor here" / "main display") with **Jump** (`focus_display {id, lock: <keep if same display>, jump: true}`) and a **Lock** toggle (`{id, lock: true, jump: false}` / `{id: null, lock: false, jump: false}`). Jumping to another display releases a lock. The lock is forgotten on disconnect (the PC drops it too). An older PC (`UNKNOWN_TYPE`) hides the chip and shows "Update PcRemote on the PC" in the card. Wire: [CONTEXT.md](../../CONTEXT.md) §6.4 items 11-12, §6.5 item 6.
 
-**Display setup (M5.3):** under the rows, **Extend all**, **Only <selected>**, **Make primary** and **Turn off** send `set_display_config`. On `display_change_pending` the card opens by itself with a Keep / Revert countdown (`DisplayUiState.pendingRevertSeconds`); Keep/Revert send `confirm_display_change`. The PC undoes the change itself after 15 s, on disconnect and on takeover.
+**Display setup (M5.3):** under the rows, **Extend all**, **Only <selected>**, **Make primary** and **Disconnect from desktop** send `set_display_config` (the last one is `disable`). The PC undoes a change itself after 15 s, on disconnect and on takeover.
+
+**Keep / Revert (`DisplayTrialDialog.kt`, M8.2):** on `display_change_pending` a modal question covers everything, including the keyboard, Settings and Power. It shows the new layout and counts down from `remaining_ms` (`seconds` from older PCs) on the phone's monotonic clock, so a late frame or rotation doesn't stretch it. Back means Revert. Tapping outside does nothing. At zero, or after a tap, both buttons are off and the question stays until the PC says how it ended. If nothing comes for 30 s (45 s for the change itself), the phone says that the layout is unverified and asks for the list.
+
+**What the card says afterwards (M8.2):** `displayResultHint(result, detail, action)` is the short line, `displayNote` the lasting box (`temporary`, `not_restored`, `unverified`) with Win+P and Windows display settings as the way out and **Refresh display list**. While the layout is unverified the card shows no list to pick from. An Extend all that changed nothing says that a connected screen can still be off. The setup buttons are off while a change is on its way.
+
+**Displays that are off and profiles (M8.7):** only with `auth_ok.display_setup`. `DisplaySetupLink` (`DisplaySetup.kt`) asks for `display_setup` when the card opens and after a change, never on a timer, and keeps the answer in `UiState.displaySetup`.
+
+* **Connected · outside desktop** lists displays that are off. **Enable** turns on that one alone. A display that Windows can't add, or can't tell from another, says why and has no button.
+* **Display profiles** (`ProfilesSheet.kt`) is a page of the same card (`DisplayPage`); Back returns to the displays. It has the primary display of the current layout, a map, and the PC's profiles. A tap opens the preview (`ProfileDialogs.kt`): map, default primary display, what is on and off. Only **Try layout** sends the change. The pencil changes the name, the default primary display or, with **Use the current layout**, the whole profile. All displays can't be deleted.
+* Every change names the `revision` that the user was looking at. On `stale` the phone loads the list again and repeats nothing. A lost answer (15 s) leads to another look, too.
+* The Keep / Revert question adds when Windows chose other sizes or positions, and when Keep also changes a profile's default.
+* While a layout is unverified or didn't come back, the card returns to its first page, which has the way out.
+
+**Window recovery (M8.1):** with 2+ active screens the card also has **Move window left** / **right**, the same Win+Shift+arrow `key` messages as the pinnable shortcuts. **Previous app** (Alt+Tab) and both moves are in PC edit and Settings > Keyboard shortcuts; they are single taps, never repeat, and are not in the five defaults. They act on whatever window is in front on the PC, so no message claims where it went.
 
 For displays that support nicknames (M5.4), tap the row's pencil or long-press its rectangle on the map. Enter up to 32 characters and tap **Save** or the keyboard's **Done** action. **Use monitor name** clears the nickname. Nicknames appear on the card, map and locked-display chip. The row also shows the monitor's original name. The PC stores nicknames for all phones that connect. Older PCs leave the pencil hidden.
 

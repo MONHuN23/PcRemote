@@ -320,12 +320,19 @@ class DisplayControlTest {
             ServerMessage.serializer(), """{"type":"display_change_pending","seconds":15}""",
         )
         assertEquals(DisplayChangePendingMessage(15), pending)
+        fun read(json: String) = ProtocolJson.decodeFromString(ServerMessage.serializer(), json)
+        assertEquals(DisplayChangePendingMessage(15, remainingMs = 14_980),
+            read("""{"type":"display_change_pending","seconds":15,"remaining_ms":14980}"""))
+        assertEquals("not_restored", (read(
+            """{"type":"displays","available":true,"displays":[],"locked":null,"result":"failed","change_detail":"not_restored"}""",
+        ) as DisplaysMessage).changeDetail)
     }
 
     @Test
     fun pendingChange_showsCountdown_andClearsOnConfirmedOrReverted() {
         val transport = LoopbackMockTransport()
         val vm = connectedViewModel(transport)
+        vm.clockMs = { mainDispatcherRule.dispatcher.scheduler.currentTime }
         transport.simulateServerMessage(three)
         runPending()
         transport.clearSentMessages()

@@ -16,6 +16,7 @@ from pcremote import app_icon, gui, tray
 from pcremote.config import ServerConfig
 from pcremote.desktop import ServerStatus
 from pcremote.input_backend import LoggingMockInputController
+from pcremote.timer_text import TimerStatus
 
 
 @pytest.mark.parametrize("with_window", [False, True])
@@ -150,7 +151,8 @@ def test_gui_loop(available: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPat
     root.destroy.assert_called_once_with()
 
 
-def run_loop(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, simulate: Any) -> SimpleNamespace:
+def run_loop(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, simulate: Any,
+             tray: Any = None) -> SimpleNamespace:
     """The real window loop with fake Tk; ``simulate(ui)`` plays the mainloop."""
     ui = SimpleNamespace(root=Mock(), window=Mock(), server=Mock(), jobs={}, events=queue.Queue())
     monkeypatch.setitem(sys.modules, "customtkinter",
@@ -161,7 +163,7 @@ def run_loop(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, simulate: Any) -> 
     monkeypatch.setattr(gui, "_set_window_icon", Mock())
     monkeypatch.setattr(gui, "autostart_supported", lambda: False)
     monkeypatch.setattr(gui, "ServerThread", Mock(return_value=ui.server))
-    monkeypatch.setattr(gui, "start_tray", Mock(return_value=None))
+    monkeypatch.setattr(gui, "start_tray", Mock(return_value=tray))
     ui.root.after.side_effect = lambda delay, job: ui.jobs.update({delay: job})
     ui.root.state.return_value = "normal"
     ui.server.status.return_value = ServerStatus("running", 9876)
@@ -187,6 +189,28 @@ def test_one_failed_poll_does_not_stop_the_loop(tmp_path: Path,
         assert 300 not in ui.jobs  # quitting: not re-armed
 
     run_loop(monkeypatch, tmp_path, simulate)
+
+
+def test_failed_display_undo_is_told_from_the_tray_once(tmp_path: Path,
+                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    icon = Mock()
+
+    def simulate(ui: SimpleNamespace) -> None:
+        ui.root.state.return_value = "withdrawn"
+
+        def poll(note: str | None) -> None:
+            ui.server.status.return_value = ServerStatus("running", 9876, display_note=note)
+            ui.jobs[gui.POLL_MS if gui.POLL_MS in ui.jobs else 0]()
+
+        poll("temporary")
+        poll("not_restored")
+        poll("not_restored")
+        poll(None)
+
+    ui = run_loop(monkeypatch, tmp_path, simulate, tray=icon)
+    icon.notify.assert_called_once()
+    assert "did not come back" in icon.notify.call_args.args[0]
+    ui.server.recheck_displays.assert_called_once_with()  # at most every few seconds
 
 
 def test_addresses_are_looked_up_off_the_window_thread(tmp_path: Path,
@@ -223,3 +247,67 @@ def test_addresses_are_looked_up_off_the_window_thread(tmp_path: Path,
         assert threading.main_thread() not in threads
 
     run_loop(monkeypatch, tmp_path, simulate)
+
+
+def test_timer_in_the_tray_menu(monkeypatch: pytest.MonkeyPatch) -> None:
+    def menu(*items: Any) -> tuple[Any, ...]:
+        return items
+
+    menu.SEPARATOR = object()
+    factory = Mock()
+    monkeypatch.setitem(sys.modules, "pystray", SimpleNamespace(
+        Menu=menu, Icon=factory, MenuItem=lambda label, action, **opts:
+        SimpleNamespace(label=label, action=action, **opts)))
+    monkeypatch.setattr(tray, "make_icon", lambda size: "image")
+    status, cancel = ServerStatus("running"), Mock()
+    tray.start_tray("PC", None, lambda: False, Mock(), timer_text=lambda: gui._tray_timer(status),
+                    on_cancel_timer=cancel)
+    text, button, quit_item = factory.call_args.args[3][-3:]
+    assert quit_item.label == "Quit" and not text.visible(text) and not button.visible(button)
+    status = ServerStatus("running", timer=TimerStatus("a", 1, "sleep", 60, "23:41"))
+    assert text.visible(text) and button.visible(button)
+    assert text.label(text) == "Sleep timer: Sleep at 23:41" and not text.enabled
+    button.action(None, button)
+    cancel.assert_called_once_with()
+
+
+def test_timer_warning_cancel_and_quit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gui, "local_ipv4_addresses", list)
+    icon = Mock()
+
+    def simulate(ui: SimpleNamespace) -> None:
+        def poll(left: int | None, revision: int = 1) -> None:
+            timer = None if left is None else TimerStatus("a", revision, "shutdown", left, "23:41")
+            ui.server.status.return_value = ServerStatus("running", 9876, timer=timer)
+            ui.jobs[gui.POLL_MS if gui.POLL_MS in ui.jobs else 0]()
+
+        poll(62)
+        menus = icon.update_menu.call_count
+        poll(61)
+        icon.notify.assert_not_called()
+        assert icon.update_menu.call_count == menus  # not once a second
+        poll(60)
+        poll(59)
+        icon.notify.assert_called_once()
+        assert "shuts down in less than a minute" in icon.notify.call_args.args[0]
+        poll(30, revision=2)
+        assert icon.notify.call_count == 2
+        ui.events.put("cancel_timer")
+        poll(29, revision=2)
+        ui.server.cancel_timer.assert_called_once_with("a", 2)
+
+        ui.window.timer_card.allows_quit.return_value = False
+        ui.events.put("quit")
+        poll(28, revision=2)
+        ui.window.timer_card.allows_quit.assert_not_called()  # the loop went on first
+        ui.jobs.pop(1)()
+        ui.window.timer_card.allows_quit.assert_called_once_with()
+        ui.root.quit.assert_not_called()
+        ui.window.timer_card.allows_quit.return_value = True
+        sys.modules["pcremote.gui_window"].PcRemoteWindow.call_args.kwargs["on_quit"]()
+        ui.root.quit.assert_called_once_with()
+        ui.server.status.side_effect = OSError("broken")
+        sys.modules["pcremote.gui_window"].PcRemoteWindow.call_args.kwargs["on_quit"]()
+        assert ui.root.quit.call_count == 2
+
+    run_loop(monkeypatch, tmp_path, simulate, tray=icon)

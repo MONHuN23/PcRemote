@@ -14,7 +14,16 @@
 | `JumpTabsTest.kt`, `JumpListTest.kt` | `M7.9` | `list_tabs` / `jump_tab` / `media_tabs` JSON; asking when the list opens or the players change; 4 s limit; pin and follow-up query after a jump; error texts; an older PC. The list itself in every state, both taps, and pictures of it (`build/reports/tests/screenshots/jump-*.png`) |
 | `MediaControlTest.kt`, `MediaSheetTest.kt`, `MediaPolishTest.kt` | `M7.11` | drag to seek from where the video is now; mute states shown at once and checked on the PC; zoom on / off; the video card; the app volume hidden or shown; targets |
 | `MediaScreenshotTest.kt` (host: `MediaScreen.kt`) | `M7.11` | main screen and Media panel in every state at 412, 360 and 320 dp and in landscape (`build/reports/tests/screenshots/main*.png`, `media*.png`) |
+| `PowerMenuTest.kt` | `M7.12` | asking first; shutting down → off only when the connection ends; an app that stops it; refusals; lock and unlock; sleep and restart; Reconnect; the menu and the other panels; JSON |
+| `PowerScreenTest.kt` | `M7.12` | the menu, question and notices as a user meets them, no input while locked, an older PC; renders at 412 and 320 dp, in landscape and with double text size (`power-*.png`) |
+| `SleepTimerTest.kt` | `M8.5` | JSON; 1 s to 24 h without overflow; nothing shown before the PC says so; a lost answer only asks; stale, too late, not allowed; other phones; last seen and reconnect; last minute; the notices at the end; Power refused meanwhile |
+| `TimerScreenTest.kt` | `M8.5` | form, question, edit, cancel, countdown, locked, offline, an older PC, rotation; renders at 412, 360 and 320 dp, landscape, 1.5× and 2× text (`timer-*.png`) |
+| `AppFavoritesTest.kt` | `M8.6` | JSON; nothing opens before this connection's list; a double tap asks once; a lost answer or connection only asks for the list; every refusal; favorites per PC, at most four, hidden over Tailscale, removed on the PC; an older PC |
+| `AppsScreenTest.kt` | `M8.6` | tiles, list, question before a start, adding, moving and removing favorites, not allowed, empty, locked, an older PC, rotation; renders at 412, 360 and 320 dp, landscape, 1.5× and 2× text (`apps-*.png`) |
+| `DisplaySetupTest.kt` | `M8.7` | when the PC is asked and when not; one request at a time; stale, refused and lost answers; the new default; a new connection, an older PC, an unverified layout; Back and the Desktop shortcut; limits on what a PC may send |
+| `ProfilesScreenTest.kt` | `M8.7` | 1, 2, 3 and 6 displays, preview, trial, another primary, saving, editing and deleting, a lost and a renamed display, Enable, a PC that can't tell, an older PC; renders at 412, 360 and 320 dp, landscape, 1.5× and 2× text (`profiles-*.png`) |
 | `RemoteViewModelTest.kt` | `M3.2`, `M3.6` | Discovery deduplication; saved-server auto-connect on launch; wrong-PIN (`4001`) prompt; session replaced (`4002`) stop-retry; manual IP fallback; sensitivity `config` dispatch |
+| `TransportTest.kt`, `RemoteViewModelTest.kt`, `ConnectionSheetTest.kt` (`remote_*`), `VpnAccessTest.kt`, `RemoteAccessScreenshotTest.kt` | `M8.3` | fake VPN and DNS: unclear or changed names, VPN lost and back, `403`, `4001`, `4002`, PIN off, late DNS answers, no PIN on another endpoint, no proxy, no redirect; pairing, forgetting, older settings; pictures (`remote-*.png`) |
 | Compose UI Tests | `M3.4`, `M3.5` | Quick controls tap & hold auto-repeat via `LoopbackMockTransport`; Compose-mode batch send + Enter-after-send switch state; Backspace/arrow hold auto-repeat (stops on release or real drag, survives small drift); Live Keystroke sentinel diffing; shortcut pill `key`+`modifiers` payloads |
 
 ---
@@ -27,10 +36,14 @@ From `android/` run the unit tests and debug build.
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
+`LiveBackendIntegrationTest` has a remote case for a real `--dry-run` server. It needs `100.64.0.0/10` addresses on the machine, so run server and test inside a throwaway network namespace (`unshare -n`, addresses on `lo`) with `-Dpcremote.remoteHost`, `-Dpcremote.remotePhone`, `-Dpcremote.remoteStranger` and `-Dpcremote.testPin`. Never add such addresses to a real network.
+
 After both backend (`pytest backend/tests`) and Android tests pass, execute the real-hardware couch/TV checklist in section E of [IMPLEMENTATION_PLAN.md](../../IMPLEMENTATION_PLAN.md) after both isolated dry-run checks.
 
 ## M7.7 layout and input checks
 
 Run `./gradlew.bat testDebugUnitTest assembleDebug` from `android/`. The Robolectric fixtures use SDK 35. `ShellTest` measures the header, pad, quick row and dock in several safe pane sizes with a loopback session. `ShortcutSettingsTest` checks the draft limit, ordering and saving an empty list. `DisplaySheetTest` and `MediaScreenshotTest` render the five M7.8 Android views with synthetic data under `app/build/reports/tests/screenshots/`. The map keeps each tile's true proportions. The card provides Jump, Rename and Lock with full touch targets.
+
+`DisplayTrialDialogTest` checks the Keep / Revert question (Back, large text, landscape, above the other panels) and renders it. `DisplayTrialActivityTest` rotates the real activity during the countdown. `DisplaySwitchAuditTest` covers late and stale answers and older PCs. `LiveBackendIntegrationTest` tries, undoes and keeps a display setup and a display profile against `--dry-run`.
 
 The [device matrix](../ux-android.md#bundle-a-evidence-and-exit) includes checks that still need a physical phone and Windows PC. Record navigation mode, cutout, TalkBack, IME, focus restoration, held input during sleep and network loss, and pointer latency while polling. An emulator screenshot cannot establish those results.

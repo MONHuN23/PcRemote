@@ -157,14 +157,15 @@ All messages are UTF-8 JSON objects containing a top-level `"type"` string (`sna
   }
   ```
 * **WebSocket Endpoint:** `ws://<ip>:9876/ws`
-  * Clients outside the local network get `403 Forbidden`.
+  * Clients outside the local network get `403 Forbidden`, on `/health` as well.
+  * **Remote route** *(M8.3)*: a connection is remote when the client's or the PC's own address is in `100.64.0.0/10` (Tailscale's range, also as IPv4-in-IPv6). It gets `403` unless the PC's owner allowed remote access, the PIN is on, the client is exactly the approved address and the PC was reached at exactly the approved address. Tailscale's IPv6 range (`fd7a:115c:a1e0::/48`), Teredo, 6to4 and local NAT64 addresses always get `403`. The server decides from the socket. A client cannot say which route it uses. A client must not retry a `403` on this route by itself. UDP discovery never answers on it.
   * Requests containing an HTTP `Origin` header are rejected during handshake with `403 Forbidden`.
   * Server sets `TCP_NODELAY = 1` on the accepted TCP socket.
   * Protocol-level WebSocket Ping/Pong keepalive runs every `15s` (`10s` timeout).
 
 ### 6.3 Connection & Authentication Lifecycle
 
-Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only for an actually PIN-authenticated session with PC opt-in (`clipboard_enabled`, default false) and an available provider. Missing means unavailable. Recheck permission per action. No probes, retries, automatic sync or paste. Trusted Wi-Fi only. The PIN does not encrypt traffic. OS history can retain replaced text.
+Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only for an actually PIN-authenticated session with PC opt-in (`clipboard_enabled`, default false) and an available provider. Missing means unavailable. Recheck permission per action. Over the remote route it also needs `remote_clipboard_enabled`. No probes, retries, automatic sync or paste. Trusted Wi-Fi only. The PIN does not encrypt traffic. OS history can retain replaced text.
 
 
 1. **`hello` (Server -> Client, sent immediately on connect):**
@@ -194,6 +195,10 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
      "session_id": "f47ac10b"
    }
    ```
+   Optional `power` *(M7.12)*: the power actions this PC offers, e.g. `["lock","sleep","restart","shutdown"]` (§6.4 item 17). Missing on older PCs and when the PC offers none; clients then show no Power button. Ignore unknown names.
+   Optional `timer` *(M8.5)*: the actions the PC's sleep timer offers this connection, e.g. `["sleep","shutdown","hibernate"]` (§6.4 item 18). `[]` means that the PC has the timer but doesn't allow it now. Missing on older PCs and over the remote route; clients then show no timer. Ignore unknown names.
+   Optional `apps` *(M8.6, boolean)*: `true`: this phone may open the apps that the owner approved (§6.4 item 19). `false`: the PC can do it, but doesn't allow it now. Missing on older PCs, and over the remote route unless it is allowed there; clients then show no apps.
+   Optional `display_setup` *(M8.7, only `true`)*: the PC lists connected displays that are off and keeps display profiles (§6.4 item 20). Missing on older PCs, over the remote route and when the PC can't do it; clients then show neither.
    *(On wrong PIN: server delays 500 ms, sends `error` with `"code": "AUTH_FAILED"`, and closes with WebSocket code `4001` after 3 failed attempts or auth timeout. Wrong PINs are also counted across connections: an address that must wait gets the same code, a `message` with the remaining seconds, and `4001`, even for the right PIN.)*
 
 ### 6.4 Client -> Server Input & Control Messages
@@ -390,10 +395,11 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    Both levels are integer percentages from 0 to 100 inclusive. Invalid commands return `INVALID_PAYLOAD`. Intermediate writes may be coalesced by control and target. Missing or null levels hide the corresponding control on older or unsupported systems.
 
 16. **Switch Display Setup (`set_display_config`, `confirm_display_change`)** *(M5.3; optional, backward compatible)*
-   * `set_display_config`: `action` = `"only"` (just `id` stays on, at 0,0), `"extend_all"` (every connected display on, extended desktop; no `id`), `"set_primary"` (`id` becomes primary at 0,0; every other display shifts with it) or `"disable"` (switch `id` off). `id` (`1..128` chars, from the last `displays`) is required except for `extend_all`. Switching a single *inactive* display back on is not offered: use `extend_all`.
-   * The PC validates (`SDC_VALIDATE`), snapshots the layout, applies it, then replies `display_change_pending {seconds: 15}` followed by `displays` with `result: "pending"`. Unless `confirm_display_change` arrives within 15 s, **or** the phone disconnects, **or** another phone takes over (`4002`), the PC restores the snapshot and sends `displays` with `result: "reverted"`. One change at a time (`"busy"`). A change drops any cursor lock.
-   * `confirm_display_change`: `keep` (`bool`, default `true`): `true` keeps the layout (`result: "confirmed"`), `false` undoes it now (`"reverted"`); nothing pending answers `"no_change"`.
-   * Rejections answer `displays` with `result`: `"last_display"` (would leave zero active displays), `"no_change"` also for `extend_all` when every display is already on, `"not_found"`, `"no_change"`, `"rejected"` (Windows refused the validation), `"failed"`, `"unavailable"` (provider without switching).
+   * `set_display_config`: `action` = `"only"` (just `id` stays on, at 0,0), `"extend_all"` (every connected display on, extended desktop; no `id`), `"set_primary"` (`id` becomes primary at 0,0; every other display shifts with it) or `"disable"` (switch `id` off). `id` (`1..128` chars, from the last `displays`) is required except for `extend_all`. A single *inactive* display and a whole profile have actions of their own (`"enable"`, `"profile"`, item 20). Without `auth_ok.display_setup` only `extend_all` brings displays back.
+   * The PC snapshots the layout, validates the change (`SDC_VALIDATE`), applies it and reads the displays back. Only when they show the requested change does it send `display_change_pending`, followed by `displays` with `result: "pending"` (left out when the change has ended by then). Unless `confirm_display_change` arrives within 15 s, **or** the phone disconnects, **or** another phone takes over (`4002`), the PC restores the snapshot. One change at a time: `"busy"` also covers an earlier Windows call that has not returned yet. A change drops any cursor lock.
+   * `confirm_display_change`: `keep` (`bool`, default `true`): `true` keeps the layout (`result: "confirmed"`), `false` undoes it now (`"reverted"`); nothing pending answers `"no_change"`. A Keep that arrives after the deadline, or after the displays changed by themselves, is not saved: the PC goes back and answers `"reverted"`.
+   * **A result says what the PC saw afterwards** *(M8.2)*: `"reverted"` only when the displays really match the snapshot, `"confirmed"` only when the kept layout is on. The `displays` list next to it is read after the change, never before it. The optional `change_detail` (§6.5 item 6) carries what the result alone can't say.
+   * Rejections answer `displays` with `result`: `"last_display"` (would leave zero active displays), `"no_change"` (also for `extend_all` when Windows changed nothing; that does **not** mean every connected display is on, because Windows recalls its last extended setup), `"not_found"`, `"rejected"` (Windows refused the validation), `"failed"` (without `change_detail`: the displays are as before), `"unavailable"` (provider without switching).
    ```json
    {
      "type": "set_display_config",
@@ -401,6 +407,72 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
      "id": "1a2b3-1102"
    }
    ```
+
+17. **Power (`power`)** *(M7.12; optional, backward compatible)*
+
+   `{"type":"power","action":"shutdown"}`
+
+   * `action` = `"lock"`, `"sleep"`, `"restart"` or `"shutdown"`. Send only what `auth_ok` offered in `power`. Clients ask the user before `restart` and `shutdown`; the PC does not ask again.
+   * The PC never closes apps by force, so an app with unsaved work can stop a restart or shutdown.
+   * The PC answers with `power_result` (§6.5 item 7). One command runs at a time.
+   * It needs no more than a logged-in session, like all input. With the PIN turned off, any device on the home network can send it.
+   * *(M8.3)* Home network only: a remote connection gets no `power` in `auth_ok` and no `lock_state`, and a `power` it sends anyway is answered with `UNAUTHORIZED`.
+   * *(M8.5)* While the sleep timer runs, `sleep`, `restart` and `shutdown` are answered with `timer_active` and nothing happens. Cancel the timer first. `lock` stays possible.
+
+18. **Sleep timer (`timer_get`, `timer_set`, `timer_cancel`)** *(M8.5; optional, backward compatible)*
+
+   ```json
+   {"type":"timer_get","request_id":"t1"}
+   {"type":"timer_set","request_id":"t2","action":"sleep","seconds":1800}
+   {"type":"timer_set","request_id":"t3","action":"shutdown","seconds":2700,"id":"9f2c61ab","revision":7}
+   {"type":"timer_cancel","request_id":"t4","id":"9f2c61ab","revision":8}
+   ```
+
+   * The PC owns the one timer. It keeps running when the phone disconnects, closes or is replaced (`4002`). The next phone that logs in with the PIN can manage it.
+   * `action` = `"sleep"`, `"shutdown"` or `"hibernate"`; send only what `auth_ok.timer` or `timer_state.actions` offers. `seconds` is a whole number from 1 to 86400, counted from the moment the PC accepts it. There is no unit field.
+   * `timer_set` without `id` and `revision` starts a timer, and is `stale` if one is already active. With both it replaces exactly that revision. `timer_cancel` needs both. `revision` never goes down, not even across timers.
+   * `request_id` as for the clipboard. The same request again within a session gets the first answer's result and is not carried out twice. The same id with other content is `INVALID_PAYLOAD`, and so is any unknown field.
+   * Clients ask the user before `timer_set`. After a lost answer they send `timer_get` only, never the command again.
+   * It needs the owner's opt-in on the PC (`timer_enabled`, default false), the PIN turned on, and a session that logged in with it. The PC checks this again right before the action. A new PIN, turning off the PIN or the opt-in ends a running timer.
+   * Home network only, like Power: over the remote route all three are answered with `UNAUTHORIZED`.
+   * Each is answered with `timer_state` (§6.5 item 9).
+
+19. **Approved apps (`apps_get`, `app_launch`)** *(M8.6; optional, backward compatible)*
+
+   ```json
+   {"type":"apps_get","request_id":"a1"}
+   {"type":"app_launch","request_id":"a2","id":"5b0c9e1f7a2d4c68"}
+   ```
+
+   * The owner picks and approves up to 12 programs in the PC window. The phone can only name one of them by its `id`. A path, a parameter or any other field is `INVALID_PAYLOAD`.
+   * `app_launch` brings the program's one window forward, or starts the program once if it has none. It never picks among several windows and never starts a second copy because something was unclear.
+   * It needs the opt-in on the PC (`launcher_enabled`, default false), the PIN turned on, a session that logged in with it, the entry's own **Allow launch**, and an unlocked PC whose own screen this user is signed in to. The PC checks this again right before it acts.
+   * Over the remote route it also needs `remote_launcher_enabled` and the entry's own **Allow over Tailscale**, both off by default. Entries without it are not listed there and are `stale`.
+   * Changing what an entry starts gives it a new `id`. Old ones are never used again.
+   * `request_id` as for the timer. The same request again gets the first answer and is not carried out twice, also after a reconnect. The same id with other content is `INVALID_PAYLOAD`.
+   * After a lost answer clients send `apps_get` only, never the launch again. Nothing starts by itself after a reconnect or wake-up.
+   * Answers: `apps_state` and `app_result` (§6.5 item 10).
+
+20. **Display profiles (`display_setup_get`, `display_profile_save`, `display_profile_delete`, and `set_display_config` with `"enable"` or `"profile"`)** *(M8.7; optional, backward compatible)*
+
+   ```json
+   {"type":"display_setup_get","request_id":"d1"}
+   {"type":"display_profile_save","request_id":"d2","revision":"9c41f0de22ab7350","name":"Desktop","primary":"1a2b3-1100","capture":true}
+   {"type":"display_profile_save","request_id":"d3","revision":"9c41f0de22ab7350","id":"desktop","name":"Desk"}
+   {"type":"display_profile_delete","request_id":"d4","id":"desktop"}
+   {"type":"set_display_config","action":"enable","id":"1a2b3-1102","revision":"9c41f0de22ab7350"}
+   {"type":"set_display_config","action":"profile","id":"desktop","revision":"9c41f0de22ab7350","primary":"1a2b3-1100"}
+   ```
+
+   * Send these only after `auth_ok.display_setup`. `displays` stays what it was: active displays only. The list of displays that are off is expensive for Windows, so ask for it when the user opens the display setup, never on a timer.
+   * The first three are answered with `display_setup` (§6.5 item 11). `request_id` as for the clipboard: a repeated one is `INVALID_PAYLOAD`, and so is any unknown field.
+   * **`revision`** comes from the last `display_setup` and stands for exactly what the user was shown. If a display, the layout or a profile has changed since, nothing happens and the result is `"stale"`: load the setup again and let the user look.
+   * `display_profile_save` with `capture: true` saves the layout that is on now: which displays, their relative positions and the primary one. Without `id` it makes a new profile (`capture` must then be `true`), with `id` it changes that one: `name`, `primary`, and the layout only with `capture`. `name` is 1 to 30 characters after trimming and unique without regard to case. `primary` is one of the profile's displays; left out, it stays as it is (with `capture`: the display that is primary now). At most 12 profiles.
+   * The PC gives out profile ids. A new profile named “Desktop” or “Cinema” gets the id `desktop` or `cinema`, if that is free. `all` (All displays) always exists: it is worked out from what is connected, can be renamed and changed, but not deleted.
+   * `"enable"` turns on one display from `targets` whose `state` is `"available"`, and no other. `"profile"` turns on exactly the profile's displays, with `primary` or the profile's own as primary at 0,0. Everything else goes off. A display that is missing is never replaced by another one.
+   * Both go through the trial of item 16: validated first, read back, 15 s, `confirm_display_change`. Another set of displays or another primary than asked for is undone and `"failed"`. Keeping a profile with another `primary` also saves that as the profile's default. If the layout is on already, the answer is `"no_change"`, or `"ok"` when only the profile's default primary changed.
+   * Home network only: over the remote route the first three are answered with `UNAUTHORIZED` and the actions with `"not_allowed"`. They need no more than a logged-in session there, like every other display change.
+   * *(M8.7)* The PC's own window can start a trial, too. The phone is told as usual (`display_change_pending`) and may answer it, but its disconnect does not undo it. A phone on the remote route only gets the list afterwards.
 
 ### 6.5 Server -> Client Status & Error Messages
 
@@ -421,6 +493,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    ```
 
 2. **Error Notification (`error`)**
+   * Over the remote route the PC accepts pointer, keyboard, text, media, volume, brightness, `get_displays` and `focus_display`. Clipboard, `rename_display` and the approved apps *(M8.6)* need their own permission on the PC. Every message type that is not on the server's list, including future ones, returns `UNAUTHORIZED` ("Not allowed over the remote route") without closing the session *(M8.3)*.
    * `code`: `"AUTH_FAILED" | "UNAUTHORIZED" | "INVALID_JSON" | "UNKNOWN_TYPE" | "INVALID_PAYLOAD"`
    * Non-auth errors (`INVALID_JSON`, `UNKNOWN_TYPE`, `INVALID_PAYLOAD`) return `error` **without** closing an authenticated WebSocket session.
    ```json
@@ -434,6 +507,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
 3. **Custom WebSocket Close Codes**
    * `4001`: Authentication failed, timed out or must wait, or the PIN was changed on the PC (Android client must **not** auto-retry blindly; prompt user to check PIN).
    * `4002`: Session replaced by a newer authenticated connection (Android client stops auto-reconnecting and shows `"Connected elsewhere / Disconnected"`).
+   * `1001` with reason `REMOTE_ACCESS_OFF` *(M8.3)*: the owner withdrew the remote permission or turned the PIN off. The next attempt gets `403`.
    * The standard codes `1001` (server closing, or a PC setting changed that the phone must notice) and `1013` (too many connections that have not logged in) are normal drops: the client may reconnect.
 
 4. **Text-Field Focus Hint (`focus`)** *(added after v0.1.0; optional, backward compatible)*
@@ -496,9 +570,17 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * `available`: `false` when the PC can't list displays (not Windows outside `--dry-run`, or the query failed); `displays` is then empty.
    * `displays`: active displays sorted left to right, then top to bottom: `id` (adapter LUID + target id, e.g. `"1a2b3-1102"`; stable while Windows runs, may change after a reboot; the GDI name `\\.\DISPLAYn` only when the display configuration API failed), `name` (EDID friendly name, e.g. `"TCL TV"`; `"Display n"` when the monitor reports none; duplicates get `" 2"`), `x`, `y`, `width`, `height` (physical pixels on the virtual desktop), `scale` (Windows scale, `1.5` = 150 %), `refresh_hz` (`null` if unknown), `primary`, `cursor` (the cursor is on it now).
    * `locked`: id of the display the cursor is locked to, or `null`.
-   * `result`: `null` for `get_displays`; for `focus_display` `"ok" | "not_found" | "failed" | "unavailable"`; for `set_display_config` / `confirm_display_change` also `"pending" | "confirmed" | "reverted" | "last_display" | "no_change" | "busy" | "rejected"` (item 16).
+   * `result`: `null` for `get_displays`; for `focus_display` `"ok" | "not_found" | "failed" | "unavailable"`; for `set_display_config` / `confirm_display_change` also `"pending" | "confirmed" | "reverted" | "last_display" | "no_change" | "busy" | "rejected"` (item 16), and `"stale"` for `enable` and `profile` (§6.4 item 20).
    * Optional `jump_detail` (only on `media_session` `jump` / `jump_tab` replies when `result == "ok"`, omitted otherwise): `"tab_activated" | "focused" | "window_only" | "focus_denied" | "cursor_only"`.
-   * `display_change_pending` (`{"type":"display_change_pending","seconds":15}`) precedes the `pending` reply: the countdown the phone shows as Keep / Revert.
+   * `display_change_pending` (`{"type":"display_change_pending","seconds":15,"remaining_ms":14980}`) precedes the `pending` reply: the countdown the phone shows as Keep / Revert. Optional `remaining_ms` *(M8.2, integer, `0..60000`)* is the time left until the PC goes back, measured when the message was sent; without it clients count from `seconds`. The PC alone decides when time is up: at zero a client waits for the result.
+   * Optional `change_detail` *(M8.2; only for display setup changes, omitted otherwise)*. Clients that don't know a value ignore it; older clients see only `result`.
+     * With `"reverted"`, once: `"expired"` (Keep came after the deadline), `"screens_changed"` (the displays changed during the countdown, so nothing was saved).
+     * With `"pending"`, once *(M8.7, only for `enable` and `profile`)*: `"adjusted"` (the right displays are on, but Windows chose other sizes or positions than the profile has).
+     * `"temporary"` (first with `"confirmed"`): the layout is on, but Windows could not save it. It can be gone after a restart or a replug.
+     * `"not_restored"` (first with `"failed"`): going back did not work; `displays` shows what is on now.
+     * `"unverified"` (first with `"failed"`): the PC can't tell what is on, or a Windows call is still running. When that call ends, the PC sends one more `displays` with the real outcome.
+     * `temporary`, `not_restored` and `unverified` describe the PC, so every later `displays` repeats them, also to a newly connected phone and with any `result`, until the displays change, another change succeeds or `get_displays` finds the PC in order again.
+   * Optional `can_switch` *(M8.3, boolean, omitted when `true`)*: `false` means that this connection may not change the display setup (remote route). `set_display_config` and `confirm_display_change` then return `result: "not_allowed"`. `rename_display` does the same without its permission, and `can_rename` is `false`.
    * Each display may include `brightness` (0–100) when its physical monitor supports hardware brightness.
    * M5.4 adds optional per-display `nickname` (string or `null`) and `can_rename` (boolean, defaults to `false`). Clients show `nickname ?: name`. The monitor's own `name` stays in the reply for older clients.
    * For `rename_display`, `result` is `"ok" | "not_found" | "unsupported" | "failed"`. `unsupported` means the PC lacks a stable key for the display or cannot offer rename. `failed` includes config save failures.
@@ -517,6 +599,123 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
      ]
    }
    ```
+
+7. **Power result (`power_result`)** *(M7.12; reply to `power`)*
+
+   `{"type":"power_result","action":"shutdown","result":"ok"}`
+
+   * `result`: `"ok" | "failed" | "other_users" | "busy" | "unavailable" | "timer_active"`. `other_users`: someone else is signed in too, so Windows refused. `timer_active` *(M8.5)*: the sleep timer is running (§6.4 item 17). Treat an unknown result as `failed`.
+   * `ok` for `restart` and `shutdown` means that Windows accepted it. The PC is only off once the connection ends. If it stays, an app is holding it up.
+   * `ok` for `lock` comes after the PC is really locked. `ok` for `sleep` comes just before the PC goes to sleep, and `failed` may follow.
+
+8. **Lock state (`lock_state`)** *(M7.12)*
+
+   `{"type":"lock_state","locked":true}`
+
+   Sent when the PC gets locked or unlocked, from the phone or at the PC, and right after `auth_ok` if it is already locked. Windows takes no input from PcRemote while it is locked.
+
+9. **Sleep timer (`timer_state`)** *(M8.5; reply to `timer_*`, and sent on every change)*
+
+   ```json
+   {
+     "type": "timer_state",
+     "request_id": "t2",
+     "result": "ok",
+     "actions": ["sleep", "shutdown"],
+     "timer": {"id": "9f2c61ab", "revision": 7, "state": "running", "action": "sleep", "seconds": 1800, "remaining_ms": 1799990},
+     "last": {"action": "shutdown", "result": "canceled", "at": 1798603200000}
+   }
+   ```
+
+   * `request_id` and `result` are missing when the PC reports a change by itself. It does that only for a session that has sent a `timer_*` message, so older phones never see this message. `result` is also missing in the answer to `timer_get`.
+   * `result`: `ok`; `disabled` (the PC doesn't allow it now); `stale` (another timer or revision is active, or none); `too_late` (the action has begun); `unavailable` (the PC doesn't offer this action); `failed` (it could not be saved, nothing changed).
+   * `actions`: what the timer offers now. `[]`: not allowed; `timer` and `last` are then `null`.
+   * `timer`: the active timer or `null`. `state` is `running` or `executing`; an executing one can't be changed or canceled. Count down from `remaining_ms` with a clock of your own, never with the time of day.
+   * `last`: how the previous timer ended, or `null`. `at` is the PC's time in ms since 1970, for display only. Its `result`:
+
+     | `result` | Meaning |
+     |---|---|
+     | `done` | The PC slept or hibernated and is awake again. |
+     | `accepted` | Windows took the shutdown. It is off only once the connection ends. |
+     | `blocked` | Windows took the shutdown, but the PC is still on a minute later. |
+     | `unverified` | It may have happened: Windows said yes without a trace of it, or PcRemote ended in the middle. |
+     | `failed`, `other_users`, `locked` | Windows refused; as in `power_result`. `locked`: because the PC is locked. |
+     | `canceled` | Canceled from a phone or at the PC. |
+     | `interrupted` | PcRemote was closed or restarted while the timer ran. |
+     | `missed` | The PC slept through the end, or was more than 5 s late. |
+     | `revoked` | The permission ended: opt-in, PIN on, or a new PIN. |
+     | `display_trial`, `busy` | Skipped: a display change waited for an answer, or another power command ran. |
+     | `not_saved`, `unavailable` | Skipped: the start of the action could not be saved, or the PC no longer offers it. |
+
+     Treat an unknown one as "did not run". Nothing on this list is ever made up for later.
+
+10. **Approved apps (`apps_state`, `app_result`)** *(M8.6)*
+
+   ```json
+   {
+     "type": "apps_state",
+     "request_id": "a1",
+     "allowed": true,
+     "apps": [{"id": "5b0c9e1f7a2d4c68", "name": "Brave", "icon": "browser", "pin": true, "running": true}]
+   }
+   {"type": "app_result", "request_id": "a2", "id": "5b0c9e1f7a2d4c68", "result": "focused"}
+   ```
+
+   * `apps_state` answers `apps_get`. Without `request_id` the PC reports a change of the list or the permission, only to a session that has sent `apps_get` or `app_launch`. `allowed: false` comes with an empty list.
+   * `apps`: what this phone may open on this route, in the owner's order. Paths, parameters and window titles are never sent. `icon`: `browser`, `player`, `calculator`, `sound`, `editor` or `app`; treat an unknown one as `app`. `pin`: the owner allows it among the phone's favorites. `running`: it has a window now; missing when the PC didn't look or can't tell.
+   * `app_result.result`:
+
+     | `result` | Meaning |
+     |---|---|
+     | `focused` | Its open window is in front now. |
+     | `opened` | It was started, and its window is in front. |
+     | `started` | Windows accepted the start. No window in front was seen yet. |
+     | `focus_denied` | It is open, but Windows didn't let its window come forward. |
+     | `multiple` | Several windows fit, or the PC can't tell. Nothing was done. |
+     | `missing` | The program or its folder isn't there. |
+     | `changed` | Something else is at that place now. The owner has to approve it again. |
+     | `stale` | No such approved app (any more). |
+     | `disabled` | The PC doesn't allow it now. |
+     | `locked` | The PC is locked, or another user or a remote desktop has the screen. |
+     | `admin` | It asks for administrator rights, or PcRemote itself has them. Neither is passed on. |
+     | `busy` | Another launch, a display change or a fullscreen switch is under way. |
+     | `failed` | Windows refused. |
+     | `unverified` | No answer from Windows in time. It may still open. |
+
+     The answer can take up to 12 s. Treat an unknown result as `failed`.
+
+11. **Display setup (`display_setup`)** *(M8.7; reply to `display_setup_get`, `display_profile_save`, `display_profile_delete`)*
+
+   ```json
+   {
+     "type": "display_setup",
+     "request_id": "d1",
+     "available": true,
+     "result": null,
+     "revision": "9c41f0de22ab7350",
+     "targets": [
+       {"id": "1a2b3-1100", "name": "LG 27GL850", "nickname": null, "state": "active", "primary": true,
+        "x": 0, "y": 0, "width": 2560, "height": 1440},
+       {"id": "1a2b3-1102", "name": "TCL TV", "nickname": "TV", "state": "available", "primary": false,
+        "x": null, "y": null, "width": 3840, "height": 2160}
+     ],
+     "profiles": [
+       {"id": "desktop", "name": "Desktop", "state": "ready", "active": true, "primary": "1a2b3-1100",
+        "displays": [{"id": "1a2b3-1100", "x": 0, "y": 0, "width": 2560, "height": 1440}], "missing": []},
+       {"id": "cinema", "name": "Cinema", "state": "missing", "active": false, "primary": null,
+        "displays": [], "missing": ["TV"]},
+       {"id": "all", "name": "All displays", "state": "ready", "active": false, "primary": "1a2b3-1100",
+        "displays": [{"id": "1a2b3-1100", "x": 0, "y": 0, "width": 2560, "height": 1440},
+                     {"id": "1a2b3-1102", "x": 2560, "y": 0, "width": 3840, "height": 2160}], "missing": []}
+     ]
+   }
+   ```
+
+   * `available: false` comes with empty lists and an empty `revision`: the PC couldn't read its displays.
+   * `targets`: at most 16 connected displays, the active ones first. `state`: `"active"`; `"available"` (off, can be enabled); `"busy"` (connected, but the graphics card has no free output for one more); `"ambiguous"` (the PC can't tell it from another one, so it doesn't offer it). `x` and `y` are `null` while it is off. `width` and `height` are its preferred size then, or `null`. A display that is in standby or unplugged may not be listed at all.
+   * `profiles`: saved ones in the order they were saved, `all` last. `state`: `"ready"`; `"missing"` (a saved display isn't connected, or is on another port now); `"ambiguous"`; `"busy"`. Only a ready one can be applied. `active`: exactly its displays are on with its default primary; they can still be in other places, and applying the profile moves them back. `displays`: what applying it would turn on, with the primary at 0,0; sizes and positions of displays that are off are the PC's best guess. `missing`: names of displays it can't use; `all` can be ready and still leave some out. Treat an unknown `state` like `"busy"`.
+   * `result`: `null` for `display_setup_get`, else `"ok"`, `"stale"`, `"not_found"` (no such profile), `"name_taken"`, `"limit"` (12 profiles), `"ambiguous"` (a display in this layout is mirrored or can't be told apart, so it can't be saved), `"busy"` (a display change is under way), `"failed"` (the settings couldn't be written) or `"unavailable"`. Treat an unknown one as `failed`.
+   * Keys, ports and paths of monitors stay on the PC.
 
 ### 6.6 Mock Backend & Independent Testing Strategy
 * **Backend `--dry-run` Mode:** `python -m pcremote --dry-run` runs the full UDP discovery + WebSocket server using `LoggingMockInputController` instead of `Win32InputController`, allowing automated integration tests and Android emulator testing on the developer's PC without hijacking the physical cursor.
@@ -603,6 +802,24 @@ PcRemote/
 ---
 
 ## 10. Current Project Status
+
+**M8.3 — Remote access over Tailscale, off by default (30 December 2026).** The PC used to accept `100.64.0.0/10` like the home network. It now refuses that range until the owner opens **Settings > Tailscale**, approves one phone address and turns it on; the PIN is always required there. The phone saves a second, separate address with its own PIN entry, opens it only through the VPN and never falls back. Clipboard and display names need a permission each, layout changes stay at home. **Whoever already uses PcRemote over Tailscale has to allow it once on the PC and enter the PIN again.** Additive wire changes: `can_switch`, `result: "not_allowed"`, close reason `REMOTE_ACCESS_OFF`, `403` for the shared range (§6.2, §6.4, §6.5); `PROTOCOL_VERSION` stays 1. Automated tests and a loopback run only; the real network check (3a) is open ([steps](research/OPEN_QUESTIONS.md#r8-n-m83)).
+
+**M8.4 — One Controls panel (30 December 2026).** The phone's Settings button became **Controls**, after the approved prototype: Displays, the three window moves, Power and Settings, each only where this PC can do it. The last quick button can open it. M7.12 (Power) is part of this stack and stays off over the Tailscale route. No wire change. Automated tests and rendered screens only; the [hands-on steps](research/OPEN_QUESTIONS.md#r8-d-m84) are open.
+
+**M8.5 — One PC-owned sleep timer, off by default (30 December 2026).** Sleep, shut down or hibernate in 1 s to 24 h, from Controls > Power & timer on the phone. The PC runs the timer, so the phone may go. It needs **Sleep timer** and **Require PIN** in the PC window and a phone that logged in with the PIN; it is refused over the Tailscale route. It acts once or not at all: nothing missed is made up for. The PC window and tray show, warn and cancel. While it runs, sleep, restart and shut down from the Power menu are refused. Additive wire changes: `auth_ok.timer`, `timer_get` / `timer_set` / `timer_cancel`, `timer_state`, `power_result` `timer_active` (§6.4 items 17 and 18, §6.5 items 7 and 9); `PROTOCOL_VERSION` stays 1. New config keys `timer_enabled` and `sleep_timer`. Automated tests, rendered screens and a live dry run with and without PIN only; no real PC slept or shut down. The [hands-on steps](research/OPEN_QUESTIONS.md#r8-p-m85) are open, hibernate among them.
+
+**M8.6 — Approved apps, off by default (30 December 2026).** The owner approves up to 12 programs in the PC window under **Settings > Approved apps**, each with its own permission, and another one for Tailscale. The phone lists them under Controls > Apps and shows up to four favorites per PC at the top of Controls. A tap brings the one open window forward or starts the program once. The phone sends only the entry's ID. Several windows, a changed program, a locked PC or missing rights mean that nothing starts, and a lost answer never leads to a second try. Additive wire changes: `auth_ok.apps`, `apps_get` / `app_launch`, `apps_state` / `app_result` (§6.4 item 19, §6.5 item 10); `PROTOCOL_VERSION` stays 1. New config keys `launcher_enabled`, `remote_launcher_enabled` and `apps`. Automated tests, rendered screens and a live dry run with and without PIN only; no real app was started. The [hands-on steps](research/OPEN_QUESTIONS.md#r8-a-m86) are open.
+
+**M8.7 — Desktop, Cinema and All displays (30 December 2026).** The Displays panel also lists connected displays that are off, each with **Enable**, and has a page of display profiles. A profile remembers which displays are on, their positions and the primary one; **All displays** is worked out from what is connected. A tap shows what would change, **Try layout** starts the usual 15 seconds with Keep / Revert. A display that is missing or can't be told apart makes the profile unusable, and no other one takes its place. The PC window can save, edit and try profiles, too (**Settings > Display profiles**). At home only. Additive wire changes: `auth_ok.display_setup`, `display_setup_get` / `display_profile_save` / `display_profile_delete` answered by `display_setup`, `set_display_config` with `enable` and `profile`, result `stale` and `change_detail` `adjusted` (§6.4 item 20, §6.5 items 6 and 11); `PROTOCOL_VERSION` stays 1. New config key `display_profiles`; it holds monitor keys, not Windows' runtime IDs. Automated tests against a fake of the Windows display calls, rendered screens and a live dry run with and without PIN only; no real display was changed. The [hands-on steps](research/OPEN_QUESTIONS.md#r8-d-m87) are open.
+
+**M8.2 — Honest display changes (30 December 2026).** The PC reads the displays back after every change, save and undo, and reports only that. Windows calls never overlap, also after a timeout. Keep is refused after the deadline and after a hot-plug. Phone and PC window ask Keep / Revert above everything else, with the PC's remaining time, and keep a note while something is wrong. Additive wire fields `remaining_ms` and `change_detail` (§6.4 item 16, §6.5 item 6); `PROTOCOL_VERSION` stays 1, and phones and PCs from before M8.2 work with the new ones (live dry run, with and without PIN). Automated tests only, no real display was changed; the [hands-on steps](research/OPEN_QUESTIONS.md#r8-d-m82) are open.
+
+**M8.1 — Window recovery (30 December 2026).** Displays says “Disconnect from desktop” instead of “Turn off”, stays reachable with one active screen, and can move the front window. Previous app and Move window left/right are pinnable shortcuts. No wire change (existing `key`). Automated tests only; the hands-on check (1c) is open.
+
+**30 December 2026 — Research checkpoint only.** [M8 candidates](IMPLEMENTATION_PLAN.md#m8) cover [couch controls](research/CONVENIENCE_AND_REMOTE_ACCESS_RESEARCH.md) and [remote access](research/REMOTE_ACCESS_RESEARCH.md). The [findings and hardware checks](research/OPEN_QUESTIONS.md#r8) remain open. The baseline is `v1.1.1`, with M7.12 reviewed separately in [PR #29](https://github.com/MONHuN23/PcRemote/pull/29). No feature, §6 contract, dependency, scope exclusion or milestone status changed.
+
+**M7.12 — Power button (25 December 2026).** The phone's header has a Power button with Lock, Sleep, Restart and Shut down, after the approved mockup. Restart and Shut down ask first. The header buttons are icons only, so the PC's full name fits. Additive wire changes (§6): `auth_ok.power`, `power`, `power_result`, `lock_state`. Older PCs show no Power button. Checked with automated tests, rendered screens and the dry-run server. Not yet tried on a real phone and PC.
 
 **M7.11 — Media controls v2 (24 December 2026).** The phone's main screen and Media panel follow the approved "Media controls v2" mockup: one row under the pad with playback, fullscreen and Jump, a list of places and a video card that open on the pad, a draggable timeline, a mute button for one app and mute states that stay visible. Additive wire changes (§6): `fullscreen` also works on `jump`, `set_app_volume.muted`, `app_muted`, `system_muted`, and `seek` accepts up to one day. Older PCs and phones keep working without them. Checked with automated tests, rendered screens and the dry-run server. Not yet tried on a real phone and PC.
 

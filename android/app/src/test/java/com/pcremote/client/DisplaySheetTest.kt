@@ -79,7 +79,7 @@ class DisplaySheetTest {
                                 displays = displays,
                             ),
                             onOpenConnectionSheet = {},
-                            onOpenSettingsSheet = {},
+                            onToggleControls = {},
                             onToggleKeyboard = {},
                             onSendMessage = { true },
                         )
@@ -446,5 +446,17 @@ class DisplaySheetTest {
         composeRule.onNodeWithTag("display_result").assertDoesNotExist()
         shown.value = shown.value.copy(resultCount = 2)
         composeRule.onNodeWithTag("display_result").assertExists()
+    }
+
+    @Test
+    fun displaySetupIsHomeOnlyWhenThePcSaysSo() {
+        show(state.copy(canSwitch = false, lastResult = "not_allowed"))
+        composeRule.onNodeWithTag("display_setup_home_only").performScrollTo().assertIsDisplayed()
+        for (button in listOf("extend_all", "only", "set_primary", "disable")) {
+            composeRule.onNodeWithTag("display_$button").assertDoesNotExist()
+        }
+        composeRule.onNodeWithTag("display_result").assertTextContains("over Tailscale", substring = true)
+        composeRule.onNodeWithTag("display_jump_0").performScrollTo().performClick() // the cursor may still move
+        assertEquals(listOf("a-1"), jumps)
     }
 }

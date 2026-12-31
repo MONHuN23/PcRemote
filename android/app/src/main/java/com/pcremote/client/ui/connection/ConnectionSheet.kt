@@ -33,14 +33,17 @@ fun ConnectionSheet(
     onReconnect: () -> Unit,
     onAcceptNoPin: () -> Unit,
     onDismiss: () -> Unit,
+    onSelectRoute: (remote: Boolean) -> Unit,
+    onForgetRemote: () -> Unit,
 ) {
     ModalPanel(onDismiss) {
         ConnectionSheetContent(uiState, onRescan, onConnectToHost, onSubmitPin, onDisconnect,
-            onReconnect = onReconnect, onAcceptNoPin = onAcceptNoPin, close = onDismiss)
+            onReconnect = onReconnect, onAcceptNoPin = onAcceptNoPin, close = onDismiss,
+            onSelectRoute = onSelectRoute, onForgetRemote = onForgetRemote)
     }
 }
 
-private val addressWithPort = Regex("""([^:/\s]+):(\d{1,5})""")
+internal val addressWithPort = Regex("""([^:/\s]+):(\d{1,5})""")
 
 @Composable
 fun ConnectionSheetContent(
@@ -51,9 +54,13 @@ fun ConnectionSheetContent(
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
     onReconnect: () -> Unit = {}, onAcceptNoPin: () -> Unit = {}, close: () -> Unit = {},
+    onSelectRoute: (remote: Boolean) -> Unit = {}, onForgetRemote: () -> Unit = {},
 ) {
-    var host by remember(uiState.currentHost) { mutableStateOf(uiState.currentHost.orEmpty()) }
-    var port by remember(uiState.currentPort) { mutableStateOf(uiState.currentPort.toString()) }
+    // Remote addresses have their own fields below.
+    val manualHost = if (uiState.onRemote) uiState.localHost else uiState.currentHost
+    val manualPort = if (uiState.onRemote) uiState.localPort else uiState.currentPort
+    var host by remember(manualHost) { mutableStateOf(manualHost.orEmpty()) }
+    var port by remember(manualPort) { mutableStateOf(manualPort.toString()) }
     var manualOpen by rememberSaveable { mutableStateOf(false) }
     val state = uiState.connectionState
     val busy = state is ConnectionState.Authenticating || state == ConnectionState.Connecting
@@ -81,9 +88,12 @@ fun ConnectionSheetContent(
                     Icon(Icons.Outlined.DesktopWindows, null, tint = AccentBlue)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         uiState.hostname?.let { Text(it, style = Section) }
-                        ConnectionStatus(state)
+                        ConnectionStatus(state, uiState.status)
                         uiState.currentHost?.let {
                             Text("$it:${uiState.currentPort}", color = TextSecondary, style = Detail)
+                            if (uiState.remoteIp != null && uiState.remoteIp != it) {
+                                Text("Address ${uiState.remoteIp}", Modifier.testTag("remote_ip"), TextSecondary, style = Detail)
+                            }
                         }
                     }
                 }
@@ -103,6 +113,9 @@ fun ConnectionSheetContent(
                         primary = true, click = onAcceptNoPin)
                     ActionTile("Cancel", Modifier.fillMaxWidth().testTag("btn_cancel_no_pin"), flat = true,
                         outlined = true, click = onDisconnect)
+                }
+                if (uiState.remote != null && uiState.localHost != null) {
+                    RouteChoice(uiState.onRemote, onSelectRoute)
                 }
                 uiState.movedHost?.let { pc ->
                     Text("Found ${pc.hostname} at a new address: ${pc.host}:${pc.port}",
@@ -189,6 +202,8 @@ fun ConnectionSheetContent(
                 }
             }
             HorizontalDivider(Modifier.padding(top = 4.dp), color = SlateBorder)
+            RemoteAccessSection(uiState, busy, { h, p -> onConnectToHost(h, p, null) }, onForgetRemote)
+            HorizontalDivider(color = SlateBorder)
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("manual_connection")
                 .clickable(role = Role.Button) { manualOpen = !manualOpen }
                 .semantics { stateDescription = if (manualOpen) "Expanded" else "Collapsed" },

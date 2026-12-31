@@ -1,8 +1,19 @@
 package com.pcremote.client
 
+import kotlinx.coroutines.coroutineScope
+import javax.net.SocketFactory
+import java.net.Socket
+import java.net.InetSocketAddress
+import com.pcremote.client.data.transport.VpnLink
+import com.pcremote.client.data.transport.RouteProblem
+import com.pcremote.client.data.transport.RemoteTarget
 import com.pcremote.client.data.UdpDiscoveryClient
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.OkHttpWebSocketTransport
+import com.pcremote.client.protocol.DisplayProfileDeleteMessage
+import com.pcremote.client.protocol.DisplayProfileSaveMessage
+import com.pcremote.client.protocol.DisplaySetupMessage
+import com.pcremote.client.protocol.DisplaySetupGetMessage
 import com.pcremote.client.protocol.ClickMessage
 import com.pcremote.client.protocol.ClipboardGetMessage
 import com.pcremote.client.protocol.ClipboardSetMessage
@@ -11,6 +22,8 @@ import com.pcremote.client.protocol.MouseButtonMessage
 import com.pcremote.client.protocol.MouseAction
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.ConfigMessage
+import com.pcremote.client.protocol.ConfirmDisplayChangeMessage
+import com.pcremote.client.protocol.DisplayChangePendingMessage
 import com.pcremote.client.protocol.DisplaysMessage
 import com.pcremote.client.protocol.FocusDisplayMessage
 import com.pcremote.client.protocol.GetDisplaysMessage
@@ -22,7 +35,11 @@ import com.pcremote.client.protocol.MediaMessage
 import com.pcremote.client.protocol.MediaSessionAction
 import com.pcremote.client.protocol.MediaSessionMessage
 import com.pcremote.client.protocol.MediaStateMessage
+import com.pcremote.client.protocol.LockStateMessage
 import com.pcremote.client.protocol.MediaTabsMessage
+import com.pcremote.client.protocol.PowerAction
+import com.pcremote.client.protocol.PowerMessage
+import com.pcremote.client.protocol.PowerResultMessage
 import com.pcremote.client.protocol.MouseButton
 import com.pcremote.client.protocol.MoveMessage
 import com.pcremote.client.protocol.PingMessage
@@ -30,8 +47,18 @@ import com.pcremote.client.protocol.PongMessage
 import com.pcremote.client.protocol.RenameDisplayMessage
 import com.pcremote.client.protocol.SetAppVolumeMessage
 import com.pcremote.client.protocol.SetBrightnessMessage
+import com.pcremote.client.protocol.SetDisplayConfigMessage
 import com.pcremote.client.protocol.ScrollMessage
 import com.pcremote.client.protocol.TextMessage
+import com.pcremote.client.protocol.AppLaunchMessage
+import com.pcremote.client.protocol.AppResultMessage
+import com.pcremote.client.protocol.AppsGetMessage
+import com.pcremote.client.protocol.AppsStateMessage
+import com.pcremote.client.protocol.TimerAction
+import com.pcremote.client.protocol.TimerCancelMessage
+import com.pcremote.client.protocol.TimerGetMessage
+import com.pcremote.client.protocol.TimerSetMessage
+import com.pcremote.client.protocol.TimerStateMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -256,6 +283,151 @@ class LiveBackendIntegrationTest {
             assertNull(resetTv.nickname)
             assertEquals(tv.name, resetTv.label)
 
+            // Display setup: tried, undone; tried, kept; and the whole desk back. Nothing real changes.
+            for ((action, keep, left) in listOf(
+                Triple("only", false, 3), Triple("disable", true, 2), Triple("extend_all", true, 3),
+            )) {
+                val asked = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<DisplayChangePendingMessage>().first() }
+                }
+                val trial = displayReply(SetDisplayConfigMessage(action, tv.id.takeIf { action != "extend_all" }))
+                assertEquals("pending", trial.result)
+                assertNull(trial.locked)
+                assertEquals(15, asked.await().seconds)
+                asked.await().remainingMs?.let { assertTrue("$it ms left", it in 10_000..15_000) }
+                val outcome = displayReply(ConfirmDisplayChangeMessage(keep))
+                assertEquals(if (keep) "confirmed" else "reverted", outcome.result)
+                assertNull(outcome.changeDetail)
+                assertEquals(left, outcome.displays.size)
+            }
+            // Display profiles: saved, tried, undone, kept with another primary display, and deleted again.
+            assertTrue(connected.displaySetup)
+            suspend fun setupReply(id: String, command: ClientMessage): DisplaySetupMessage {
+                val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(5_000L) {
+                        transport.incomingMessages.filterIsInstance<DisplaySetupMessage>().first { it.requestId == id }
+                    }
+                }
+                assertTrue(transport.send(command))
+                return reply.await()
+            }
+            suspend fun tried(action: String, id: String, setup: DisplaySetupMessage, keep: Boolean, primary: String? = null): DisplaysMessage {
+                val trial = displayReply(SetDisplayConfigMessage(action, id, setup.revision, primary))
+                assertEquals("pending", trial.result)
+                val outcome = displayReply(ConfirmDisplayChangeMessage(keep))
+                assertEquals(if (keep) "confirmed" else "reverted", outcome.result)
+                return if (keep) trial else outcome
+            }
+            val whole = setupReply("p1", DisplaySetupGetMessage("p1"))
+            assertTrue(whole.available && whole.result == null)
+            assertEquals(3, whole.targets.count { it.state == "active" })
+            assertEquals(listOf("all"), whole.profiles.filter { it.active }.map { it.id })
+            assertEquals(2, tried("disable", tv.id, whole, keep = true).displays.size)
+            assertEquals("stale", displayReply(SetDisplayConfigMessage("profile", "all", whole.revision)).result)
+            val without = setupReply("p2", DisplaySetupGetMessage("p2"))
+            assertEquals("available", without.targets.single { it.id == tv.id }.state)
+            val saved = setupReply("p3", DisplayProfileSaveMessage("p3", without.revision, "Live test", capture = true))
+            assertEquals("ok", saved.result)
+            val profile = saved.profiles.single { it.name == "Live test" }
+            assertTrue(profile.active && profile.ready && profile.displays.none { it.id == tv.id })
+            assertEquals("name_taken",
+                setupReply("p4", DisplayProfileSaveMessage("p4", saved.revision, "live TEST", capture = true)).result)
+            assertEquals(3, tried("enable", tv.id, saved, keep = true).displays.size)
+            val again = setupReply("p5", DisplaySetupGetMessage("p5"))
+            assertEquals(3, tried("profile", profile.id, again, keep = false).displays.size)
+            val other = profile.displays.first { it.id != profile.primary }.id
+            val moved = tried("profile", profile.id, setupReply("p6", DisplaySetupGetMessage("p6")), keep = true, primary = other)
+            assertEquals(other, moved.displays.single { it.primary }.id)
+            val kept = setupReply("p7", DisplaySetupGetMessage("p7"))
+            assertEquals(other, kept.profiles.single { it.id == profile.id }.primary)
+            assertEquals("ok", setupReply("p8", DisplayProfileDeleteMessage("p8", profile.id)).result)
+            assertEquals(3, tried("profile", "all", setupReply("p9", DisplaySetupGetMessage("p9")), keep = true).displays.size)
+
+            // Sleep timer: needs a PIN and "timer_enabled": true in the server's config.
+            suspend fun timerReply(id: String, command: ClientMessage): TimerStateMessage {
+                val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(5_000L) {
+                        transport.incomingMessages.filterIsInstance<TimerStateMessage>().first { it.requestId == id }
+                    }
+                }
+                assertTrue(transport.send(command))
+                return reply.await()
+            }
+            if (pin == null) {
+                assertEquals(emptyList<TimerAction>(), connected.timer)
+                assertEquals("disabled", timerReply("t1", TimerSetMessage("t1", TimerAction.SLEEP, 60)).result)
+            } else {
+                assertEquals(TimerAction.entries, connected.timer)
+                val set = timerReply("t1", TimerSetMessage("t1", TimerAction.SLEEP, 1800))
+                assertEquals("ok", set.result)
+                val running = set.timer!!
+                assertTrue("${running.remainingMs} ms left", running.remainingMs in 1_790_000L..1_800_000L)
+                val refused = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<PowerResultMessage>().first() }
+                }
+                assertTrue(transport.send(PowerMessage(PowerAction.SLEEP)))
+                assertEquals(PowerResultMessage("sleep", "timer_active"), refused.await())
+                val replaced = timerReply("t2", TimerSetMessage("t2", TimerAction.HIBERNATE, 86_400, running.id, running.revision))
+                assertEquals("ok", replaced.result)
+                assertEquals("hibernate", replaced.timer!!.action)
+                assertEquals("stale", timerReply("t3", TimerCancelMessage("t3", running.id, running.revision)).result)
+                assertEquals(replaced.timer!!.revision, timerReply("t4", TimerGetMessage("t4")).timer!!.revision)
+                val ended = timerReply("t5", TimerCancelMessage("t5", replaced.timer!!.id, replaced.timer!!.revision))
+                assertEquals("ok" to "canceled", ended.result to ended.last!!.result)
+                assertNull(ended.timer)
+                // The whole way to the action, which the dry run only notes.
+                val done = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(20_000L) {
+                        transport.incomingMessages.filterIsInstance<TimerStateMessage>().first { it.last?.result != "canceled" && it.timer == null }
+                    }
+                }
+                assertEquals("ok", timerReply("t6", TimerSetMessage("t6", TimerAction.SLEEP, 1)).result)
+                assertEquals("sleep", done.await().last!!.action)
+            }
+            // Approved apps: need a PIN, "launcher_enabled": true and one approved app. The dry run starts nothing.
+            suspend fun appsReply(id: String): AppsStateMessage {
+                val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<AppsStateMessage>().first { it.requestId == id } }
+                }
+                assertTrue(transport.send(AppsGetMessage(id)))
+                return reply.await()
+            }
+            suspend fun launchReply(id: String, app: String): String {
+                val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(15_000L) { transport.incomingMessages.filterIsInstance<AppResultMessage>().first { it.requestId == id } }
+                }
+                assertTrue(transport.send(AppLaunchMessage(id, app)))
+                return reply.await().also { assertEquals(app, it.id) }.result
+            }
+            val offered = appsReply("a1")
+            assertEquals(pin != null, connected.apps)
+            assertEquals(pin != null, offered.allowed)
+            if (pin == null) {
+                assertTrue(offered.apps.isEmpty())
+                assertEquals("disabled", launchReply("a2", "anything"))
+            } else {
+                val app = offered.apps.first()
+                assertEquals(false, app.running)
+                assertEquals("opened", launchReply("a2", app.id))
+                assertEquals(true, appsReply("a3").apps.first().running)
+                assertEquals("focused", launchReply("a4", app.id))
+                assertEquals("opened", launchReply("a2", app.id)) // the same request is not done again
+                assertEquals("stale", launchReply("a5", "removed"))
+            }
+            // Power menu: the dry run only notes the command, and says that the PC is locked.
+            assertEquals(PowerAction.entries, connected.power)
+            val lockState = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<LockStateMessage>().first() }
+            }
+            for (action in listOf(PowerAction.LOCK, PowerAction.RESTART)) {
+                val result = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<PowerResultMessage>().first() }
+                }
+                assertTrue(transport.send(PowerMessage(action)))
+                assertEquals(PowerResultMessage(action.name.lowercase(), "ok"), result.await())
+            }
+            assertTrue(lockState.await().locked)
+
             transport.disconnect()
             val disconnected = withTimeout(3_000L) {
                 transport.connectionState.first { it is ConnectionState.Disconnected }
@@ -264,6 +436,69 @@ class LiveBackendIntegrationTest {
         } finally {
             transport.disconnect()
             transportScope.cancel()
+        }
+    }
+
+    /**
+     * The remote route against a real PC server that allows only the phone address given here. Needs addresses
+     * of 100.64.0.0/10 on this machine: use a throwaway network namespace, never a real network.
+     */
+    @Test
+    fun liveRemoteRoute_allowsOnlyTheApprovedPhoneAndItsFeatures() = runBlocking {
+        val host = System.getProperty("pcremote.remoteHost")
+        assumeTrue("Live remote route disabled (pass -Dpcremote.remoteHost, remotePhone and testPin)", host != null)
+        val phone = System.getProperty("pcremote.remotePhone")!!
+        val pin = System.getProperty("pcremote.testPin")!!
+        var own = phone
+        val link = object : VpnLink {
+            override val socketFactory = object : SocketFactory() {
+                override fun createSocket() = Socket().apply { bind(InetSocketAddress(own, 0)) }
+                override fun createSocket(host: String?, port: Int) = error("unused")
+                override fun createSocket(host: String?, port: Int, local: InetAddress?, localPort: Int) = error("unused")
+                override fun createSocket(host: InetAddress?, port: Int) = error("unused")
+                override fun createSocket(host: InetAddress?, port: Int, local: InetAddress?, localPort: Int) = error("unused")
+            }
+            override fun reaches(ip: String) = true
+            override fun resolve(name: String) = listOf(InetAddress.getByName(host))
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val transport = OkHttpWebSocketTransport(scope, clientName = "LiveRemoteTest", vpn = { link })
+        suspend fun settled() = withTimeout(5_000L) {
+            transport.connectionState.first {
+                it is ConnectionState.Connected || it is ConnectionState.PinRequired || it is ConnectionState.RouteFailed
+            }
+        }
+        suspend fun displays(message: ClientMessage): DisplaysMessage = coroutineScope {
+            val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<DisplaysMessage>().first() }
+            }
+            assertTrue(transport.send(message))
+            reply.await()
+        }
+        try {
+            transport.connect("tv-pc.example.ts.net", 9876, null, RemoteTarget())
+            assertEquals(host, (settled() as ConnectionState.PinRequired).remoteIp)
+            transport.submitPin(pin)
+            val connected = withTimeout(5_000L) {
+                transport.connectionState.filterIsInstance<ConnectionState.Connected>().first()
+            }
+            assertEquals(host, connected.remoteIp)
+            assertEquals(false, connected.clipboardText)
+            assertTrue(transport.send(MoveMessage(2f, 1f, 8)))
+            val list = displays(GetDisplaysMessage)
+            assertEquals(false, list.canSwitch)
+            assertTrue(list.displays.none { it.canRename })
+            assertEquals("not_allowed", displays(SetDisplayConfigMessage("extend_all")).result)
+            assertEquals(false, connected.displaySetup) // profiles are for home only
+            assertTrue(transport.connectionState.value is ConnectionState.Connected)
+
+            transport.disconnect()
+            own = System.getProperty("pcremote.remoteStranger")!!
+            transport.connect(host, 9876, pin, RemoteTarget(host))
+            assertEquals(ConnectionState.RouteFailed(RouteProblem.REFUSED), settled())
+        } finally {
+            transport.disconnect()
+            scope.cancel()
         }
     }
 }

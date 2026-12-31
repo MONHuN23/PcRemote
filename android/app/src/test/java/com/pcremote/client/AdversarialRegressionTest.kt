@@ -217,6 +217,8 @@ class AdversarialRegressionTest {
         val store = object : SettingsStore {
             override val settings: Flow<AppSettings> = delayedSettings
             override suspend fun saveLastHost(host: String, port: Int, pin: String?, hostname: String?) = Unit
+            override suspend fun saveRemote(value: com.pcremote.client.data.RemoteEndpoint) = Unit
+            override suspend fun forgetRemote() = Unit
             override suspend fun saveShortcuts(value: List<KeyboardShortcut>) = Unit
             override suspend fun saveGestures(value: GesturePreferences) = Unit
             override suspend fun saveDragLock(enabled: Boolean) = Unit
@@ -228,6 +230,7 @@ class AdversarialRegressionTest {
             override suspend fun saveFocusVideoForFullscreen(enabled: Boolean) = Unit
             override suspend fun saveMediaVolumeTarget(target: com.pcremote.client.data.MediaVolumeTarget) = Unit
             override suspend fun saveLastButton(button: com.pcremote.client.data.LastButton) = Unit
+            override suspend fun saveFavorites(pc: String, ids: List<String>) = Unit
         }
         val vmStore = ViewModelStore()
         val vm = ViewModelProvider(

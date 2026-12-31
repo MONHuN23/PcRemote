@@ -1,7 +1,7 @@
 # Documentation Index (`docs/index.md`)
 
 > Master navigation guide for **Claude** (Phase 2 backend) and **Gemini** (Phase 1 architecture & Phase 3 Android frontend).
-> **Note:** No application code exists yet. Every `docs/` page describes the *planned* structure, functions, dependencies, and rules so implementation stays minimal and aligned.
+> Check the current implementation and CONTEXT.md §6 when older design notes differ. The roadmap separates shipped work, open physical checks and research candidates.
 
 ---
 
@@ -13,6 +13,9 @@
 | [AGENTS.md](../AGENTS.md) | Shared multi-agent rules, tech choices, coding conventions, anti-complexity constraints | Both |
 | [CONTEXT.md](../CONTEXT.md) | Technical rationale, competitor findings, architecture diagram, and **authoritative wire contract (§6)** | Both |
 | [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md) | Current roadmap, completed improvements and release checks | Both |
+| [R8 · Convenience and UX](../research/CONVENIENCE_AND_REMOTE_ACCESS_RESEARCH.md) | Windows favorites, displays, sleep timer, optional TV actions and navigation alternatives (Hungarian) | Both |
+| [R8 · Remote access](../research/REMOTE_ACCESS_RESEARCH.md) | Tailscale, local and remote wake, sign-in limits and development sessions (Hungarian) | Both |
+| [R8 · Open issues and validation](../research/OPEN_QUESTIONS.md#r8) | Source findings and device checks for the [M8 candidates](../IMPLEMENTATION_PLAN.md#m8) | Both |
 
 ---
 
@@ -24,10 +27,14 @@
 | [backend/protocol.md](backend/protocol.md) | `config.py`, `protocol.py` | Config file (`config.json`, **no database**), PIN generation, message dataclasses, validation rules, error codes |
 | [backend/input.md](backend/input.md) | `input_backend.py`, `win32_input.py`, `win32_keys.py`, `ballistics.py`, optional `precision_uia.py` | `InputBackend` protocol, `LoggingMockInputController`, Win32 `SendInput` structs, DPI & `absolute_delta`, Unicode/surrogates, atomic shortcuts, 3-zone velocity curve |
 | [backend/networking.md](backend/networking.md) | `server.py`, `auth_throttle.py`, `net_policy.py`, `discovery.py`, optional `tray.py` | WebSocket server (`TCP_NODELAY`, `/health`, `Origin` reject, PIN auth, takeover `4002`, `release_all()`), UDP `9877` discovery, optional `--tray` |
-| [backend/desktop.md](backend/desktop.md) | `gui.py`, `gui_window.py`, `desktop.py`, `single_instance.py`, `autostart.py`, `app_icon.py`, `tray.py` | Desktop window (status, IP, PIN, settings switches), hide-to-tray, single instance, Start with Windows |
+| [backend/desktop.md](backend/desktop.md) | `gui.py`, `gui_window.py`, `gui_page.py`, `gui_remote.py`, `gui_timer.py`, `gui_apps.py`, `gui_profiles.py`, `gui_profile_view.py`, `desktop.py`, `single_instance.py`, `autostart.py`, `app_icon.py`, `tray.py` | Desktop window (status, IP, PIN, settings switches), hide-to-tray, single instance, Start with Windows |
 | [backend/focus.md](backend/focus.md) | `focus_rules.py`, `focus.py`, `win32_focus.py` | Text-field focus detection (UI Automation + caret) and the M5.1 smart rules (click inside the field / address-bar shortcut = `"open"`, script focus = `"hint"`; Off / Manual / Smart modes) behind the `focus` message |
 | [backend/media.md](backend/media.md) | `media.py`, `win32_media.py`, `browser_tabs.py`, `win32_tab_list.py`, `fullscreen_button.py`, `fullscreen_flow.py`, `win32_page.py` | Browser/app video control (play/pause, ±15 s, next/previous) through Windows media sessions (`media_session` / `media_state`); Jump to a browser tab with sound (`media_tabs`) |
-| [backend/display.md](backend/display.md) | `display_backend.py`, `win32_display.py` | M5.2 multi-monitor: display list by name (CCD + `GetMonitorInfoW`), cursor jump to a display, cursor lock (software clamp) behind `get_displays` / `focus_display` / `displays` |
+| [backend/display.md](backend/display.md) | `display_backend.py`, `win32_display.py`, `display_switch.py`, `display_trial.py`, `win32_display_switch.py` | M5.3 / M8.2 guarded display switching; M5.2 multi-monitor: display list by name (CCD + `GetMonitorInfoW`), cursor jump to a display, cursor lock (software clamp) behind `get_displays` / `focus_display` / `displays` |
+| [backend/power.md](backend/power.md) | `power.py`, `win32_power.py` | M7.12 lock, sleep, restart and shut down, and whether the PC is locked (`power` / `power_result` / `lock_state`) |
+| [backend/sleep-timer.md](backend/sleep-timer.md) | `sleep_timer.py`, `sleep_clock.py`, `timer_text.py`, `gui_timer.py` | M8.5 the PC's sleep timer: sleep, shut down or hibernate later (`timer_get` / `timer_set` / `timer_cancel` / `timer_state`) |
+| [backend/display-profiles.md](backend/display-profiles.md) | `display_profiles.py`, `display_geometry.py`, `display_setup.py`, `win32_display_targets.py` | M8.7 display profiles and displays that are off: Desktop, Cinema, All displays, Enable (`display_setup_get` / `display_profile_save` / `display_profile_delete` / `display_setup`) |
+| [backend/apps.md](backend/apps.md) | `apps.py`, `launcher.py`, `win32_launcher.py`, `win32_files.py`, `app_service.py`, `gui_apps.py` | M8.6 approved apps: the owner's list, permissions, and opening one from the phone (`apps_get` / `app_launch` / `apps_state` / `app_result`) |
 | [backend/testing.md](backend/testing.md) | `backend/tests/test_*.py` | Mock-first test strategy, required test files and coverage checklist per milestone |
 | [backend/release.md](backend/release.md) | `.github/workflows/backend.yml`, `backend/packaging/pcremote_exe.py`, `backend/packaging/make_icon.py` | CI tests, PyInstaller `PcRemote.exe` build (windowed), and how to cut a GitHub Release (`v*` tag) |
 
@@ -62,6 +69,7 @@ PcRemote is intentionally a **stateless, single-user home utility with no databa
 | Implement Win32 `SendInput`, scroll, Unicode, or shortcuts | [backend/input.md](backend/input.md) |
 | Tune the 3-zone adaptive pointer curve | [backend/input.md](backend/input.md) |
 | Implement WebSocket lifecycle, auth, takeover, or UDP discovery | [backend/networking.md](backend/networking.md) |
+| Change who may connect over Tailscale, or what they may do there | [backend/networking.md](backend/networking.md#remote-route-m83), [frontend/networking.md](frontend/networking.md#remote-route-m83) |
 | Build `PcRemote.exe` or publish a release | [backend/release.md](backend/release.md) |
 | Build Android WebSocket client or mock transport | [frontend/networking.md](frontend/networking.md) |
 | Build touchpad gestures (`px -> mm`, tap, scroll, drag) | [frontend/touchpad.md](frontend/touchpad.md) |

@@ -1,0 +1,209 @@
+"""Bring an approved app forward, or start it once (M8.6).
+
+One launch at a time, on a thread of its own, because Windows may take seconds. What was asked
+for is checked again right before anything happens. Logs name an app only by its ID.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import threading
+import time
+from collections.abc import Callable, Iterable
+from typing import Protocol, TypeVar
+
+from .apps import AppEntry, PcFiles, problem
+
+log = logging.getLogger("pcremote.launcher")
+
+LAUNCH_TIMEOUT_S = 10.0
+WINDOW_WAIT_S = 6.0  # for the window of a program that was just started
+WINDOW_POLL_S = 0.25
+START_AGAIN_S = 15.0  # a start without a window yet isn't repeated before that
+RUNNING_TIMEOUT_S = 1.5
+
+Valid = Callable[[], bool]
+_T = TypeVar("_T")
+
+
+class AppDesk(Protocol):
+    """This PC's windows and programs (``win32_launcher.py``). Every call may block."""
+
+    def usable(self) -> bool:
+        """This user is signed in at the PC's own screen, and it isn't locked. Unknown: False."""
+
+    def elevated(self) -> bool:
+        """PcRemote runs with administrator rights, which a program would inherit."""
+
+    def windows(self, entry: AppEntry) -> list[int] | None:
+        """The windows that belong to ``entry``, minimized ones too. None: can't tell."""
+
+    def bring_forward(self, window: int, entry: AppEntry) -> bool:
+        """Restore it if minimized, and put it in front, if it is still a window of ``entry``."""
+
+    def start(self, entry: AppEntry) -> str:
+        """``ok`` (Windows accepted it), ``missing``, ``admin`` or ``failed``."""
+
+
+class MockDesk:
+    """``--dry-run`` and tests: nothing is started. A started app has a window from then on."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.open: dict[str, list[int]] = {}
+
+    def usable(self) -> bool:
+        return True
+
+    def elevated(self) -> bool:
+        return False
+
+    def windows(self, entry: AppEntry) -> list[int] | None:
+        return list(self.open.get(entry.id, ()))
+
+    def bring_forward(self, window: int, entry: AppEntry) -> bool:
+        self._note("forward", entry)
+        return True
+
+    def start(self, entry: AppEntry) -> str:
+        self._note("start", entry)
+        self.open[entry.id] = [len(self.open) + 1]
+        return "ok"
+
+    def _note(self, call: str, entry: AppEntry) -> None:
+        log.info("dry run: %s app %s", call, entry.id)
+        self.calls.append((call, entry.id))
+
+
+class AppLauncher:
+    # A call stuck in Windows keeps the guard, also across a restart of the server.
+    _busy = threading.Lock()
+
+    def __init__(self, desk: AppDesk, files: PcFiles, *, clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
+        self.desk, self.files = desk, files
+        self.timeout = LAUNCH_TIMEOUT_S
+        self._clock, self._sleep = clock, sleep
+        self._started: dict[str, float] = {}  # without a window so far
+        self._looking = threading.Lock()
+
+    async def launch(self, entry: AppEntry, allowed: Valid) -> str:
+        """One of the results in CONTEXT.md §6.5 item 10. ``allowed`` is asked from another thread."""
+        given_up = threading.Event()
+
+        def valid() -> bool:
+            return not given_up.is_set() and allowed()
+
+        try:
+            result = await _on_thread(lambda: self._launch(entry, valid), self._busy, self.timeout)
+        except TimeoutError:
+            result = "unverified"
+        finally:
+            given_up.set()  # from here on nothing may happen for this request any more
+        if result is None:
+            return "busy"
+        log.info("app %s: %s", entry.id, result)
+        return result
+
+    async def running(self, entries: Iterable[AppEntry]) -> dict[str, bool]:
+        """Which of them have a window. One that can't be told is missing."""
+        apps = list(entries)
+
+        def look() -> dict[str, bool]:
+            found = {app.id: self.desk.windows(app) for app in apps}
+            return {app_id: bool(windows) for app_id, windows in found.items() if windows is not None}
+
+        try:
+            return await _on_thread(look, self._looking, RUNNING_TIMEOUT_S) or {}
+        except (AttributeError, OSError, TimeoutError):
+            return {}
+
+    def _launch(self, entry: AppEntry, valid: Valid) -> str:
+        try:
+            return self._steps(entry, valid)
+        except (AttributeError, OSError) as exc:
+            log.warning("app %s: %s", entry.id, type(exc).__name__)  # its text may name the path
+            return "failed"
+
+    def _steps(self, entry: AppEntry, valid: Valid) -> str:
+        if not self.desk.usable():
+            return "locked"
+        wrong = problem(entry, self.files)
+        if wrong is not None:
+            return wrong
+        # Settings and an editor with a project keep to one copy of themselves and know best
+        # which of their windows it is, so they are always asked.
+        decides_itself = not entry.is_program or bool(entry.project)
+        if not decides_itself:
+            windows = self.desk.windows(entry)
+            if windows is None or len(windows) > 1:
+                return "multiple"
+            if windows:
+                self._started.pop(entry.id, None)
+                if not valid():
+                    return "disabled"
+                return "focused" if self.desk.bring_forward(windows[0], entry) else "focus_denied"
+            if self._clock() - self._started.get(entry.id, -START_AGAIN_S) < START_AGAIN_S:
+                return "started"  # it is still coming up, or it has no window of its own
+        if self.desk.elevated():
+            return "admin"
+        if not self.desk.usable():
+            return "locked"
+        if not valid():
+            return "disabled"
+        self._started[entry.id] = self._clock()
+        result = self.desk.start(entry)
+        if result != "ok":
+            self._started.pop(entry.id, None)
+            return result
+        return self._show(entry, valid)
+
+    def _show(self, entry: AppEntry, valid: Valid) -> str:
+        """Windows lets a program that was started from the background open behind the others."""
+        until = self._clock() + WINDOW_WAIT_S
+        while self._clock() < until:
+            self._sleep(WINDOW_POLL_S)
+            if not valid() or not self.desk.usable():
+                break
+            windows = self.desk.windows(entry)
+            if windows:
+                self._started.pop(entry.id, None)
+            if windows and len(windows) == 1:
+                return "opened" if self.desk.bring_forward(windows[0], entry) else "started"
+        return "started"
+
+
+async def _on_thread(work: Callable[[], _T], guard: threading.Lock, timeout: float) -> _T | None:
+    """``work`` on a new thread, one per ``guard``. None: the one before isn't done yet."""
+    if not guard.acquire(blocking=False):
+        return None
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future[_T] = loop.create_future()
+
+    def finish(result: _T | None, error: BaseException | None) -> None:
+        if done.done():
+            return
+        if error is not None:
+            done.set_exception(error)
+        else:
+            done.set_result(result)  # type: ignore[arg-type]
+
+    def run() -> None:
+        result, error = None, None
+        try:
+            result = work()
+        except Exception as exc:  # noqa: BLE001 - handed to the caller
+            error = exc
+        finally:
+            guard.release()
+        try:
+            loop.call_soon_threadsafe(finish, result, error)
+        except RuntimeError:
+            pass  # the server stopped meanwhile
+
+    try:
+        threading.Thread(target=run, daemon=True, name="pcremote-app").start()
+    except RuntimeError:
+        guard.release()
+        raise OSError("no thread") from None
+    return await asyncio.wait_for(done, timeout)

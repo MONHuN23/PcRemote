@@ -26,7 +26,12 @@ enum class KeyboardShortcut(
     F("F", KeyMessage("f")),
     CTRL_L("Ctrl+L", KeyMessage("l", listOf(KeyModifier.CTRL))),
     CTRL_T("Ctrl+T", KeyMessage("t", listOf(KeyModifier.CTRL))),
-    CTRL_W("Ctrl+W", KeyMessage("w", listOf(KeyModifier.CTRL)));
+    CTRL_W("Ctrl+W", KeyMessage("w", listOf(KeyModifier.CTRL))),
+
+    // Single taps only. They act on whatever window is in front on the PC.
+    PREVIOUS_APP("Previous app", KeyMessage("tab", listOf(KeyModifier.ALT))),
+    MOVE_WINDOW_LEFT("Move window left", KeyMessage("left", listOf(KeyModifier.WIN, KeyModifier.SHIFT))),
+    MOVE_WINDOW_RIGHT("Move window right", KeyMessage("right", listOf(KeyModifier.WIN, KeyModifier.SHIFT)));
 
     companion object {
         const val LIMIT = 5

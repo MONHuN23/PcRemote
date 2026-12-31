@@ -14,13 +14,16 @@ rectangle and no per-move display query.
 from __future__ import annotations
 
 import threading
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from typing import Any, Protocol
 
-from .protocol import DisplayInfo
+from .protocol import DisplayInfo, DisplayTarget
 
 Rect = tuple[int, int, int, int]  # left, top, right, bottom (right/bottom exclusive, like RECT)
+# The displays that are on, sorted by id: (id, x, y, width, height); None = Windows didn't say.
+Layout = tuple[tuple[str, int | None, int | None, int | None, int | None], ...]
+Source = tuple[int, int]  # an output of a graphics card: adapter LUID, source id
 
 
 class DisplayProvider(Protocol):
@@ -33,11 +36,18 @@ class DisplayProvider(Protocol):
     # M5.3 display switching (providers without these simply don't offer it):
     def snapshot_config(self) -> Any: ...
 
-    def apply_change(self, action: str, display_id: str | None) -> None: ...
+    def apply_change(self, action: str, display_id: str | None,
+                     cancel: threading.Event | None = None) -> None: ...  # only on trial
 
     def restore_config(self, snapshot: Any) -> None: ...
 
-    def commit_config(self) -> None: ...  # make the current layout permanent (after "Keep")
+    def commit_config(self, snapshot: Any) -> None: ...  # save this layout (after "Keep")
+
+    # M8.7 display setup (optional again): connected displays that are off, and a whole layout.
+    def list_targets(self) -> list[DisplayTarget]: ...  # expensive: only when the user asks
+
+    def apply_layout(self, layout: Layout, exact: bool = True,
+                     cancel: threading.Event | None = None) -> None: ...  # only on trial
 
 
 # ---- pure helpers -------------------------------------------------------------
@@ -130,12 +140,48 @@ def layout_after(displays: Sequence[DisplayInfo], action: str, display_id: str |
     return [replace(d, x=d.x - pivot.x, y=d.y - pivot.y, primary=d.id == pivot.id) for d in kept]
 
 
-def layout_signature(snapshot: Any) -> Any:
-    """Comparable summary of a snapshot (displays + positions), or None if unknown."""
-    if isinstance(snapshot, list):
-        return tuple(sorted((d.id, d.x, d.y, d.width, d.height, d.primary) for d in snapshot))
-    sig = getattr(snapshot, "signature", None)
-    return sig() if callable(sig) else None
+def layout_of(snapshot: Any) -> Layout:
+    """What a ``snapshot_config`` result says is on (equal = nothing changed)."""
+    if isinstance(snapshot, list):  # the mock's
+        return tuple(sorted((d.id, d.x, d.y, d.width, d.height) for d in snapshot))
+    layout: Layout = snapshot.layout()
+    return layout
+
+
+def same_displays(a: Layout, b: Layout) -> bool:
+    """The same displays are on with the same one as primary, which sits at (0, 0)."""
+    return {(d[0], d[1:3] == (0, 0)) for d in a} == {(d[0], d[1:3] == (0, 0)) for d in b}
+
+
+def assign_sources(options: Sequence[tuple[str, Sequence[Source]]],
+                   active: Collection[str] = ()) -> dict[str, Source]:
+    """Give each display an output of its own; the result lacks those that can't get one.
+
+    ``options``: display id and the outputs that can drive it. The ``active`` ones keep their
+    first output, unless another one has it already (mirrored displays share one).
+    """
+    taken: dict[Source, str] = {}
+    fixed: set[str] = set()
+    for display_id, sources in options:
+        if display_id in active and sources and sources[0] not in taken:
+            taken[sources[0]] = display_id
+            fixed.add(display_id)
+    choices = dict(options)
+
+    def find(display_id: str, tried: set[Source]) -> bool:
+        for source in choices[display_id]:
+            if source in tried or taken.get(source) in fixed:
+                continue
+            tried.add(source)
+            if source not in taken or find(taken[source], tried):
+                taken[source] = display_id
+                return True
+        return False
+
+    for display_id, _ in options:
+        if display_id not in fixed:
+            find(display_id, set())
+    return {display_id: source for source, display_id in taken.items()}
 
 
 # ---- mock ---------------------------------------------------------------------
@@ -162,6 +208,7 @@ class MockDisplayController:
         self.restored = 0
         self.committed = 0
         self.fail_apply: str | None = None  # set to a wire result to make apply_change refuse
+        self.target_reads = 0
 
     def set_brightness(self, display_id: str, value: int) -> list[DisplayInfo]:
         for i, display in enumerate(self.displays):
@@ -176,7 +223,7 @@ class MockDisplayController:
     def snapshot_config(self) -> list[DisplayInfo]:
         return list(self.displays)
 
-    def commit_config(self) -> None:
+    def commit_config(self, snapshot: list[DisplayInfo]) -> None:
         self.committed += 1
 
     def apply_change(self, action: str, display_id: str | None,
@@ -188,6 +235,25 @@ class MockDisplayController:
         else:
             self.displays = layout_after(self.displays, action, display_id)
         self.applied.append((action, display_id))
+
+    def list_targets(self) -> list[DisplayTarget]:
+        self.target_reads += 1
+        on = {d.id for d in self.displays}
+        return [DisplayTarget(d.id, d.name, "active", d.primary, d.x, d.y, d.width, d.height,
+                              stable_key=d.stable_key) for d in sort_displays(self.displays)] + [
+            DisplayTarget(d.id, d.name, "available", width=d.width, height=d.height,
+                          stable_key=d.stable_key) for d in self.all_displays if d.id not in on]
+
+    def apply_layout(self, layout: Layout, exact: bool = True,
+                     cancel: threading.Event | None = None) -> None:
+        if self.fail_apply is not None:
+            raise DisplayChangeError(self.fail_apply)
+        known = {d.id: d for d in (*self.all_displays, *self.displays)}
+        if any(d[0] not in known for d in layout):
+            raise DisplayChangeError("not_found")
+        self.displays = [replace(known[i], x=x or 0, y=y or 0, primary=(x, y) == (0, 0))
+                         for i, x, y, _, _ in layout]
+        self.applied.append(("layout", None))
 
     def restore_config(self, snapshot: list[DisplayInfo]) -> None:
         self.displays = list(snapshot)

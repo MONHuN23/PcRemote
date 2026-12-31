@@ -1,6 +1,6 @@
 # Displays: List, Cursor Jump, Cursor Lock & Nicknames (M5.2, M5.4)
 
-> **Modules:** `display_backend.py`, `win32_display.py`, `input_backend.py` / `win32_input.py`, `server.py`, `config.py`, `__main__.py`.
+> **Modules:** `display_backend.py`, `win32_display.py`, `input_backend.py` / `win32_input.py`, `server.py`, `config.py`, `__main__.py`. Displays that are off and saved layouts (M8.7): [display-profiles.md](display-profiles.md).
 > **Wire:** [CONTEXT.md](../../CONTEXT.md) §6.4 items 11–14 and §6.5 item 6.
 
 ## What it does
@@ -64,10 +64,30 @@ Strings are `c_uint16` arrays (not `c_wchar`, which is 4 bytes on Linux), so `EX
 
 ## Display switching with auto-revert (M5.3)
 
-* **Wire:** `set_display_config {action, id}`, `confirm_display_change {keep}`, `display_change_pending {seconds}` ([CONTEXT.md](../../CONTEXT.md) §6.4 item 16).
-* `display_backend.py`: `check_change` (pure rules: `not_found`, `last_display`, `no_change`), `layout_after` (pure desk model used by `MockDisplayController`, which also implements `snapshot_config / apply_change / restore_config`), `DisplayChangeError(result)`. A provider without those three methods doesn't offer switching (`unavailable`).
-* `win32_display_switch.py`: `plan_config` (pure over CCD structs: keeps the wanted paths, compacts the mode array, shifts **every** source so the new primary is at 0,0), then `SetDisplayConfig` with `SDC_VALIDATE` first and `SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE`; `extend_all` = `SDC_TOPOLOGY_EXTEND`. Restore re-applies the pre-change snapshot (which also re-enables displays the change turned off).
-* `display_switch.py` (`DisplayChangeGuard`): one pending change; 15 s timer; `confirm(keep)`; `abort()` runs from the session's `finally`, from takeover (`4002`) and from `stop()`, so a phone that vanishes after "TV only" never leaves the PC on a dark screen. A failed or timed-out apply is restored too.
-* `server.py`: replies are the normal `displays` listing with a `result`; applying a change drops the cursor lock.
-* Not done: resolution/refresh pickers, arrangement UI, enabling one single inactive display (use Extend all).
-* Follow-ups: a failed apply is restored (the layout may be half changed); `extend_all` with every display already on answers `no_change` without a countdown; a taking-over phone gets `auth_ok` at once while the restore runs in the background and is then sent a fresh `displays` (`result: "reverted"`); quitting waits up to 25 s for an unconfirmed change to be undone; only the connection that made a change can confirm it; the kept layout is saved to Windows only after Keep (`commit_config`).
+* **Wire:** `set_display_config {action, id}`, `confirm_display_change {keep}`, `display_change_pending {seconds, remaining_ms}`, `displays.change_detail` ([CONTEXT.md](../../CONTEXT.md) §6.4 item 16, §6.5 item 6).
+* `display_backend.py`: `check_change` (pure rules: `not_found`, `last_display`, `no_change`), `layout_after` (pure desk model used by `MockDisplayController`, which also implements `snapshot_config / apply_change / restore_config / commit_config`), `DisplayChangeError(result)`, and `Layout` / `layout_of` (which displays are on, where and how large). A provider without those four methods doesn't offer switching (`unavailable`).
+* `enable` and `profile` (M8.7) go through the same guard, with an `Arrangement` instead of an action. See [display-profiles.md](display-profiles.md).
+* `win32_display_switch.py` uses `plan_config` for `only`, `disable` and `set_primary`. It compacts the modes and shifts every source to put the primary at (0,0). Validation precedes the temporary apply. Only `commit_config(snapshot)` after Keep uses `SDC_SAVE_TO_DATABASE`, and it saves the layout that was just checked, not whatever is on by then.
+* `extend_all` directly requests `SDC_APPLY | SDC_TOPOLOGY_EXTEND`. Windows requests the [last extended configuration](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setdisplayconfig). If Windows changes nothing the answer is `no_change`, even when a connected target is absent. Clients must not call that "all on".
+* `display_switch.py` (`DisplayChangeGuard`) owns the one change under way. `start` tries it, `confirm(keep, owner)` answers it, `abort` undoes it when the phone is gone (disconnect, `4002`, new PIN, stop). It counts 15 s from the moment the change is on screen. The phone that asked can answer, and so can the PC's own window (`owner=None`). Another phone can't.
+* **One Windows call at a time.** Every snapshot, apply, save and restore runs on one worker thread for the whole process. A call that outlasts its limit (20 s to apply, 10 s to save or undo) is reported as `failed` + `unverified` and still waited for. Until it returns every new change answers `busy`. A layout that arrives after its limit is undone, never offered.
+* `display_trial.py` (`Trial`) is the part on that thread. `change`, `keep` and `go_back` each end with a look at the displays (up to 1.5 s for Windows to settle), and only that look decides the result:
+
+| After | The displays show | `result` + `change_detail` |
+|---|---|---|
+| apply | the requested change | `pending` |
+| apply | anything else, then the old layout again | `failed` |
+| Keep, saved | the kept layout | `confirmed` |
+| Keep, Windows refused to save | the kept layout | `confirmed` + `temporary` |
+| Keep after the deadline | the old layout again | `reverted` + `expired` |
+| Keep after a hot-plug or Win+P | the old layout again | `reverted` + `screens_changed` |
+| any undo | the old layout | `reverted` |
+| any undo | something else | `failed` + `not_restored` |
+| anything | nothing readable, or the call still runs | `failed` + `unverified` |
+
+* `temporary`, `not_restored` and `unverified` stay as a note (`DisplayChangeGuard.detail`). Every `displays` reply carries it until `recheck` finds that the displays changed or are in order again. The PC window rechecks every 5 s while it shows the note.
+* `server.py`: replies are the normal `displays` listing with a `result`, read after the change. `display_change_pending` goes out before that listing, because listing can take seconds. Applying a change drops the cursor lock.
+* **PC window** (`gui_display.py`): the same Keep / Revert question with the server's countdown, and the note with the way out. See [desktop.md](desktop.md).
+* **Recovery.** “Disconnect from desktop” (`disable`) removes a path from the desktop. Hardware brightness is separate. There is no physical wake command, arrangement editor or resolution/refresh picker. A single display that is off, or a whole saved set, comes back with [`enable` and `profile`](display-profiles.md) (M8.7). With an older phone app and one active screen use the header's Displays button (or Settings → Displays) → Extend all. If the target stays absent, check panel power, input and Windows Display settings locally.
+* A taking-over phone gets `auth_ok` while undo runs, then a refreshed listing. Normal quit waits up to 25 s for undo.
+* **Limits.** If PcRemote crashes or is ended in Task Manager during the 15 s, nobody goes back. Press Win+P or open Windows Settings > System > Display. PcRemote had not saved the new layout yet, so a Windows restart should bring the old one back too (not tried on hardware). "Verified" means what Windows lists as active. PcRemote can't see whether the panel shows a picture. Real-device checks are open: [R8-D for M8.2](../../research/OPEN_QUESTIONS.md#r8-d-m82).

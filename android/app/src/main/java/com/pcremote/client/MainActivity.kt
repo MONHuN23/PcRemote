@@ -3,6 +3,7 @@ package com.pcremote.client
 import android.content.ClipboardManager
 import android.graphics.Color
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -31,15 +32,21 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pcremote.client.data.DataStoreSettingsStore
 import com.pcremote.client.data.UdpDiscoveryClient
+import com.pcremote.client.data.transport.AndroidVpnAccess
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.OkHttpWebSocketTransport
 import com.pcremote.client.protocol.MediaMessage
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.connection.ConnectionSheet
 import com.pcremote.client.ui.connection.SettingsSheet
+import com.pcremote.client.ui.controls.ControlsSheet
+import com.pcremote.client.ui.display.DisplayPage
 import com.pcremote.client.ui.display.DisplaySheet
+import com.pcremote.client.ui.display.DisplayTrialDialog
+import com.pcremote.client.ui.display.ProfilesSheet
 import com.pcremote.client.ui.keyboard.KeyboardSheet
 import com.pcremote.client.ui.media.MediaSheet
+import com.pcremote.client.ui.power.PowerStage
 import com.pcremote.client.ui.theme.PcRemoteTheme
 import com.pcremote.client.ui.touchpad.TouchpadScreen
 import kotlinx.coroutines.CoroutineScope
@@ -52,7 +59,10 @@ class MainActivity : ComponentActivity() {
     private val viewModel: RemoteViewModel by viewModels {
         val settingsStore = DataStoreSettingsStore(applicationContext)
         val transportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val transport = OkHttpWebSocketTransport(scope = transportScope)
+        val transport = OkHttpWebSocketTransport(
+            scope = transportScope,
+            vpn = AndroidVpnAccess(applicationContext.getSystemService(ConnectivityManager::class.java)),
+        )
         val discoveryClient = UdpDiscoveryClient()
         RemoteViewModel.factory(
             transport = transport,
@@ -74,11 +84,19 @@ class MainActivity : ComponentActivity() {
         }
         val wifi = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
 
+        val vpnBack = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = viewModel.onVpnAvailable()
+            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = viewModel.onVpnAvailable()
+        }
+        val vpn = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
+
         lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {
                     viewModel.onAppForeground()
                     connectivity.registerNetworkCallback(wifi, wifiBack, Handler(Looper.getMainLooper()))
+                    connectivity.registerNetworkCallback(vpn, vpnBack, Handler(Looper.getMainLooper()))
                 }
 
                 override fun onPause(owner: LifecycleOwner) {
@@ -88,6 +106,7 @@ class MainActivity : ComponentActivity() {
 
                 override fun onStop(owner: LifecycleOwner) {
                     connectivity.unregisterNetworkCallback(wifiBack)
+                    connectivity.unregisterNetworkCallback(vpnBack)
                     // Rotation, theme or fold changes recreate the activity: keep the session.
                     if (!isChangingConfigurations) viewModel.onAppBackground()
                 }
@@ -103,7 +122,8 @@ class MainActivity : ComponentActivity() {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val session = (uiState.connectionState as? ConnectionState.Connected)?.sessionId
                 val modal = uiState.isConnectionSheetOpen || uiState.isSettingsSheetOpen
-                val panel = uiState.isKeyboardSheetOpen || uiState.isMediaSheetOpen || uiState.isDisplaySheetOpen
+                val panel = uiState.isKeyboardSheetOpen || uiState.isMediaSheetOpen || uiState.isDisplaySheetOpen ||
+                    uiState.isControlsSheetOpen
                 var notice by remember(session) { mutableStateOf<String?>(null) }
                 var revision by remember(session) { mutableIntStateOf(0) }
                 val timeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
@@ -127,7 +147,8 @@ class MainActivity : ComponentActivity() {
                         CardBackHandler(
                             uiState, onKeyboardClose = { viewModel.setKeyboardSheetOpen(false) },
                             onMediaClose = { viewModel.setMediaSheetOpen(false) },
-                            onDisplayClose = { viewModel.setDisplaySheetOpen(false) },
+                            onDisplayClose = viewModel::displaysBack,
+                            onControlsBack = viewModel::controlsBack,
                         )
                         key(session) {
                             TouchpadScreen(
@@ -137,7 +158,7 @@ class MainActivity : ComponentActivity() {
                                 onReleaseFailure = { viewModel.releaseFailed(session) },
                                 uiState = uiState,
                                 onOpenConnectionSheet = viewModel::openConnectionSheet,
-                                onOpenSettingsSheet = viewModel::openSettingsSheet,
+                                onToggleControls = viewModel::toggleControls,
                                 onMediaCommand = { action, offset -> viewModel.sendMediaCommand(action, offset, session) },
                                 onToggleKeyboard = viewModel::toggleKeyboardSheet,
                                 onSendMessage = { viewModel.sendTransportMessage(it, session) },
@@ -149,6 +170,12 @@ class MainActivity : ComponentActivity() {
                                 onVideoKey = { viewModel.sendVideoKey(it, session) },
                                 onToggleMedia = viewModel::toggleMediaSheet,
                                 onToggleDisplays = viewModel::toggleDisplaySheet,
+                                onTogglePower = viewModel::togglePowerMenu,
+                                onPower = viewModel::choosePower,
+                                onConfirmPower = viewModel::confirmPower,
+                                onOpenTimer = viewModel::openTimer,
+                                timerClock = { viewModel.timerClockMs() },
+                                onReconnect = viewModel::reconnect,
                                 mediaPanel = { cards, place ->
                                     MediaSheet(
                                         media = uiState.media,
@@ -170,7 +197,22 @@ class MainActivity : ComponentActivity() {
                                 },
                             )
 
-                            if (uiState.isDisplaySheetOpen) {
+                            val profiles = session != null && uiState.displaySetup.offered &&
+                                uiState.displaySetup.page == DisplayPage.PROFILES
+                            if (uiState.isDisplaySheetOpen && profiles) {
+                                ProfilesSheet(
+                                    state = uiState.displaySetup,
+                                    displays = uiState.displays,
+                                    onSwitch = viewModel::switchDisplays,
+                                    onPreview = viewModel::previewProfile,
+                                    onSave = viewModel::saveProfile,
+                                    onDelete = viewModel::deleteProfile,
+                                    onRefresh = viewModel::refreshDisplaySetup,
+                                    onBack = viewModel::displaysBack,
+                                    onClose = { viewModel.setDisplaySheetOpen(false) },
+                                    modifier = Modifier.align(Alignment.BottomCenter),
+                                )
+                            } else if (uiState.isDisplaySheetOpen) {
                                 DisplaySheet(
                                     connected = session != null,
                                     onBrightness = viewModel::setBrightness,
@@ -179,10 +221,53 @@ class MainActivity : ComponentActivity() {
                                     onJump = viewModel::jumpToDisplay,
                                     onLock = viewModel::setDisplayLock,
                                     onRename = viewModel::renameDisplay,
-                                    onSwitch = viewModel::switchDisplays,
-                                    onConfirmChange = viewModel::confirmDisplayChange,
+                                    onSwitch = { action, id -> viewModel.switchDisplays(action, id) },
+                                    onRefresh = viewModel::refreshDisplays,
+                                    onKey = {
+                                        viewModel.resetPad?.invoke(true)
+                                        viewModel.sendTransportMessage(it, session)
+                                    },
                                     onClose = { viewModel.setDisplaySheetOpen(false) },
                                     modifier = Modifier.align(Alignment.BottomCenter),
+                                    onBack = if (uiState.fromControls) viewModel::openControls else null,
+                                    setup = uiState.displaySetup,
+                                    onProfiles = { viewModel.openDisplayProfiles() },
+                                )
+                            }
+
+                            if (uiState.isControlsSheetOpen) {
+                                val stage = uiState.power.stage
+                                val connected = session != null && stage == null
+                                ControlsSheet(
+                                    page = uiState.controlsPage,
+                                    connected = connected,
+                                    status = stage?.status ?: uiState.status,
+                                    displays = uiState.displays,
+                                    power = (uiState.connectionState as? ConnectionState.Connected)?.power.orEmpty(),
+                                    hapticsEnabled = uiState.hapticsEnabled,
+                                    onPage = viewModel::showControlsPage,
+                                    onBack = viewModel::controlsBack,
+                                    onOpenDisplays = viewModel::openDisplaysFromControls,
+                                    onOpenSettings = viewModel::openSettingsFromControls,
+                                    onConnect = viewModel::openConnectionSheet,
+                                    onPower = viewModel::choosePower,
+                                    onKey = {
+                                        viewModel.resetPad?.invoke(true)
+                                        viewModel.sendTransportMessage(it, session)
+                                    },
+                                    onClose = viewModel::closeControls,
+                                    modifier = Modifier.align(Alignment.BottomCenter),
+                                    timer = uiState.timer,
+                                    timerReachable = session != null && (stage == null || stage == PowerStage.LOCKED),
+                                    timerClock = { viewModel.timerClockMs() },
+                                    onSetTimer = viewModel::setTimer,
+                                    onCancelTimer = viewModel::cancelTimer,
+                                    onRefreshTimer = viewModel::refreshTimer,
+                                    apps = uiState.apps,
+                                    onOpenApp = viewModel::openApp,
+                                    onFavorites = viewModel::setFavorites,
+                                    onRefreshApps = viewModel::refreshApps,
+                                    onDesktop = if (uiState.displaySetup.offered) viewModel::openDesktopFromControls else null,
                                 )
                             }
                         }
@@ -223,6 +308,8 @@ class MainActivity : ComponentActivity() {
                             onSubmitPin = viewModel::submitPin,
                             onDisconnect = viewModel::disconnect,
                             onDismiss = viewModel::dismissConnectionSheet,
+                            onSelectRoute = viewModel::selectRoute,
+                            onForgetRemote = viewModel::forgetRemote,
                         )
                     }
 
@@ -243,9 +330,11 @@ class MainActivity : ComponentActivity() {
                             onReconnect = viewModel::reconnect,
                             onSwitchPc = viewModel::openConnectionSheet,
                             onDismiss = viewModel::dismissSettingsSheet,
+                            onBack = if (uiState.fromControls) viewModel::openControls else null,
                         )
                     }
                 }
+                if (session != null) DisplayTrialDialog(uiState.displays, viewModel::confirmDisplayChange)
             }
         }
     }
@@ -258,14 +347,17 @@ internal fun CardBackHandler(
     onKeyboardClose: () -> Unit,
     onMediaClose: () -> Unit,
     onDisplayClose: () -> Unit,
+    onControlsBack: () -> Unit = {},
     imeVisible: Boolean = WindowInsets.ime.getBottom(LocalDensity.current) > 0,
 ) {
-    val cardOpen = state.isKeyboardSheetOpen || state.isMediaSheetOpen || state.isDisplaySheetOpen
+    val cardOpen = state.isKeyboardSheetOpen || state.isMediaSheetOpen || state.isDisplaySheetOpen ||
+        state.isControlsSheetOpen
     BackHandler(enabled = cardOpen && !imeVisible && !state.isSettingsSheetOpen && !state.isConnectionSheetOpen) {
         when {
             state.isKeyboardSheetOpen -> onKeyboardClose()
             state.isMediaSheetOpen -> onMediaClose()
             state.isDisplaySheetOpen -> onDisplayClose()
+            state.isControlsSheetOpen -> onControlsBack()
         }
     }
 }

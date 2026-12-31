@@ -20,12 +20,15 @@ def start_tray(
     *,
     on_open: Callable[[], None] | None = None,
     status_text: Callable[[], str] | None = None,
+    timer_text: Callable[[], str | None] | None = None,
+    on_cancel_timer: Callable[[], None] | None = None,
 ) -> Any | None:
     """Start a tray icon in a background thread; return it, or None (console fallback).
 
     ``pin`` may be a callable so a PIN changed in the window shows up in the menu;
     None means that no PIN is required.
     With ``on_open`` the menu gets a default "Open PcRemote" item (also on icon click).
+    With ``timer_text`` and ``on_cancel_timer`` it shows the sleep timer while there is one (not None).
     Callbacks run on the tray thread.
     """
     try:
@@ -57,8 +60,16 @@ def start_tray(
         pystray.MenuItem(status_label, None, enabled=False),
         pystray.MenuItem(lambda _i: f"PIN: {current_pin() or 'off'}", None, enabled=False),
         pystray.Menu.SEPARATOR,
-        pystray.MenuItem("Quit", quit_clicked),
     ]
+    if timer_text is not None and on_cancel_timer is not None:
+        def running(_item: Any) -> bool:
+            return timer_text() is not None
+
+        items += [
+            pystray.MenuItem(lambda _i: timer_text() or "", None, enabled=False, visible=running),
+            pystray.MenuItem("Cancel timer", lambda _i, _it: on_cancel_timer(), visible=running),
+        ]
+    items.append(pystray.MenuItem("Quit", quit_clicked))
     try:
         icon = pystray.Icon("pcremote", image, "PcRemote", pystray.Menu(*items))
         icon.run_detached()

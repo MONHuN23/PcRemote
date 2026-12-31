@@ -21,8 +21,10 @@ PcRemote is made for a PC that is connected to a TV. You sit on the couch, and y
 | 🎬 **[Video control](#video-and-media)** | Play, pause, seek and fullscreen for browsers and media apps |
 | 🎯 **[Jump to media](#jump-to-media)** | See what is playing on the PC and go there with one tap |
 | 🔊 **[Volume](#volume-and-zoom)** | Change the volume of the whole PC or only the playing app |
-| 🖥️ **[Displays](#displays)** | Move the cursor between monitors, set brightness, turn screens on and off |
-| 🔒 **[Private](#connection-and-security)** | Works only on your local network, protected by a PIN |
+| 🖥️ **[Displays](#displays)** | Move the cursor between monitors, set brightness and change the Windows desktop layout |
+| 🔌 **[Power](#power)** | Lock, sleep, restart or shut down the PC, now or with a timer |
+| 🚀 **[Favorite apps](#favorite-apps)** | Open programs that you approved on the PC |
+| 🔒 **[Private](#connection-and-security)** | Designed for trusted home networks, with PIN protection enabled by default |
 
 ## Features
 
@@ -79,18 +81,37 @@ The tab list works with Chromium browsers such as Brave, Chrome and Edge.
 * **Map of your monitors.** See where the cursor is, plus each monitor's resolution, refresh rate and scaling.
 * **Jump and lock.** Move the cursor to another monitor with one tap, or keep the phone's cursor on one monitor. Your normal mouse stays free.
 * **Brightness.** Adjust each monitor from the phone, if the monitor supports it (DDC/CI).
-* **Switch displays.** Extend to all screens, use only one, change the main display or turn one off. If you do not confirm, the PC goes back to the previous setup after 15 seconds.
+* **Switch displays.** Use one screen, change the main display or remove a screen from the Windows desktop (“Disconnect from desktop”). This leaves the panel's power controls alone. The PC goes back to the previous layout after 15 seconds unless you choose **Keep** on the phone or in the PC window. If that doesn't work, both say so.
+* **Bring a window back.** With more than one screen, Displays can move the front window left or right. “Previous app”, “Move window left” and “Move window right” can also be pinned as keyboard shortcuts.
+* **Desktop, Cinema, All displays.** Save the layouts you use as display profiles, on the phone (Displays → Display profiles) or in the PC window (Settings → Display profiles). Later one tap shows the profile and another one tries it. Keep saves it, otherwise the PC goes back. A profile only changes which displays are on, not a screen's power or its input.
+* **Turn on one display.** A connected display that is off is listed under “Connected · outside desktop” with **Enable**.
+* **Bring a display back.** If it isn't listed there, open Controls → Displays → Extend all. Windows may recall an earlier layout. If a screen stays missing, check its power and input, then press Win+P on the PC or enable it in Windows Display settings. The same helps if PcRemote stops before it could go back.
 * **Nicknames.** Give monitors names you recognise, such as "Living room TV".
+
+### Power
+
+* **Lock, sleep, restart or shut down.** The Power button is in the top corner. Restart and shut down ask first.
+* **Unsaved work is safer.** PcRemote never forces apps to close. If one still wants to save something, the PC stays on and the phone tells you.
+* **Sleep timer.** Turn on **Sleep timer** in the PcRemote window (it needs the PIN). Then open Controls → Power & timer on the phone and choose sleep, shut down or hibernate in 1 second to 24 hours. The timer runs on the PC, so you can close the app. PcRemote has to keep running there. You can cancel it on the phone or at the PC. A TV's own sleep timer is separate.
+* **Turning it back on happens at the PC.** The phone cannot unlock, wake or start it. After a restart, sign in to Windows and the phone connects again if PcRemote starts with Windows.
+
+### Favorite apps
+
+* **Open an app from the couch.** On the PC open **Settings → Approved apps** in the PcRemote window, choose up to 12 programs and turn on **Allow launch** for each. Then turn on **Allow phone to open apps** (it needs the PIN). On the phone they are under Controls → Apps.
+* **Four favorites.** Pin up to four to the top of Controls. A tap brings the open window forward or starts the app.
+* **Projects.** Visual Studio Code can open a project folder that you chose on the PC.
+* **The PC decides.** The phone sees only names and icons. It can't choose a file, add a parameter or get administrator rights. Over Tailscale each app needs its own permission.
 
 ### Connection and security
 
 * **Finds your PC automatically.** You can also enter the address by hand.
 * **4-digit PIN.** You enter it once per PC. Repeated wrong attempts have to wait, and you can create a new PIN at any time.
-* **Local network only.** The PC refuses connections from outside the local network and from web pages.
-* **Runs quietly.** The Windows app shows the status and PIN, hides in the system tray and can start with Windows.
+* **Network access.** The PC rejects web page connections and filters client addresses. Devices on other private networks and some VPNs may also pass that filter. Keep the PIN on and limit Windows Firewall access to trusted devices and networks. Never forward the ports to the internet.
+* **Away from home (optional, off by default).** Connect through [Tailscale](https://tailscale.com) after you allow your phone on the PC. See [Use it over Tailscale](#use-it-over-tailscale).
+* **Runs quietly.** The Windows app shows the status and PIN, hides in the system tray and can start when you sign in to Windows.
 
 > [!WARNING]
-> The connection is **not encrypted**. Use PcRemote only on a home network you trust.
+> The connection is **not encrypted** by PcRemote. Use it only on a home network you trust, or through Tailscale.
 
 ## Getting started
 
@@ -103,11 +124,24 @@ You need a **Windows 10 or 11** PC and a phone with **Android 8.0 or newer**, bo
 
 **The phone cannot find the PC?** Check that both are on the same Wi-Fi and that the router's *AP isolation* or *client isolation* is off. The PC must accept TCP port `9876` and UDP port `9877`. You can also type in the address shown in the PC window.
 
+### Use it over Tailscale
+
+Not yet tried on a real network by the developers. The [checklist](research/OPEN_QUESTIONS.md#r8-n-m83) also explains the limits.
+
+1. Install the official Tailscale app on the PC and the phone and sign in to the same account.
+2. **PC:** open **Settings > Tailscale** in the PcRemote window. Enter the **phone's** address from the Tailscale app (`100.x.y.z`), choose **Approve**, then turn on **Allow remote access**. The PIN has to be on.
+3. **Phone:** in **Connect to PC > Remote access** enter the **PC's** address, connect and type the PIN. From then on you can choose **Local** or **Tailscale**.
+
+Mouse and keyboard work as at home, so an allowed phone has full control of the PC. Text transfer and display names need an extra permission on the PC. Changing the display setup works at home only. Never open a port on your router for PcRemote.
+
+**Did you use PcRemote over Tailscale before?** The PC now refuses that until you do step 2 once. The phone then asks for the PIN again. A short name such as `tv-pc` no longer works there: use the `100.x.y.z` address or the full name ending in `.ts.net`.
+
 ## Known limits
 
 * **Administrator windows.** Windows does not let PcRemote control apps that run as administrator, such as Task Manager, or permission prompts. Start `PcRemote.exe` as administrator only if you need this.
 * **Fullscreen.** Some free video sites open an ad on the first press, so you may need to tap again. A few players do not support it at all.
 * **Jump to media.** Firefox tabs are not listed, and paused videos in background tabs may be missing.
+* **Sleep.** PCs that only have Modern Standby, such as many new laptops, do not offer it. The phone then shows no Sleep.
 * **Brightness.** Many TVs do not support it. The slider is then hidden.
 * **3D games.** Some games ignore the cursor position. Set `"mouse_mode": "relative_raw"` in `config.json` for them.
 

@@ -19,13 +19,17 @@ from .config import (
     load_config,
     resolve_config_path,
 )
+from .desktop import timer_status
 from .discovery import start_discovery_server
 from .display_backend import DisplayProvider, MockDisplayController
 from .focus import FocusProbe
 from .input_backend import InputBackend, LoggingMockInputController
+from .launcher import AppLauncher, MockDesk
 from .media import DemoMediaProvider, MediaController, MediaProvider
+from .power import MockPower, PowerProvider
 from .server import PcRemoteServer
 from .tray import start_tray
+from .win32_files import pc_files
 
 log = logging.getLogger("pcremote")
 
@@ -108,6 +112,39 @@ def build_display_provider(cfg: ServerConfig) -> DisplayProvider | None:
         return None
 
 
+def build_power_provider(cfg: ServerConfig) -> PowerProvider | None:
+    """Lock, sleep, restart, shut down: only logged for ``--dry-run``, else Win32."""
+    if cfg.dry_run:
+        return MockPower()
+    if sys.platform != "win32":
+        return None
+    from .win32_power import Win32Power
+
+    try:
+        return Win32Power()
+    except (AttributeError, OSError) as exc:
+        log.warning("power control unavailable: %s", exc)
+        return None
+
+
+def build_launcher(cfg: ServerConfig, power: PowerProvider | None) -> AppLauncher | None:
+    """Opens the approved apps: only logged for ``--dry-run``, else Win32."""
+    files = pc_files(cfg.dry_run)
+    if files is None:
+        return None
+    if cfg.dry_run:
+        return AppLauncher(MockDesk(), files)
+    if power is None:
+        return None  # nobody could say whether the PC is locked
+    from .win32_launcher import Win32Desk
+
+    try:
+        return AppLauncher(Win32Desk(power.is_locked), files)
+    except (AttributeError, OSError) as exc:
+        log.warning("approved apps unavailable: %s", exc)
+        return None
+
+
 async def run(
     cfg: ServerConfig,
     backend: InputBackend,
@@ -129,9 +166,12 @@ async def run(
         from .win32_clipboard import WindowsClipboard
 
         clipboard = WindowsClipboard()
+    power = build_power_provider(cfg)
     server = PcRemoteServer(cfg, backend, focus_probe_factory=build_focus_probe_factory(cfg),
                             clipboard=clipboard, media=build_media_controller(cfg),
-                            displays=build_display_provider(cfg), throttle=AUTH_THROTTLE)
+                            displays=build_display_provider(cfg),
+                            power=power, throttle=AUTH_THROTTLE,
+                            launcher=build_launcher(cfg, power))
     await server.start()
     discovery = None
     tray = None
@@ -154,9 +194,19 @@ async def run(
             def request_quit() -> None:
                 loop.call_soon_threadsafe(stop.set)
 
+            def cancel_timer() -> None:
+                info = server.timer.info()
+                if info is not None:
+                    server.cancel_timer(info.id, info.revision)
+
+            def request_cancel() -> None:
+                loop.call_soon_threadsafe(cancel_timer)
+
             tray = start_tray(
                 server.hostname, cfg.pin if cfg.auth_enabled else None,
                 lambda: server.active is not None, request_quit,
+                timer_text=lambda: timer.tray if (timer := timer_status(server.timer.info())) else None,
+                on_cancel_timer=request_cancel,
             )
         await stop.wait()
     finally:

@@ -12,9 +12,10 @@ import math
 import secrets
 import socket
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
@@ -22,13 +23,15 @@ from websockets.asyncio.server import Server, ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 
+from .app_service import AppService
 from .auth_throttle import AuthThrottle
 from .browser_tabs import TabJump
 from .ballistics import PointerBallistics
 from .config import ConfigError, ServerConfig, update_display_name
+from .display_setup import Change, DisplaySetup
 from .display_switch import DisplayChangeGuard
+from .display_trial import Outcome
 from .display_backend import (
-    DisplayChangeError,
     check_change,
     DisplayProvider,
     display_at,
@@ -36,6 +39,7 @@ from .display_backend import (
     display_center,
     display_rect,
     find_display,
+    sort_displays,
 )
 from .focus import DEFAULT_CHECK_DELAYS, FocusProbe, FocusWatcher
 from .focus_rules import effective_popup_mode, is_popup_shortcut, is_text_input
@@ -43,10 +47,18 @@ from .fullscreen_button import Rect, center
 from .fullscreen_flow import enter_fullscreen
 from .input_backend import InputBackend
 from .clipboard import Clipboard, ClipboardWorker
+from .launcher import AppLauncher
 from .media import MediaController, VideoWindow, fullscreen_reply
-from .net_policy import is_local_peer
+from .net_policy import Route, client_route, is_shared_address
+from .power import PowerControl, PowerProvider
+from .sleep_clock import Clock
+from .sleep_timer import SleepTimer
 from .protocol import (
+    DISPLAY_SETUP_ACTIONS,
     PROTOCOL_VERSION,
+    AppLaunchMessage,
+    AppResultMessage,
+    AppsGetMessage,
     AuthMessage,
     AuthOkMessage,
     BrowserTab,
@@ -59,6 +71,10 @@ from .protocol import (
     ConfirmDisplayChangeMessage,
     DisplayChangePendingMessage,
     DisplayInfo,
+    DisplayProfileDeleteMessage,
+    DisplayProfileSaveMessage,
+    DisplaySetupGetMessage,
+    DisplaySetupRequest,
     DisplaysMessage,
     ErrorMessage,
     FocusDisplayMessage,
@@ -74,6 +90,7 @@ from .protocol import (
     MoveMessage,
     PingMessage,
     PongMessage,
+    PowerMessage,
     ProtocolError,
     RenameDisplayMessage,
     SetDisplayConfigMessage,
@@ -82,6 +99,11 @@ from .protocol import (
     ScrollMessage,
     ServerMessage,
     TextMessage,
+    TimerCancelMessage,
+    TimerGetMessage,
+    TimerMessage,
+    TimerSetMessage,
+    TimerStateMessage,
     parse_client_message,
     serialize_server_message,
 )
@@ -136,11 +158,35 @@ def peer_ip(connection: ServerConnection) -> str:
     return str(addr[0]) if addr else "?"
 
 
-# Answered by a background task, because Windows may take seconds.
+def local_ip(connection: ServerConnection) -> str:
+    """This PC's address that the client connected to."""
+    addr = connection.local_address
+    return str(addr[0]) if addr else "?"
+
+
+# Answered by a background task, because Windows may take seconds. (Keep / Revert is never
+# refused for a full queue, so ConfirmDisplayChangeMessage isn't here.)
 BACKGROUND_MESSAGES = (ClipboardGetMessage, ClipboardSetMessage, MediaSessionMessage,
-                       GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage)
+                       GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage,
+                       SetDisplayConfigMessage, DisplaySetupGetMessage, DisplayProfileSaveMessage,
+                       DisplayProfileDeleteMessage, PowerMessage,
+                       TimerGetMessage, TimerSetMessage, TimerCancelMessage,
+                       AppsGetMessage, AppLaunchMessage)
 
 
+# All that a phone on the remote route may send. Whatever is added to the protocol later is
+# refused there until it gets its own permission. The last four rows check theirs.
+REMOTE_MESSAGES = (MoveMessage, ScrollMessage, ClickMessage, MouseButtonMessage, TextMessage,
+                   KeyMessage, MediaMessage, ConfigMessage, PingMessage, AuthMessage,
+                   MediaSessionMessage, SetAppVolumeMessage, SetBrightnessMessage,
+                   GetDisplaysMessage, FocusDisplayMessage,
+                   ClipboardGetMessage, ClipboardSetMessage,
+                   RenameDisplayMessage,
+                   AppsGetMessage, AppLaunchMessage,
+                   SetDisplayConfigMessage, ConfirmDisplayChangeMessage)
+
+
+_Result = TypeVar("_Result")
 _Located = TypeVar("_Located", MediaSession, BrowserTab)
 
 
@@ -202,7 +248,10 @@ class PcRemoteServer:
         clipboard: Clipboard | None = None,
         media: MediaController | None = None,
         displays: DisplayProvider | None = None,
+        power: PowerProvider | None = None,
         throttle: AuthThrottle | None = None,
+        clock: Clock | None = None,
+        launcher: AppLauncher | None = None,
     ) -> None:
         if config.auth_enabled and not config.pin:
             raise ValueError("auth is enabled but no PIN is configured")
@@ -221,12 +270,14 @@ class PcRemoteServer:
         self.client_popup_mode: str | None = None  # the phone's choice (config message)
         self.active: ServerConnection | None = None
         self._pin_verified = False  # the active phone logged in with the PIN
+        self.remote = False  # the active phone uses the remote route
+        self.refused_remote: str | None = None  # shared-range address turned away last
         self._holding: set[str] = set()  # mouse buttons the phone holds down
         self._hold_task: asyncio.Task[None] | None = None
         self._drag_px = 0  # distance moved since a button went down
         self._entering_fullscreen = False
         self._server: Server | None = None
-        self._bg: set[asyncio.Task[None]] = set()
+        self._bg: set[asyncio.Task[Any]] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
         self.clipboard = ClipboardWorker(clipboard) if clipboard is not None else None
         self._clipboard_owner: ServerConnection | None = None
@@ -234,9 +285,26 @@ class PcRemoteServer:
         self.media = media or MediaController(None)
         # No provider = multi-monitor control not offered ("available": false).
         self.displays = displays
+        self.power = PowerControl(power)
+        self.timer = SleepTimer(
+            self.power, config.config_path, clock=clock,
+            allowed=lambda: self.config.timer_enabled and self.config.auth_enabled,
+            skip=lambda: "display_trial" if self.display_guard.pending else None,
+            on_change=self._timer_changed)
+        self.power.timer_active = lambda: self.timer.active
+        self._timer_listener: ServerConnection | None = None  # knows the timer messages
         self._levels: dict[type, dict[str, SetBrightnessMessage | SetAppVolumeMessage]] = {}
         self.locked_display: str | None = None  # id the cursor is locked to (this session)
-        self.display_guard = DisplayChangeGuard(displays, on_auto_revert=self._display_auto_reverted)
+        self.display_guard = DisplayChangeGuard(displays, on_outcome=self._display_outcome)
+        self.display_setup = DisplaySetup(displays, config, self.display_guard)
+        self._trying: Change | None = None  # the profile or display that is being tried
+        self._pc_waits: asyncio.Future[str] | None = None  # the PC's window, for the first news
+        self.apps = AppService(
+            launcher, config,
+            route=lambda: None if not self._pin_verified else "remote" if self.remote else "lan",
+            in_the_way=lambda: self.display_guard.pending or self._entering_fullscreen)
+        self._apps_listener: ServerConnection | None = None  # knows the app messages
+        self._apps_told: ServerConnection | None = None  # heard about them in auth_ok
         self._lock_rect: tuple[int, int, int, int] | None = None
         self._lock_task: asyncio.Task[None] | None = None
         self._display_busy = asyncio.Lock()  # requests apply in arrival order (lock, unlock...)
@@ -265,12 +333,16 @@ class PcRemoteServer:
         sockets = self._server.sockets if self._server is not None else ()
         if not sockets:  # not started, or closing (websockets returns () then)
             raise RuntimeError("server not listening")
-        return int(sockets[0].getsockname()[1])
+        try:
+            return int(sockets[0].getsockname()[1])
+        except OSError as exc:  # another thread asked just while the socket was closing
+            raise RuntimeError("server not listening") from exc
 
     # -- lifecycle -------------------------------------------------------------
 
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()
+        await self.timer.start()
         self._server = await serve(
             self.handle_connection, self.config.host, self.config.ws_port,
             process_request=self.process_request,
@@ -280,35 +352,50 @@ class PcRemoteServer:
         log.info("WebSocket server listening on ws://%s:%d%s (auth %s)",
                  self.config.host, self.port, WS_PATH,
                  "PIN" if self.auth_required else "disabled")
+        if self.config.remote_enabled:
+            ready = self.config.auth_enabled and self.config.remote_phone and self.config.remote_address
+            log.info("remote route: %s", f"{self.config.remote_phone} may connect to "
+                     f"{self.config.remote_address}, PIN required" if ready else
+                     "closed until a PIN, the phone's address and this PC's address are set")
         if self.focus is not None:
             self.focus.start()
         self.media.warm_up()
 
     async def stop(self) -> None:
         self._clipboard_owner = None
+        await self.timer.close()
         if self.focus is not None:
             await asyncio.to_thread(self.focus.stop)
         if self._server is not None:
             self._server.close()
             await self._server.wait_closed()
             self._server = None
+        self.display_guard.abort()
+        await self.display_guard.idle()
         # A nickname write already sent to a worker must finish before the GUI
         # can restart with the same in-memory config.
-        await self.display_guard.abort()
         async with self._display_busy:
             pass
         for task in list(self._bg):
             task.cancel()
+        self.apps.close()
         self.media.close()
         self._end_session()
+        self.display_setup.close()
         self._display_pool.shutdown(wait=False, cancel_futures=True)
 
     # -- HTTP layer ------------------------------------------------------------
 
     def process_request(self, connection: ServerConnection, request: Request) -> Response | None:
-        if not is_local_peer(peer_ip(connection)):
-            self._warn("foreign", "rejected a client outside the local network: %s",
-                       connection.remote_address)
+        if self._route(connection) is None:
+            ip = peer_ip(connection)
+            if is_shared_address(ip):
+                self.refused_remote = ip
+                self._warn("remote", "refused %s: remote access is off or not allowed for this "
+                           "phone and address", ip)
+            else:
+                self._warn("foreign", "rejected a client outside the local network: %s",
+                           connection.remote_address)
             return connection.respond(403, "Forbidden\n")
         if "Origin" in request.headers:  # browsers always send it; our app never does
             self._warn("origin", "rejected request with Origin %.200r", request.headers["Origin"])
@@ -325,6 +412,10 @@ class PcRemoteServer:
             return None
         return connection.respond(404, "Not Found\n")
 
+    def _route(self, conn: ServerConnection) -> Route | None:
+        """Checked again whenever it matters: the owner can change the permission any time."""
+        return client_route(peer_ip(conn), local_ip(conn), self.config)
+
     # -- WebSocket session -----------------------------------------------------
 
     async def handle_connection(self, conn: ServerConnection) -> None:
@@ -340,6 +431,11 @@ class PcRemoteServer:
         login = None
         try:
             login = await self._login(conn, ip)
+            if login is not None:
+                route = self._route(conn)
+                if route is None or (route == "remote" and not login[1]):
+                    login = None  # the permission ended while the phone was logging in
+                    await conn.close(CLOSE_GOING_AWAY, "REMOTE_ACCESS_OFF")
         except ConnectionClosed:
             pass
         finally:
@@ -357,8 +453,7 @@ class PcRemoteServer:
         finally:
             if self.active is conn:
                 self.active = None
-                self._end_session()
-                await self.display_guard.abort()  # undo an unconfirmed display change
+                self._end_session(conn)
                 log.info("session ended: %s", peer)
             else:
                 log.info("client disconnected: %s", peer)
@@ -433,18 +528,29 @@ class PcRemoteServer:
     def pin_changed(self) -> None:
         """A new PIN is set (event-loop thread): whoever is connected must enter it."""
         self.throttle.reset()
+        self.timer.revoke()
+        self._spawn(self.timer.check())
         self._disconnect(CLOSE_AUTH_FAILED, "PIN_CHANGED")
 
     def settings_changed(self) -> None:
         """A switch changed ``config`` (event-loop thread); most settings are read live."""
+        self.refused_remote = None
+        self._spawn(self.timer.check())  # its permission may be gone
         if self.focus is not None and self.keyboard_popup_mode == "disabled":
             self.focus.reset()  # drop pending samples: no UI Automation from here on
-        if self.auth_required and not self._pin_verified:
+        if self.active is not None and self._route(self.active) is None:
+            self._disconnect(CLOSE_GOING_AWAY, "REMOTE_ACCESS_OFF")
+        elif self.auth_required and not self._pin_verified:
             self._disconnect(CLOSE_GOING_AWAY, "PIN_REQUIRED")
-        elif (self.auth_required and self.config.clipboard_enabled and self.clipboard
-              and self._clipboard_owner is not self.active):
-            # The app learns about text transfer only while it connects.
+        elif (self.clipboard and self._clipboard_allowed()
+              and self._clipboard_owner is not self.active) or (
+                  self.active is not None and self.apps.offered() is not None
+                  and self._apps_told is not self.active):
+            # The app learns about text transfer, and away from home about apps, only while it connects.
             self._disconnect(CLOSE_GOING_AWAY, "SETTINGS_CHANGED")
+        self._timer_changed()  # what the phone may do with it, too
+        if self._apps_listener is not None and self._apps_listener is self.active:
+            self._spawn(self._send_apps_state(self._apps_listener))
 
     def _disconnect(self, code: int, reason: str) -> None:
         """End the active session now; its connection closes in the background."""
@@ -453,49 +559,55 @@ class PcRemoteServer:
             return
         log.info("disconnecting %s: %s", conn.remote_address, reason)
         self.active = None  # frames still buffered are dropped
-        self._end_session()
+        self._end_session(conn)
         self._spawn(conn.close(code, reason))
 
     async def _promote(self, conn: ServerConnection, client_name: str, verified: bool) -> None:
         """Make ``conn`` the active session, replacing (4002) any previous one."""
         old = self.active
         self.active = conn
-        undo_display_change = False
         if old is not None and old is not conn:
             log.info("session %s replaced by %s", old.remote_address, conn.remote_address)
-            self._end_session()
-            undo_display_change = True
+            self._end_session(old)
             # Don't await: a dead old socket could stall the new client for close_timeout.
             self._spawn(old.close(CLOSE_REPLACED, "REPLACED_BY_NEW_SESSION"))
         self._pin_verified = verified
+        self.remote = self._route(conn) == "remote"
         self.sensitivity = 1.0
         self.client_popup_mode = None
         if self.focus is not None:
             self.focus.reset()
         # A previous teardown may have encountered a partial SendInput batch.
         self.input.release_all()
-        if verified and self.auth_required and self.config.clipboard_enabled and self.clipboard:
+        if verified and self.clipboard and self._clipboard_allowed():
             self._clipboard_owner = conn
         session_id = secrets.token_hex(4)
-        log.info("authenticated %s (%r) session=%s", conn.remote_address,
-                 client_name or "unnamed", session_id)
-        await self._send(conn, AuthOkMessage(session_id, self._clipboard_owner is conn))
-        if undo_display_change and self.display_guard.pending:
-            # The restore can take seconds (TV): never make the new phone wait for it.
-            self._spawn(self._undo_display_change(conn))
+        log.info("authenticated %s (%r) session=%s%s", conn.remote_address,
+                 client_name or "unnamed", session_id, " (remote route)" if self.remote else "")
+        apps = self.apps.offered()
+        if apps is not None:
+            self._apps_told = conn
+        # No Power menu, timer or display setup over the remote route: it doesn't hear of them.
+        await self._send(conn, AuthOkMessage(session_id, self._clipboard_owner is conn,
+                                             () if self.remote else self.power.actions,
+                                             None if self.remote or not self.timer.supported
+                                             else self._timer_actions(),
+                                             apps, self.display_setup.offered and not self.remote))
+        if not self.remote:
+            self._spawn(self.power.watch(lambda: self.active is conn, partial(self._send_to_active, conn)))
 
-    async def _undo_display_change(self, conn: ServerConnection) -> None:
-        if await self.display_guard.abort() and self.active is conn:
-            reply = await self._display_listing(conn, "reverted")
-            if reply is not None and self.active is conn:
-                await self._send_quietly(conn, reply)
+    def _clipboard_allowed(self) -> bool:
+        """May the phone that is connected now transfer text? (It also needs the PIN.)"""
+        cfg = self.config
+        return (cfg.auth_enabled and cfg.clipboard_enabled
+                and (not self.remote or cfg.remote_clipboard_enabled))
 
     async def _clipboard_request(
         self, conn: ServerConnection, msg: ClipboardGetMessage | ClipboardSetMessage
     ) -> None:
         def allowed() -> bool:
             return (self.active is conn and self._clipboard_owner is conn
-                    and self.config.clipboard_enabled and self.auth_required)
+                    and self._clipboard_allowed())
 
         reply = ClipboardResultMessage(msg.request_id, "disabled")
         if self.clipboard and allowed():
@@ -505,14 +617,93 @@ class PcRemoteServer:
         if self.active is conn:
             await self._send_quietly(conn, reply)
 
+    # -- sleep timer -------------------------------------------------------------------
+
+    def cancel_timer(self, timer_id: str, revision: int) -> None:
+        """From the PC's own window or tray (event-loop thread)."""
+        self._spawn(self.timer.cancel(timer_id, revision))
+
+    def _timer_allowed(self) -> bool:
+        """May the phone that is connected now use the timer?"""
+        return (self._pin_verified and not self.remote
+                and self.config.timer_enabled and self.config.auth_enabled)
+
+    def _timer_actions(self) -> tuple[str, ...]:
+        return self.timer.actions if self._timer_allowed() else ()
+
+    def _timer_state(self, request_id: str | None = None, result: str | None = None) -> TimerStateMessage:
+        actions = self._timer_actions()
+        if not actions:
+            return TimerStateMessage((), request_id=request_id, result=result)
+        return TimerStateMessage(actions, self.timer.info(), self.timer.last, request_id, result)
+
+    def _timer_changed(self) -> None:
+        conn = self._timer_listener
+        if conn is not None and conn is self.active:
+            self._spawn(self._send_timer_state(conn))
+
+    async def _send_timer_state(self, conn: ServerConnection) -> None:
+        if self.active is conn:  # the state is read now, so the latest news always comes last
+            await self._send_quietly(conn, self._timer_state())
+
+    def _timer_call(self, conn: ServerConnection, msg: TimerMessage,
+                    seen: dict[str, tuple[TimerMessage, asyncio.Task[str | None]]]) -> asyncio.Task[str | None]:
+        """Carry out ``msg`` once, however often the phone repeats it."""
+        known = seen.get(msg.request_id)
+        if known is not None:
+            if known[0] != msg:
+                raise ProtocolError("INVALID_PAYLOAD", "Duplicate request ID")
+            return known[1]
+        self._timer_listener = conn
+        task = self._spawn(self._timer_command(conn, msg))
+        seen[msg.request_id] = msg, task
+        if len(seen) > MAX_REMEMBERED_REQUESTS:
+            del seen[next(iter(seen))]
+        return task
+
+    async def _timer_command(self, conn: ServerConnection, msg: TimerMessage) -> str | None:
+        def still() -> bool:
+            return self.active is conn and self._timer_allowed()
+
+        if isinstance(msg, TimerGetMessage):
+            return None
+        if not still():
+            return "disabled"
+        if isinstance(msg, TimerSetMessage):
+            return await self.timer.set(msg.action, msg.seconds, msg.id, msg.revision, still=still)
+        return await self.timer.cancel(msg.id, msg.revision, still=still)
+
+    async def _timer_request(self, conn: ServerConnection, request_id: str,
+                             call: asyncio.Task[str | None]) -> None:
+        result = await asyncio.shield(call)
+        if self.active is conn:
+            await self._send_quietly(conn, self._timer_state(request_id, result))
+
+    # -- approved apps -----------------------------------------------------------------
+
+    async def _send_apps_state(self, conn: ServerConnection, request_id: str | None = None) -> None:
+        reply = await self.apps.state(request_id)
+        if self.active is conn:
+            await self._send_quietly(conn, reply)
+
+    async def _app_request(self, conn: ServerConnection, msg: AppLaunchMessage,
+                           call: asyncio.Task[str]) -> None:
+        result = await asyncio.shield(call)
+        if self.active is conn:
+            await self._send_quietly(conn, AppResultMessage(msg.request_id, msg.id, result))
+
     async def _serve_session(self, conn: ServerConnection) -> None:
         requests: dict[str, None] = {}  # recent clipboard request ids, oldest first
+        setup_requests: dict[str, None] = {}  # the same for the display setup
+        timer_calls: dict[str, tuple[TimerMessage, asyncio.Task[str | None]]] = {}
         while True:
             raw = await conn.recv()
             if self.active is not conn:
                 continue  # replaced: drop buffered frames until our 4002 close lands
             try:
                 msg = parse_client_message(raw)
+                if self.remote and not isinstance(msg, REMOTE_MESSAGES):
+                    raise ProtocolError("UNAUTHORIZED", "Not allowed over the remote route")
                 if len(self._bg) >= MAX_BACKGROUND and isinstance(msg, BACKGROUND_MESSAGES):
                     raise ProtocolError("INVALID_PAYLOAD", "Too many requests are waiting")
                 if isinstance(msg, (ClipboardGetMessage, ClipboardSetMessage)):
@@ -524,12 +715,37 @@ class PcRemoteServer:
                             del requests[next(iter(requests))]
                     self._spawn(self._clipboard_request(conn, msg))
                     continue
+                if isinstance(msg, (DisplaySetupGetMessage, DisplayProfileSaveMessage,
+                                    DisplayProfileDeleteMessage)):
+                    if msg.request_id in setup_requests:
+                        raise ProtocolError("INVALID_PAYLOAD", "Duplicate request ID")
+                    setup_requests[msg.request_id] = None
+                    if len(setup_requests) > MAX_REMEMBERED_REQUESTS:
+                        del setup_requests[next(iter(setup_requests))]
+                    self._spawn(self._display_setup_request(conn, msg))
+                    continue
                 if isinstance(msg, (SetBrightnessMessage, SetAppVolumeMessage)):
                     self._queue_level(conn, msg)
                     continue
                 if isinstance(msg, MediaSessionMessage):
                     # Cross-process calls (up to seconds for a hung app): never block input.
                     self._spawn(self._media_request(conn, msg))
+                    continue
+                if isinstance(msg, PowerMessage):
+                    self._spawn(self.power.run(msg.action, partial(self._send_to_active, conn)))
+                    continue
+                if isinstance(msg, (TimerGetMessage, TimerSetMessage, TimerCancelMessage)):
+                    call = self._timer_call(conn, msg, timer_calls)
+                    self._spawn(self._timer_request(conn, msg.request_id, call))
+                    continue
+                if isinstance(msg, AppsGetMessage):
+                    self._apps_listener = conn
+                    self._spawn(self._send_apps_state(conn, msg.request_id))
+                    continue
+                if isinstance(msg, AppLaunchMessage):
+                    self._apps_listener = conn
+                    launch = self.apps.launch(msg, lambda: self.active is conn)
+                    self._spawn(self._app_request(conn, msg, launch))
                     continue
                 if isinstance(msg, (SetDisplayConfigMessage, ConfirmDisplayChangeMessage)):
                     self._spawn(self._display_change_request(conn, msg))
@@ -630,9 +846,14 @@ class PcRemoteServer:
             if self.focus is not None and self.keyboard_popup_mode == "disabled":
                 self.focus.reset()  # drop pending samples: no UI Automation from here on
 
-    def _end_session(self) -> None:
-        """Release held input and clear pointer state. Never raises."""
-        self._clipboard_owner = None
+    def _end_session(self, conn: ServerConnection | None = None) -> None:
+        """Release held input, clear pointer state and undo a display change that nobody can
+        confirm any more (in the background, it can take seconds). Never raises.
+
+        ``conn`` is the phone that is gone; None: everyone is."""
+        self.display_guard.abort(conn)
+        self._clipboard_owner = self._timer_listener = None
+        self._apps_listener = self._apps_told = None
         self._levels.clear()
         try:
             self.input.release_all()
@@ -641,7 +862,7 @@ class PcRemoteServer:
         self.ballistics.reset()
         self.sensitivity = 1.0
         self.client_popup_mode = None
-        self._pin_verified = False
+        self._pin_verified = self.remote = False
         self._holding.clear()
         if self._hold_task is not None:
             self._hold_task.cancel()
@@ -951,7 +1172,8 @@ class PcRemoteServer:
 
     async def _display_reply(
         self, conn: ServerConnection,
-        msg: GetDisplaysMessage | FocusDisplayMessage | RenameDisplayMessage | SetBrightnessMessage | tuple[int, int],
+        msg: GetDisplaysMessage | FocusDisplayMessage | RenameDisplayMessage | SetBrightnessMessage
+        | tuple[int, int] | None,  # None: just the list, without asking the monitors
     ) -> DisplaysMessage | None:
         if self.active is not conn:
             return None
@@ -960,6 +1182,7 @@ class PcRemoteServer:
                 return DisplaysMessage(False, result="unsupported")
             return DisplaysMessage(
                 False, result=None if isinstance(msg, GetDisplaysMessage) else "unavailable")
+        await self.display_guard.recheck()
         result: str | None = None
         try:
             displays = None
@@ -972,15 +1195,16 @@ class PcRemoteServer:
                     self.displays.list_displays, refresh_brightness=False)
         except Exception as exc:  # incl. timeout: a stuck driver must not hang the session
             log.warning("listing displays failed: %r", exc)
-            return DisplaysMessage(False, locked=self.locked_display,
-                                   result=None if isinstance(msg, GetDisplaysMessage) else "failed")
+            return DisplaysMessage(
+                False, locked=self.locked_display, change_detail=self.display_guard.detail,
+                result=None if msg is None or isinstance(msg, GetDisplaysMessage) else "failed")
         if self.active is not conn:
             return None  # replaced while we listed: never lock the new session's cursor
         if isinstance(msg, tuple):
             # A media jump supplies only a worker-resolved monitor centre.
             target = display_at(displays, msg)
             if target is None or display_center(target) != msg:
-                return DisplaysMessage(True, result="not_found")
+                return DisplaysMessage(True, result="not_found", change_detail=self.display_guard.detail)
             msg = FocusDisplayMessage(target.id, lock=self.locked_display == target.id, jump=True)
         if isinstance(msg, FocusDisplayMessage):
             try:
@@ -1037,73 +1261,158 @@ class PcRemoteServer:
             replace(
                 d, cursor=d is here,
                 nickname=self.config.display_names.get(d.stable_key) if d.stable_key else None,
-                can_rename=d.stable_key is not None and self.config.config_path is not None,
+                can_rename=d.stable_key is not None and self.config.config_path is not None
+                and (not self.remote or self.config.remote_rename_enabled),
             )
             for d in displays
         )
-        return DisplaysMessage(True, shown, self.locked_display, result)
+        return DisplaysMessage(True, shown, self.locked_display, result,
+                               change_detail=self.display_guard.detail, can_switch=not self.remote)
 
     # -- display switching with auto-revert (M5.3) ----------------------------------
+
+    def trial_displays(self) -> tuple[DisplayInfo, ...] | None:
+        """The displays the user is asked about (for the PC's own window, any thread)."""
+        layout = self.display_guard.asking
+        if layout is None:
+            return None
+        names = {**self.display_setup.labels, **dict(self._display_label_cache.values())}
+        return tuple(sort_displays([
+            DisplayInfo(d[0], names.get(d[0], "Display"), d[1] or 0, d[2] or 0, d[3] or 1, d[4] or 1,
+                        primary=d[1:3] == (0, 0))
+            for d in layout]))
+
+    def recheck_displays(self) -> None:
+        self._spawn(self.display_guard.recheck())
 
     async def _display_change_request(
         self, conn: ServerConnection, msg: SetDisplayConfigMessage | ConfirmDisplayChangeMessage,
     ) -> None:
-        reply, pending = await self._display_change_reply(conn, msg)
+        reply = await self._display_change_reply(conn, msg)
         if reply is not None and self.active is conn:
-            if pending:
-                await self._send_quietly(conn, DisplayChangePendingMessage(
-                    round(self.display_guard.revert_after)))
             await self._send_quietly(conn, reply)
 
     async def _display_change_reply(
         self, conn: ServerConnection, msg: SetDisplayConfigMessage | ConfirmDisplayChangeMessage,
-    ) -> tuple[DisplaysMessage | None, bool]:
+    ) -> DisplaysMessage | None:
+        """The answer to a request that starts or ends nothing; None = ``_display_outcome`` tells."""
         guard = self.display_guard
         if not guard.supported:
-            return DisplaysMessage(False, result="unavailable"), False
-        if self.active is not conn:
-            return None, False  # replaced: a stale session can't change or confirm anything
-        await guard.settled()  # a restore from the previous session must be finished first
+            return DisplaysMessage(False, result="unavailable")
+        if self.active is conn and self.remote:
+            # Nobody there may see the screens: a wrong setup could not be put right.
+            return await self._display_listing(conn, "not_allowed")
         if isinstance(msg, ConfirmDisplayChangeMessage):
-            result = await guard.confirm(msg.keep, conn)
-            return await self._display_listing(conn, result), False
-        listing = await self._display_listing(conn, None)
-        if listing is None or not listing.available:
-            return listing, False
-        reason = check_change(listing.displays, msg.action, msg.id)
+            if self.active is not conn or guard.confirm(msg.keep, conn):
+                return None
+            return await self._display_listing(conn, "no_change")
+        await guard.settled()  # the undo of the previous session comes first
+        if msg.action in DISPLAY_SETUP_ACTIONS:
+            refused = await self._try_setup(msg, conn)
+            return None if refused is None else await self._display_listing(conn, refused)
+        listing = await self._display_listing(conn, "failed")
+        if listing is None or not listing.available or self.active is not conn:
+            return listing
+        reason = "busy" if guard.pending else check_change(listing.displays, msg.action, msg.id)
         if reason is None:
-            try:
-                await guard.apply(msg.action, msg.id, conn)
-            except DisplayChangeError as exc:
-                reason = exc.result
-            if reason is None and self.active is not conn:
-                await guard.abort()  # session replaced while applying
-                return None, False
+            self._trying = None
+            guard.start(msg.action, msg.id, conn)  # no await since the check: never refused
+            return None
+        return replace(listing, result=reason)
+
+    async def _try_setup(self, msg: SetDisplayConfigMessage, conn: ServerConnection | None) -> str | None:
+        """Start ``enable`` or ``profile``. The result if nothing starts; None: news will follow."""
+        if self.display_guard.pending:
+            return "busy"
+        change = await self.display_setup.plan(msg.action, msg.id or "", msg.revision, msg.primary)
+        if isinstance(change, str):
+            return change
+        if conn is not None and self.active is not conn:
+            return "failed"  # nobody would see the question
+        if not self.display_guard.start(msg.action, msg.id, conn, change.arrangement):
+            return "busy"
+        self._trying = change
+        return None
+
+    async def try_on_pc(self, msg: SetDisplayConfigMessage) -> str:
+        """A change started in the PC's own window: ``pending``, or what came of it instead."""
+        await self.display_guard.settled()
+        if msg.action in DISPLAY_SETUP_ACTIONS:
+            refused = await self._try_setup(msg, None)
+        else:
+            refused = await self._try_active(msg)
+        if refused is not None:
+            return refused
+        self._pc_waits = asyncio.get_running_loop().create_future()
+        return await self._pc_waits
+
+    async def _try_active(self, msg: SetDisplayConfigMessage) -> str | None:
+        if self.displays is None or not self.display_guard.supported:
+            return "unavailable"
+        try:
+            displays = await self._display_call(self.displays.list_displays, refresh_brightness=False)
+        except Exception as exc:
+            log.warning("listing displays failed: %r", exc)
+            return "failed"
+        reason = check_change(displays, msg.action, msg.id)
         if reason is not None:
-            return replace(listing, result=reason), False
-        self._set_lock(None, None)  # the layout changed: a cursor lock rect is stale
-        self.ballistics.reset()
-        return await self._display_listing(conn, "pending"), True
+            return reason
+        self._trying = None
+        return None if self.display_guard.start(msg.action, msg.id, None) else "busy"
 
-    async def _display_listing(self, conn: ServerConnection, result: str | None) -> DisplaysMessage | None:
-        async with self._display_busy:
-            listing = await self._display_reply(conn, GetDisplaysMessage())
-        return listing if listing is None or result is None else replace(listing, result=result)
-
-    async def _display_auto_reverted(self) -> None:
-        """Timer fired: the layout is back; tell the phone."""
-        conn = self.active
-        if conn is None:
+    async def _display_setup_request(self, conn: ServerConnection, msg: DisplaySetupRequest) -> None:
+        if not isinstance(msg, DisplaySetupGetMessage):
+            await self.display_guard.settled()
+        if self.active is not conn:
             return
-        self._set_lock(None, None)  # a lock made during the countdown points at the undone layout
-        reply = await self._display_listing(conn, "reverted")
-        if reply is not None and self.active is conn:
+        reply = await self.display_setup.answer(msg)
+        if self.active is conn:
             await self._send_quietly(conn, reply)
+
+    async def _display_listing(self, conn: ServerConnection, result: str,
+                               *, brightness: bool = False) -> DisplaysMessage | None:
+        async with self._display_busy:
+            listing = await self._display_reply(conn, GetDisplaysMessage() if brightness else None)
+        return listing if listing is None else replace(listing, result=result)
+
+    def _display_outcome(self, outcome: Outcome) -> None:
+        """News from the guard: tell the phone that is connected now."""
+        if outcome.result not in ("no_change", "rejected"):
+            self._set_lock(None, None)  # its rectangle may be off every screen now
+            self.ballistics.reset()
+        if self._pc_waits is not None and not self._pc_waits.done():
+            self._pc_waits.set_result(outcome.result)
+        if outcome.result == "confirmed" and self._trying is not None:
+            self._spawn(self.display_setup.remember(self._trying))
+        if self.active is not None:
+            self._spawn(self._send_display_outcome(self.active, outcome))
+
+    async def _send_display_outcome(self, conn: ServerConnection, outcome: Outcome) -> None:
+        trying = outcome.result == "pending"
+        if self.remote:  # started at the PC: away from home there is nothing to answer or to check
+            if not trying:
+                await self._display_request(conn, GetDisplaysMessage())
+            return
+        if trying:  # first of all: the list can take seconds, and the time is running
+            left = self.display_guard.remaining
+            if left is None:
+                return
+            await self._send_quietly(conn, DisplayChangePendingMessage(
+                max(1, round(left)), int(left * 1000)))
+        reply = await self._display_listing(conn, outcome.result,
+                                            brightness=outcome.result in ("confirmed", "reverted"))
+        if reply is None or self.active is not conn or (trying and self.display_guard.remaining is None):
+            return
+        if outcome.detail is not None:
+            reply = replace(reply, change_detail=outcome.detail)
+        await self._send_quietly(conn, reply)
 
     async def _rename_display(self, msg: RenameDisplayMessage, displays: list[DisplayInfo]) -> str:
         target = find_display(displays, msg.id)
         if target is None:
             return "not_found"
+        if self.remote and not self.config.remote_rename_enabled:
+            return "not_allowed"
         path, key = self.config.config_path, target.stable_key
         if path is None or key is None:
             return "unsupported"
@@ -1178,10 +1487,15 @@ class PcRemoteServer:
         if task is not None and task is not asyncio.current_task():
             task.cancel()  # the watcher itself still has to tell the phone, then ends
 
-    def _spawn(self, coro: Any) -> None:
+    def _spawn(self, coro: Coroutine[Any, Any, _Result]) -> asyncio.Task[_Result]:
         task = asyncio.create_task(coro)
         self._bg.add(task)
         task.add_done_callback(self._bg.discard)
+        return task
+
+    async def _send_to_active(self, conn: ServerConnection, msg: ServerMessage) -> None:
+        if self.active is conn:
+            await self._send_quietly(conn, msg)
 
     async def _send_quietly(self, conn: ServerConnection, msg: ServerMessage) -> None:
         try:

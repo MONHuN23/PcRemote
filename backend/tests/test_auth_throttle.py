@@ -76,7 +76,7 @@ def test_tables_stay_bounded(clock: Clock) -> None:
 
 @pytest.mark.parametrize("ip,local", [
     ("192.168.1.2", True), ("10.0.0.1", True), ("172.16.5.5", True), ("127.0.0.1", True),
-    ("169.254.1.1", True), ("100.64.1.1", True), ("::1", True), ("fe80::1%eth0", True),
+    ("169.254.1.1", True), ("100.64.1.1", False), ("fd7a:115c:a1e0::1", False), ("::1", True), ("fe80::1%eth0", True),
     ("fd00::1", True), ("::ffff:192.168.1.2", True),
     ("8.8.8.8", False), ("2001:4860::1", False), ("::ffff:8.8.8.8", False), ("?", False), ("", False),
 ])

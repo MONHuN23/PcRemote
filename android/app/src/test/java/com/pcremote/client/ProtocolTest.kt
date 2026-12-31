@@ -1,5 +1,10 @@
 package com.pcremote.client
 
+import com.pcremote.client.protocol.DisplaySetupMessage
+import com.pcremote.client.protocol.SetDisplayConfigMessage
+import com.pcremote.client.protocol.DisplayProfileDeleteMessage
+import com.pcremote.client.protocol.DisplayProfileSaveMessage
+import com.pcremote.client.protocol.DisplaySetupGetMessage
 import com.pcremote.client.protocol.normalizedClipboardText
 import com.pcremote.client.protocol.ClipboardSetMessage
 import com.pcremote.client.protocol.ClipboardResultMessage
@@ -36,6 +41,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -338,5 +344,48 @@ class ProtocolTest {
             """{"type":"focus","text_input":true,"intent":"maybe"}""",
         ) as FocusMessage
         assertEquals("maybe", future.intent)
+    }
+
+    @Test
+    fun displays_canSwitchDefaultsToAllowed() {
+        fun read(json: String) = ProtocolJson.decodeFromString(ServerMessage.serializer(), json) as
+            com.pcremote.client.protocol.DisplaysMessage
+        assertTrue(read("""{"type":"displays","available":true,"displays":[]}""").canSwitch)
+        assertFalse(read("""{"type":"displays","available":true,"displays":[],"can_switch":false}""").canSwitch)
+    }
+
+    @Test
+    fun displaySetup_isSentAsTheContractSays() {
+        fun json(message: ClientMessage) = ProtocolJson.encodeToString(ClientMessage.serializer(), message)
+        for ((message, expected) in listOf(
+            DisplaySetupGetMessage("d1") to """{"type":"display_setup_get","request_id":"d1"}""",
+            DisplayProfileSaveMessage("d2", "9c41", "Desktop", primary = "a-1", capture = true) to
+                """{"type":"display_profile_save","request_id":"d2","revision":"9c41","name":"Desktop","primary":"a-1","capture":true}""",
+            DisplayProfileSaveMessage("d3", "9c41", "Desk", id = "desktop") to
+                """{"type":"display_profile_save","request_id":"d3","revision":"9c41","name":"Desk","id":"desktop"}""",
+            DisplayProfileDeleteMessage("d4", "desktop") to """{"type":"display_profile_delete","request_id":"d4","id":"desktop"}""",
+            SetDisplayConfigMessage("enable", "a-2", "9c41") to
+                """{"type":"set_display_config","action":"enable","id":"a-2","revision":"9c41"}""",
+            SetDisplayConfigMessage("profile", "desktop", "9c41", "a-1") to
+                """{"type":"set_display_config","action":"profile","id":"desktop","revision":"9c41","primary":"a-1"}""",
+            SetDisplayConfigMessage("extend_all") to """{"type":"set_display_config","action":"extend_all"}""",
+        )) assertEquals(Json.parseToJsonElement(expected), Json.parseToJsonElement(json(message)))
+    }
+
+    @Test
+    fun displaySetup_isReadWithAndWithoutWhatThePcKnows() {
+        fun read(json: String) = ProtocolJson.decodeFromString(ServerMessage.serializer(), json)
+        assertFalse((read("""{"type":"auth_ok","session_id":"s"}""") as AuthOkMessage).displaySetup)
+        assertTrue((read("""{"type":"auth_ok","session_id":"s","display_setup":true}""") as AuthOkMessage).displaySetup)
+        val setup = read("""{"type":"display_setup","request_id":"d1","available":true,"result":null,"revision":"9c41","targets":[
+            {"id":"a-1","name":"LG","nickname":null,"state":"active","primary":true,"x":0,"y":0,"width":2560,"height":1440},
+            {"id":"a-2","name":"TCL TV","nickname":"TV","state":"new_state","primary":false,"x":null,"y":null,"width":null,"height":null,"later":1}],
+            "profiles":[{"id":"cinema","name":"Cinema","state":"missing","active":false,"primary":null,"displays":[],"missing":["TV"]},
+            {"id":"all","name":"All displays","state":"ready","active":true,"primary":"a-1",
+             "displays":[{"id":"a-1","x":0,"y":0,"width":2560,"height":1440}],"missing":["TV"]}]}""") as DisplaySetupMessage
+        assertEquals(listOf("LG", "TV"), setup.targets.map { it.label })
+        assertEquals(listOf(false, true), setup.profiles.map { it.ready })
+        assertEquals(DisplaySetupMessage("d2", false, "unavailable"),
+            read("""{"type":"display_setup","request_id":"d2","available":false,"result":"unavailable","revision":"","targets":[],"profiles":[]}"""))
     }
 }

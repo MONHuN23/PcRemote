@@ -28,6 +28,9 @@ import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.KeyboardDoubleArrowLeft
+import androidx.compose.material.icons.outlined.KeyboardDoubleArrowRight
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.SpaceBar
 import androidx.compose.material3.*
@@ -872,6 +875,9 @@ internal fun shortcutIcon(shortcut: KeyboardShortcut): ImageVector = when (short
     KeyboardShortcut.CTRL_L -> Icons.Outlined.Link
     KeyboardShortcut.CTRL_T -> Icons.Outlined.Add
     KeyboardShortcut.CTRL_W -> Icons.Outlined.Close
+    KeyboardShortcut.PREVIOUS_APP -> Icons.Outlined.Layers
+    KeyboardShortcut.MOVE_WINDOW_LEFT -> Icons.Outlined.KeyboardDoubleArrowLeft
+    KeyboardShortcut.MOVE_WINDOW_RIGHT -> Icons.Outlined.KeyboardDoubleArrowRight
 }
 
 internal fun KeyboardShortcut.displayLabel(): String = when (this) {
@@ -879,5 +885,7 @@ internal fun KeyboardShortcut.displayLabel(): String = when (this) {
     KeyboardShortcut.RIGHT -> "Right"
     KeyboardShortcut.UP -> "Up"
     KeyboardShortcut.DOWN -> "Down"
+    KeyboardShortcut.MOVE_WINDOW_LEFT -> "Window left"
+    KeyboardShortcut.MOVE_WINDOW_RIGHT -> "Window right"
     else -> label
 }

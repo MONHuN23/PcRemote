@@ -50,11 +50,23 @@ UI_ICON_NAMES = (
     "refresh",
     "settings",
     "power",
+    "timer",
     "keyboard",
     "shield",
     "paste",
     "info",
     "chevdown",
+    "route",
+    "back",
+    "chevup",
+    "plus",
+    "app",
+    "apps",
+    "browser",
+    "player",
+    "calculator",
+    "sound",
+    "editor",
 )
 
 
@@ -180,6 +192,10 @@ def make_ui_icon(name: str, color: str | tuple[int, int, int] | tuple[int, int, 
     elif name == "power":
         poly([(12.0, 3.0), (12.0, 11.4)])
         arc(12.0, 12.6, 7.2, 7.2, 310, 230)
+    elif name == "timer":
+        poly([(9.6, 2.6), (14.4, 2.6)])
+        d.ellipse((*pt(4.2, 5.6), *pt(19.8, 21.2)), outline=ink, width=w)
+        poly([(12.0, 9.2), (12.0, 13.4), (14.6, 15.4)])
     elif name == "keyboard":
         rrect(2.5, 5.2, 21.5, 18.8, 2.1)
         for kx in (6.4, 10.1, 13.9, 17.6):
@@ -203,7 +219,49 @@ def make_ui_icon(name: str, color: str | tuple[int, int, int] | tuple[int, int, 
         d.ellipse((*pt(3.0, 3.0), *pt(21.0, 21.0)), outline=ink, width=w)
         poly([(12.0, 11.0), (12.0, 16.3)])
         dot(12.0, 7.6, 1.05)
+    elif name == "route":
+        d.ellipse((*pt(2.8, 15.2), *pt(8.8, 21.2)), outline=ink, width=w)
+        d.ellipse((*pt(15.2, 2.8), *pt(21.2, 8.8)), outline=ink, width=w)
+        poly([(8.8, 18.2), (17.0, 18.2)])
+        arc(17.0, 15.1, 3.1, 3.1, 270, 90)
+        poly([(17.0, 12.0), (7.0, 12.0)])
+        arc(7.0, 8.9, 3.1, 3.1, 90, 270)
+        poly([(7.0, 5.8), (15.2, 5.8)])
+    elif name == "back":
+        poly([(14.8, 6.0), (8.8, 12.0), (14.8, 18.0)])
     elif name == "chevdown":
         poly([(6.0, 9.2), (12.0, 15.2), (18.0, 9.2)])
+    elif name == "chevup":
+        poly([(6.0, 14.8), (12.0, 8.8), (18.0, 14.8)])
+    elif name == "plus":
+        poly([(12.0, 5.0), (12.0, 19.0)])
+        poly([(5.0, 12.0), (19.0, 12.0)])
+    elif name == "app":
+        rrect(3.0, 4.0, 21.0, 20.0, 2.2)
+        poly([(3.6, 9.0), (20.4, 9.0)])
+    elif name == "apps":
+        for x, y in ((3.6, 3.6), (13.6, 3.6), (3.6, 13.6), (13.6, 13.6)):
+            rrect(x, y, x + 6.8, y + 6.8, 1.6)
+    elif name == "browser":
+        d.ellipse((*pt(3.0, 3.0), *pt(21.0, 21.0)), outline=ink, width=w)
+        d.ellipse((*pt(8.2, 3.0), *pt(15.8, 21.0)), outline=ink, width=w)
+        poly([(3.6, 12.0), (20.4, 12.0)])
+    elif name == "player":
+        rrect(3.0, 4.5, 21.0, 19.5, 2.4)
+        poly([(10.0, 8.8), (15.2, 12.0), (10.0, 15.2)], closed=True)
+    elif name == "calculator":
+        rrect(5.0, 2.8, 19.0, 21.2, 2.2)
+        poly([(8.6, 7.4), (15.4, 7.4)])
+        for x in (8.8, 12.0, 15.2):
+            dot(x, 12.4, 1.05)
+            dot(x, 16.6, 1.05)
+    elif name == "sound":
+        poly([(3.6, 9.4), (7.2, 9.4), (11.6, 5.4), (11.6, 18.6), (7.2, 14.6), (3.6, 14.6)], closed=True)
+        arc(12.6, 12.0, 3.4, 3.6, 300, 60)
+        arc(12.6, 12.0, 7.0, 7.4, 305, 55)
+    elif name == "editor":
+        poly([(8.0, 6.4), (2.8, 12.0), (8.0, 17.6)])
+        poly([(16.0, 6.4), (21.2, 12.0), (16.0, 17.6)])
+        poly([(13.6, 4.6), (10.4, 19.4)])
 
     return img.resize((size, size), Image.Resampling.LANCZOS) if size != s else img

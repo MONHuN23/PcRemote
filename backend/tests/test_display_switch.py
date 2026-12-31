@@ -23,6 +23,7 @@ from pcremote.input_backend import LoggingMockInputController
 from pcremote.protocol import (
     ConfirmDisplayChangeMessage,
     DisplayChangePendingMessage,
+    DisplaysMessage,
     ProtocolError,
     SetDisplayConfigMessage,
     parse_client_message,
@@ -61,6 +62,19 @@ def test_parse_confirm_and_pending_round_trip() -> None:
     assert json.loads(serialize_server_message(pending)) == {
         "type": "display_change_pending", "seconds": 15}
     assert parse_server_message(serialize_server_message(pending)) == pending
+    exact = DisplayChangePendingMessage(15, remaining_ms=14_980)
+    assert parse_server_message(serialize_server_message(exact)) == exact
+
+
+def test_change_detail_is_left_out_unless_there_is_one() -> None:
+    plain = DisplaysMessage(True, MOCK_DISPLAYS, None, "reverted")
+    assert "change_detail" not in json.loads(serialize_server_message(plain))
+    for detail in ("expired", "screens_changed", "temporary", "not_restored", "unverified"):
+        msg = DisplaysMessage(True, MOCK_DISPLAYS, None, "failed", change_detail=detail)
+        assert parse_server_message(serialize_server_message(msg)) == msg
+    with pytest.raises(ProtocolError):
+        parse_server_message('{"type":"displays","available":true,"displays":[],"locked":null,'
+                             '"result":"failed","change_detail":"fine"}')
 
 
 # ---- pure rules ----------------------------------------------------------------
@@ -237,7 +251,9 @@ async def test_tv_only_then_confirm_keeps_it(make_server: ServerFactory) -> None
     srv = await make_server(provider)
     async with await session(srv) as ws:
         await send(ws, type="set_display_config", action="only", id=TV.id)
-        assert await recv(ws) == {"type": "display_change_pending", "seconds": 15}
+        pending = await recv(ws)
+        assert 14_000 < pending.pop("remaining_ms") <= 15_000
+        assert pending == {"type": "display_change_pending", "seconds": 15}
         reply = await recv(ws)
         assert reply["type"] == "displays" and reply["result"] == "pending"
         assert [(d["id"], d["x"], d["primary"]) for d in reply["displays"]] == [(TV.id, 0, True)]
@@ -435,7 +451,7 @@ async def test_only_the_changing_session_confirms_and_keep_saves(make_server: Se
     async with await session(srv) as ws:
         await send(ws, type="set_display_config", action="only", id=TV.id)
         await recv(ws), await recv(ws)
-        assert await srv.display_guard.confirm(True, object()) == "no_change"  # someone else
+        assert not srv.display_guard.confirm(True, object())  # someone else
         assert provider.committed == 0 and srv.display_guard.pending
         await send(ws, type="confirm_display_change")
         assert (await recv(ws))["result"] == "confirmed"
@@ -453,7 +469,7 @@ async def test_only_the_changing_session_confirms_and_keep_saves(make_server: Se
 
 async def test_keep_still_confirms_when_saving_fails(make_server: ServerFactory) -> None:
     class NoSave(MockDisplayController):
-        def commit_config(self) -> None:
+        def commit_config(self, snapshot: Any) -> None:
             raise OSError("save refused")
 
     srv = await make_server(NoSave())
@@ -471,7 +487,7 @@ def test_trial_layout_is_not_saved_until_commit() -> None:
     ws_.apply_change(prov, "only", _id(2))
     ws_.restore(prov, snap)
     assert all(not c[2] & ws_.SDC_SAVE_TO_DATABASE for c in u.calls)  # validate, apply, restore
-    ws_.commit_config(prov)
+    ws_.commit_config(prov, snap)
     assert u.calls[-1][2] & ws_.SDC_SAVE_TO_DATABASE and u.calls[-1][2] & ws_.SDC_APPLY
 
 

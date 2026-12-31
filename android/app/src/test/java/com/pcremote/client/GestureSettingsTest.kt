@@ -32,4 +32,25 @@ class GestureSettingsTest {
         reopened.saveGestures(GesturePreferences())
         assertEquals(before.copy(gestures = GesturePreferences()), store.settings.first())
     }
+
+    @Test
+    fun remoteAddressIsKeptApartFromTheHomeOne() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val store = DataStoreSettingsStore(context)
+        store.saveLastHost("192.168.1.5", 9876, "1111", "TV-PC")
+        val home = store.settings.first()
+        val remote = RemoteEndpoint("tv-pc.example.ts.net", 9880, "2222", "100.64.0.1", "TV-PC")
+        store.saveRemote(remote)
+        assertEquals(home.copy(remote = remote, useRemote = true), DataStoreSettingsStore(context).settings.first())
+        store.saveLastHost("192.168.1.5", 9876, "1111", "TV-PC")
+        assertEquals(home.copy(remote = remote), store.settings.first())
+        store.forgetRemote()
+        assertEquals(home, store.settings.first())
+
+        // An address from before the two were kept apart moves over.
+        store.saveLastHost("100.64.0.1", 9876, "1111", "TV-PC")
+        store.saveRemote(remote)
+        assertEquals(home.copy(lastHost = null, lastHostname = null, savedPin = null, remote = remote, useRemote = true),
+            store.settings.first())
+    }
 }

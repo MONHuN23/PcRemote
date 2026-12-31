@@ -307,12 +307,42 @@ data class FocusDisplayMessage(
  * Change the Windows display setup (M5.3). [action]: `only` (just [id] stays on), `extend_all`
  * (every connected display on; no [id]), `set_primary`, `disable`. The PC undoes the change
  * after 15 s unless [ConfirmDisplayChangeMessage] arrives.
+ *
+ * Only for a PC that sent [AuthOkMessage.displaySetup]: `enable` (turns on [id], a display that is
+ * off) and `profile` (exactly the displays of the profile [id], with [primary] or its own). Both
+ * name the [revision] the user was looking at.
  */
 @Serializable
 @SerialName("set_display_config")
 data class SetDisplayConfigMessage(
     val action: String,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val id: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val revision: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val primary: String? = null,
+) : ClientMessage
+
+/** Only for a PC that sent [AuthOkMessage.displaySetup], like the two below; answered with [DisplaySetupMessage]. */
+@Serializable
+@SerialName("display_setup_get")
+data class DisplaySetupGetMessage(@SerialName("request_id") val requestId: String) : ClientMessage
+
+/** A new profile ([id] = null) or a changed one. [capture] saves the layout that is on now; a new one needs it. */
+@Serializable
+@SerialName("display_profile_save")
+data class DisplayProfileSaveMessage(
+    @SerialName("request_id") val requestId: String,
+    val revision: String,
+    val name: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val id: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val primary: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val capture: Boolean = false,
+) : ClientMessage
+
+@Serializable
+@SerialName("display_profile_delete")
+data class DisplayProfileDeleteMessage(
+    @SerialName("request_id") val requestId: String,
+    val id: String,
 ) : ClientMessage
 
 /** Keep ([keep] = true) or undo right now the display change that is waiting for confirmation. */
@@ -346,6 +376,86 @@ data class SetAppVolumeMessage(
 ) : ClientMessage
 
 @Serializable
+enum class PowerAction {
+    @SerialName("lock")
+    LOCK,
+
+    @SerialName("sleep")
+    SLEEP,
+
+    @SerialName("restart")
+    RESTART,
+
+    @SerialName("shutdown")
+    SHUTDOWN,
+    ;
+
+    companion object {
+        /** The action with this name on the wire; null = one a newer PC knows. */
+        fun of(name: String): PowerAction? = entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+    }
+}
+
+/** Only for the actions in [AuthOkMessage.power]; answered with [PowerResultMessage]. */
+@Serializable
+@SerialName("power")
+data class PowerMessage(val action: PowerAction) : ClientMessage
+
+/** What the PC's sleep timer can do when it ends. */
+@Serializable
+enum class TimerAction {
+    @SerialName("sleep")
+    SLEEP,
+
+    @SerialName("shutdown")
+    SHUTDOWN,
+
+    @SerialName("hibernate")
+    HIBERNATE,
+    ;
+
+    companion object {
+        /** null = one a newer PC knows. */
+        fun of(name: String): TimerAction? = entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+    }
+}
+
+/** Only for a PC that sent [AuthOkMessage.timer], like the two below; answered with [TimerStateMessage]. */
+@Serializable
+@SerialName("timer_get")
+data class TimerGetMessage(@SerialName("request_id") val requestId: String) : ClientMessage
+
+/** Starts the PC's timer. With [id] and [revision] it replaces exactly that one. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@SerialName("timer_set")
+data class TimerSetMessage(
+    @SerialName("request_id") val requestId: String,
+    val action: TimerAction,
+    val seconds: Int,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val id: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val revision: Long? = null,
+) : ClientMessage
+
+@Serializable
+@SerialName("timer_cancel")
+data class TimerCancelMessage(
+    @SerialName("request_id") val requestId: String,
+    val id: String,
+    val revision: Long,
+) : ClientMessage
+
+/** Only for a PC that sent [AuthOkMessage.apps], like the one below; answered with [AppsStateMessage]. */
+@Serializable
+@SerialName("apps_get")
+data class AppsGetMessage(@SerialName("request_id") val requestId: String) : ClientMessage
+
+/** Opens one app that the PC's owner approved. There is nothing else a phone could say about it. */
+@Serializable
+@SerialName("app_launch")
+data class AppLaunchMessage(@SerialName("request_id") val requestId: String, val id: String) : ClientMessage
+
+@Serializable
 sealed interface ServerMessage
 
 @Serializable
@@ -365,6 +475,18 @@ data class AuthOkMessage(
     val sessionId: String,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("clipboard_text") val clipboardText: Boolean = false,
+    /** The power actions the PC offers, by wire name; empty on an older PC. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val power: List<String> = emptyList(),
+    /** What the PC's sleep timer offers; empty: not allowed now, null: this PC has none for us. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val timer: List<String>? = null,
+    /** May this phone open the PC's approved apps; null: this PC has none for us. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val apps: Boolean? = null,
+    /** The PC lists displays that are off and keeps display profiles. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("display_setup") val displaySetup: Boolean = false,
 ) : ServerMessage
 
 @Serializable
@@ -540,10 +662,99 @@ data class DisplayInfo(
     val label: String get() = nickname ?: name
 }
 
-/** A display change was applied; the PC reverts it in [seconds] unless it is confirmed. */
+/**
+ * Windows accepted a power command ("ok") or not ("failed", "other_users", "busy", "unavailable",
+ * "timer_active").
+ * An app with unsaved work can still stop an accepted restart or shutdown.
+ */
+@Serializable
+@SerialName("power_result")
+data class PowerResultMessage(val action: String, val result: String) : ServerMessage
+
+/** The PC's active timer. [state] is "running" or "executing". */
+@Serializable
+data class TimerInfo(
+    val id: String,
+    val revision: Long,
+    val state: String,
+    val action: String,
+    val seconds: Int,
+    @SerialName("remaining_ms") val remainingMs: Long,
+)
+
+/** How the timer before ended. [at] is the PC's time of day. */
+@Serializable
+data class TimerOutcome(val action: String, val result: String, val at: Long)
+
+/** The PC's sleep timer now. Without [requestId] the PC reports a change by itself. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@SerialName("timer_state")
+data class TimerStateMessage(
+    val actions: List<String>,
+    val timer: TimerInfo? = null,
+    val last: TimerOutcome? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("request_id") val requestId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val result: String? = null,
+) : ServerMessage
+
+/** All that a phone learns about an approved app. [running] is null when the PC can't tell. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class AppInfo(
+    val id: String,
+    val name: String,
+    val icon: String = "app",
+    /** The owner allows it among the favorites. */
+    val pin: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val running: Boolean? = null,
+)
+
+/** What this phone may open on this route. Without [requestId] the PC reports a change by itself. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@SerialName("apps_state")
+data class AppsStateMessage(
+    val allowed: Boolean,
+    val apps: List<AppInfo> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("request_id") val requestId: String? = null,
+) : ServerMessage
+
+@Serializable
+@SerialName("app_result")
+data class AppResultMessage(@SerialName("request_id") val requestId: String, val id: String, val result: String) : ServerMessage
+
+/** The PC was locked or unlocked, from the phone or at the PC. */
+@Serializable
+@SerialName("lock_state")
+data class LockStateMessage(val locked: Boolean) : ServerMessage
+
+/**
+ * A display change was applied; the PC reverts it in [seconds] unless it is confirmed.
+ * [remainingMs] is the exact time left when the PC sent this (null from older PCs).
+ */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 @SerialName("display_change_pending")
-data class DisplayChangePendingMessage(val seconds: Int) : ServerMessage
+data class DisplayChangePendingMessage(
+    val seconds: Int,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("remaining_ms") val remainingMs: Int? = null,
+) : ServerMessage
+
+/** Values of [DisplaysMessage.changeDetail]. The last three stay until they are no longer true. */
+object DisplayChangeDetail {
+    /** Comes with "pending": the right displays, but Windows chose other sizes or positions. */
+    const val ADJUSTED = "adjusted"
+    const val EXPIRED = "expired"
+    const val SCREENS_CHANGED = "screens_changed"
+    const val TEMPORARY = "temporary"
+    const val NOT_RESTORED = "not_restored"
+    const val UNVERIFIED = "unverified"
+    val LASTING = setOf(TEMPORARY, NOT_RESTORED, UNVERIFIED)
+}
 
 /**
  * Reply to [GetDisplaysMessage], [FocusDisplayMessage], [RenameDisplayMessage] or [SetDisplayConfigMessage].
@@ -560,4 +771,67 @@ data class DisplaysMessage(
     val result: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("jump_detail") val jumpDetail: String? = null,
+    /** What [result] can't say about a display change, see [DisplayChangeDetail]. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("change_detail") val changeDetail: String? = null,
+    /** False when the PC doesn't let this connection change its display setup (remote route). */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("can_switch") val canSwitch: Boolean = true,
+) : ServerMessage
+
+/** One connected display, on or off. Position and size are null when the PC doesn't know them. */
+@Serializable
+data class DisplayTarget(
+    val id: String,
+    val name: String,
+    val nickname: String? = null,
+    /** active | available (off, can be turned on) | busy | ambiguous */
+    val state: String,
+    val primary: Boolean = false,
+    val x: Int? = null,
+    val y: Int? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+) {
+    val label: String get() = nickname ?: name
+}
+
+@Serializable
+data class ProfilePlace(val id: String, val x: Int, val y: Int, val width: Int, val height: Int)
+
+/** A saved set of displays. [displays] is what applying it would turn on. */
+@Serializable
+data class DisplayProfile(
+    /** "all" always exists and can't be deleted; "desktop" is the one the Desktop shortcut opens. */
+    val id: String,
+    val name: String,
+    /** ready | missing | ambiguous | busy; only a ready one can be applied */
+    val state: String,
+    val active: Boolean = false,
+    val primary: String? = null,
+    val displays: List<ProfilePlace> = emptyList(),
+    /** Names of its displays that can't be used now. */
+    val missing: List<String> = emptyList(),
+) {
+    val ready: Boolean get() = state == "ready" && displays.isNotEmpty()
+
+    companion object {
+        const val ALL = "all"
+        const val DESKTOP = "desktop"
+        const val MAX_NAME_LENGTH = 30
+    }
+}
+
+/** Reply to [DisplaySetupGetMessage], [DisplayProfileSaveMessage] and [DisplayProfileDeleteMessage]. */
+@Serializable
+@SerialName("display_setup")
+data class DisplaySetupMessage(
+    @SerialName("request_id") val requestId: String,
+    val available: Boolean,
+    /** null for a plain question */
+    val result: String? = null,
+    /** Stands for exactly this answer: a change names it, and the PC refuses if anything moved on. */
+    val revision: String = "",
+    val targets: List<DisplayTarget> = emptyList(),
+    val profiles: List<DisplayProfile> = emptyList(),
 ) : ServerMessage

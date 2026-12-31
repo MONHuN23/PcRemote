@@ -14,7 +14,12 @@ import customtkinter as ctk  # type: ignore[import-not-found, import-untyped, un
 from . import __version__
 from .app_icon import make_ui_icon
 from .config import ServerConfig
-from .desktop import ServerStatus, SettingsActions
+from .desktop import ServerStatus, SettingsActions, split_addresses
+from .gui_apps import AppsPage
+from .gui_display import DisplayNote, DisplayQuestion
+from .gui_profiles import ProfilesPage
+from .gui_remote import RemotePage
+from .gui_timer import TimerCard, TimerSwitch
 
 # Palette aligned with PcRemote UI Design Reference.html
 BG = "#090B10"
@@ -61,6 +66,7 @@ RECONNECT_NOTE = "Turning on a security setting may briefly disconnect the phone
 PIN_OFF = "PIN is off: any device on this network can control this PC."
 PIN_OFF_QUESTION = ("Turn off Require PIN?\n\nAny device on this network will be able to control "
                     "this PC without asking.")
+PIN_OFF_TIMER = "\n\nThe running sleep timer will be canceled."
 DEFAULT_WIDTH = 480
 DEFAULT_HEIGHT = 800
 MIN_WIDTH = 400
@@ -132,6 +138,7 @@ class PcRemoteWindow:
         self._area: tuple[Any, ...] | None = None
         fam = _family(root)
         self.f_title = ctk.CTkFont(fam, 22, "bold")
+        self.f_question = ctk.CTkFont(fam, 17, "bold")
         self.f_section = ctk.CTkFont(fam, 14, "bold")
         self.f_body = ctk.CTkFont(fam, 13)
         self.f_bold = ctk.CTkFont(fam, 13, "bold")
@@ -158,6 +165,12 @@ class PcRemoteWindow:
         self._build_status_card()
         self._pairing()
         self._settings()
+        self.timer_card = TimerCard(self)
+        self.display_note = DisplayNote(self)
+        self.question = DisplayQuestion(self, actions.answer_display_change)
+        self.remote.bind_escape(root)
+        self.apps.bind_escape(root)
+        self.profiles.bind_escape(root)
         self._copy_labels = {self.copy_addr: "Copy", self.copy_pin: "Copy"}
         self._render_pin()
         self.show_status(ServerStatus("starting"))
@@ -418,6 +431,11 @@ class PcRemoteWindow:
         self.transfer_warning_label = self._line(
             warn_row, TRANSFER, self.f_small, inset=42, color=WARN_TEXT)
 
+        self.timer = TimerSwitch(self, settings)
+        self.profiles = ProfilesPage(self, settings)
+        self.apps = AppsPage(self, settings)
+        self.remote = RemotePage(self, settings)
+
         # Info note: what a switch does to the current connection
         self.restart_note = _frame(settings)
         self.restart_note.pack(fill="x", pady=(7, 0))
@@ -629,7 +647,7 @@ class PcRemoteWindow:
                     stroke = max(2, round(2 * self.root._get_window_scaling()))
                     bg.create_rectangle(1, 1, bg.winfo_width() - 1, bg.winfo_height() - 1,
                                         outline=ACCENT, width=stroke, tags="focus")
-            if active and (self._compact or widget.master is not self.footer):
+            if active and str(widget).startswith(str(self.scroll)):
                 self._reveal(row or widget)
 
         def key(_: Any) -> str:
@@ -719,7 +737,7 @@ class PcRemoteWindow:
             self._copy(self.cfg.pin, self.copy_pin)
 
     def _new_pin(self) -> None:
-        if not self.cfg.auth_enabled:
+        if not self.cfg.auth_enabled or not self.timer_card.allows_new_pin():
             return
         try:
             self.actions.regenerate_pin()
@@ -729,8 +747,9 @@ class PcRemoteWindow:
         self._render_pin()
 
     def _set_pin_required(self, enabled: bool) -> None:
+        question = PIN_OFF_QUESTION + (PIN_OFF_TIMER if self.timer_card.timer is not None else "")
         if not enabled and not messagebox.askyesno(
-                "PcRemote", PIN_OFF_QUESTION, icon="warning", default="no", parent=self.root):
+                "PcRemote", question, icon="warning", default="no", parent=self.root):
             self.sw_pin.select()
             return
         self.actions.set_pin_required(enabled)
@@ -752,8 +771,22 @@ class PcRemoteWindow:
         self.sw_clipboard.detail.configure(
             text="Enable clipboard transfers between devices." if on else
             "Require PIN is off. Transfers are unavailable.")
+        self.timer.render()
+        self.apps.render()
+        self.remote.render()
         if self._compact is not None:
             self._resize_idle_if_needed()
+
+    def forget_lines(self, parent: Any) -> None:
+        """Before ``parent`` is destroyed: its texts no longer follow the window's width."""
+        inside = str(parent) + "."
+        for label in [label for label in self._wrap if str(label).startswith(inside)]:
+            del self._wrap[label]
+
+    def wrap_lines(self) -> None:
+        """After new texts were added."""
+        self._layout_key = None
+        self._resize_idle_if_needed()
 
     def _resize_idle_if_needed(self) -> None:
         if self._layout_job is None:
@@ -761,8 +794,10 @@ class PcRemoteWindow:
 
     def refresh_addresses(self, ips: list[str]) -> None:
         """Show the PC's addresses, found by a thread in ``gui.py``."""
-        if ips != self._ips:
-            self._ips = list(ips)
+        home, shared = split_addresses(ips)
+        self.remote.update(shared=shared)
+        if home != self._ips:
+            self._ips = home
             self._render_addresses()
 
     def _render_addresses(self) -> None:
@@ -789,6 +824,13 @@ class PcRemoteWindow:
         if status == self._status:
             return
         port_changed = self._status is None or status.port != self._status.port
+        if self._status is None or status.display_note != self._status.display_note:
+            self.display_note.show(status.display_note)
+        self.timer_card.show(status.timer)
+        self.timer.show_last(status.timer_last)
+        self.question.show(status.trial)
+        self.remote.update(status=status)
+        self.profiles.update(status)
         self._status = status
         if status.state == "error":
             detail = ("Close other copies of PcRemote. This one tries again by itself."
@@ -799,7 +841,8 @@ class PcRemoteWindow:
         elif status.state == "starting":
             detail = "Starting the server…"
         elif status.client:
-            detail = f"Connected from {status.client}."
+            detail = (f"Connected from {status.client}, the approved remote phone address."
+                      if status.remote else f"Connected from {status.client}.")
             if self.cfg.dry_run:
                 detail += " Input is simulated."
         elif not status.discovery:

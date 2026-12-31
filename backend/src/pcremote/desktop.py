@@ -8,17 +8,31 @@ import asyncio
 import errno
 import ipaddress
 import logging
+import math
 import socket
 import threading
+import time
 from collections.abc import Callable, Coroutine
+from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
+from .apps import AppEntry, AppError, PcFiles, approve, apps_to_json, find_app, problem, MAX_APPS
 from .autostart import Autostart
-from .config import ServerConfig, generate_pin, update_config_file
+from .config import ServerConfig, generate_pin, shared_ipv4, update_config_file
 from .input_backend import InputBackend
+from .net_policy import is_shared_address
+from .protocol import (
+    DisplayInfo,
+    DisplaySetupMessage,
+    DisplaySetupRequest,
+    SetDisplayConfigMessage,
+    TimerInfo,
+    TimerOutcome,
+)
 from .server import PcRemoteServer
+from .timer_text import TimerStatus, time_of_day
 
 log = logging.getLogger("pcremote.desktop")
 
@@ -26,8 +40,25 @@ STOP_TIMEOUT_S = 5.0
 DISPLAY_RESTORE_STOP_TIMEOUT_S = 25.0  # an unconfirmed display change is undone on quit
 RETRY_DELAYS_S = (5.0, 10.0, 20.0, 30.0)  # after a failed start; the last one repeats
 
+DISPLAY_RESCUE = "Press Win+P to choose a setup, or open Windows Settings > System > Display."
+DISPLAY_NOTES = {
+    "temporary": "Temporary display setup: Windows could not save it. "
+                 "It may be gone after a restart or when a screen is unplugged.",
+    "not_restored": f"The previous display setup did not come back. {DISPLAY_RESCUE}",
+    "unverified": f"PcRemote can't tell which display setup is on. Check the screens. {DISPLAY_RESCUE}",
+}
+
 # pcremote.__main__.run: (cfg, backend, *, stop, on_ready) -> serve until ``stop`` is set
 Runner = Callable[..., Coroutine[Any, Any, None]]
+_Answer = TypeVar("_Answer")
+
+
+@dataclass(frozen=True)
+class DisplayTrial:
+    """A new display setup that waits for Keep or Revert."""
+
+    seconds: int  # until the PC goes back by itself; 0: it is being saved or undone
+    displays: tuple[DisplayInfo, ...]
 
 
 @dataclass(frozen=True)
@@ -37,6 +68,12 @@ class ServerStatus:
     client: str | None = None  # address of the connected phone
     error: str | None = None
     discovery: bool = True   # False: phones can't find this PC by themselves
+    trial: DisplayTrial | None = None
+    display_note: str | None = None  # "temporary" | "not_restored" | "unverified"
+    remote: bool = False  # the phone is connected over the remote route (Tailscale)
+    refused: str | None = None  # a phone on that route that was turned away
+    timer: TimerStatus | None = None  # the running sleep timer
+    timer_last: TimerOutcome | None = None  # how the one before ended
 
     @property
     def headline(self) -> str:
@@ -52,6 +89,14 @@ class ServerStatus:
         if self.state == "running":
             return "ok" if self.client else "idle"
         return "bad" if self.state == "error" else "busy"  # stopped = mid-restart
+
+
+def timer_status(info: TimerInfo | None) -> TimerStatus | None:
+    if info is None:
+        return None
+    return TimerStatus(info.id, info.revision, info.action, math.ceil(info.remaining_ms / 1000),
+                       time_of_day(round(time.time() * 1000) + info.remaining_ms),
+                       info.state == "executing")
 
 
 def describe_os_error(exc: OSError, cfg: ServerConfig) -> str:
@@ -141,7 +186,37 @@ class ServerThread:
         """A switch changed ``cfg``: reconnect the phone only if it has to notice."""
         self._call_server(PcRemoteServer.settings_changed)
 
-    def _call_server(self, method: Callable[[PcRemoteServer], None]) -> None:
+    def answer_display_change(self, keep: bool) -> None:
+        """Keep / Revert, pressed on the PC."""
+        self._call_server(lambda server: server.display_guard.confirm(keep))
+
+    def cancel_timer(self, timer_id: str, revision: int) -> None:
+        self._call_server(lambda server: server.cancel_timer(timer_id, revision))
+
+    def recheck_displays(self) -> None:
+        """Is the lasting note about the displays still true?"""
+        self._call_server(PcRemoteServer.recheck_displays)
+
+    def display_setup(self, msg: DisplaySetupRequest) -> Future[DisplaySetupMessage] | None:
+        return self._ask_server(lambda server: server.display_setup.answer(msg))
+
+    def try_displays(self, msg: SetDisplayConfigMessage) -> Future[str] | None:
+        """``pending`` once the new setup waits for Keep or Revert, else why it doesn't."""
+        return self._ask_server(lambda server: server.try_on_pc(msg))
+
+    def _ask_server(self, ask: Callable[[PcRemoteServer], Coroutine[Any, Any, _Answer]]) -> Future[_Answer] | None:
+        """The answer comes later; None: the server isn't up."""
+        loop, server = self._loop, self.server
+        if loop is None or server is None:
+            return None
+        question = ask(server)
+        try:
+            return asyncio.run_coroutine_threadsafe(question, loop)
+        except RuntimeError:  # loop already closed
+            question.close()
+            return None
+
+    def _call_server(self, method: Callable[[PcRemoteServer], object]) -> None:
         loop, server = self._loop, self.server
         if loop is None or server is None:
             return  # not up: it reads the new settings when it starts
@@ -193,6 +268,8 @@ class ServerThread:
         server = self.server
         port = client = None
         discovery = True
+        trial = note = refused = timer = last = None
+        remote = False
         if server is not None and self._state == "running":
             try:
                 port = server.port
@@ -203,18 +280,29 @@ class ServerThread:
             if conn is not None:
                 addr = conn.remote_address
                 client = str(addr[0]) if addr else "phone"
-        return ServerStatus(self._state, port, client, self._error, discovery)
+                remote = server.remote
+            refused = server.refused_remote
+            timer, last = timer_status(server.timer.info()), server.timer.last
+            guard = server.display_guard
+            displays, note = server.trial_displays(), guard.detail
+            if displays is not None:
+                trial = DisplayTrial(math.ceil(guard.remaining or 0), displays)
+        return ServerStatus(self._state, port, client, self._error, discovery, trial, note,
+                            remote, refused, timer, last)
 
 
 def local_ipv4_addresses(hostname: str | None = None) -> list[str]:
-    """LAN IPv4 addresses the phone can use, the default-route one first."""
+    """This PC's IPv4 addresses, the default-route one first (``split_addresses`` sorts them)."""
     found: list[str] = []
-    try:  # no packet is sent: connect() on UDP only picks the outgoing interface
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("192.0.2.1", 9))
-            found.append(s.getsockname()[0])
-    except OSError:
-        pass
+    # No packet is sent: connect() on UDP only picks the outgoing interface. The second
+    # address is Tailscale's own DNS service, so it picks the Tailscale adapter if it is on.
+    for target in ("192.0.2.1", "100.100.100.100"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect((target, 9))
+                found.append(s.getsockname()[0])
+        except OSError:
+            pass
     try:
         infos = socket.getaddrinfo(hostname or socket.gethostname(), None, socket.AF_INET)
         found += [str(info[4][0]) for info in infos]
@@ -232,15 +320,22 @@ def local_ipv4_addresses(hostname: str | None = None) -> list[str]:
     return result
 
 
+def split_addresses(ips: list[str]) -> tuple[list[str], list[str]]:
+    """(home network, remote route) addresses of this PC."""
+    shared = [ip for ip in ips if is_shared_address(ip)]
+    return [ip for ip in ips if ip not in shared], shared
+
+
 class SettingsActions:
     """What the window's PIN button and switches do (saved to config.json, applied live)."""
 
     def __init__(self, cfg: ServerConfig, config_path: Path, server: ServerThread,
-                 autostart: Autostart | None = None) -> None:
+                 autostart: Autostart | None = None, files: PcFiles | None = None) -> None:
         self.cfg = cfg
         self.config_path = config_path
         self.server = server
         self.autostart = autostart  # None: not on Windows
+        self.files = files  # None: this PC can't open apps for the phone
 
     def regenerate_pin(self) -> str:
         """New PIN; the connected phone is disconnected and has to enter it."""
@@ -261,6 +356,90 @@ class SettingsActions:
         self.cfg.clipboard_enabled = enabled
         self.server.settings_changed()
 
+    def set_timer_enabled(self, enabled: bool) -> None:
+        """Turning it off also ends a running timer."""
+        self._set_switch("timer_enabled", enabled)
+
+    def cancel_timer(self, timer_id: str, revision: int) -> None:
+        self.server.cancel_timer(timer_id, revision)
+
+    def set_remote_enabled(self, enabled: bool) -> None:
+        self._set_switch("remote_enabled", enabled)
+
+    def set_remote_clipboard(self, enabled: bool) -> None:
+        self._set_switch("remote_clipboard_enabled", enabled)
+
+    def set_remote_rename(self, enabled: bool) -> None:
+        self._set_switch("remote_rename_enabled", enabled)
+
+    def set_remote_launcher(self, enabled: bool) -> None:
+        self._set_switch("remote_launcher_enabled", enabled)
+
+    def set_launcher_enabled(self, enabled: bool) -> None:
+        self._set_switch("launcher_enabled", enabled)
+
+    def suggested_apps(self) -> list[AppEntry]:
+        from .win32_files import suggested_apps
+
+        return suggested_apps(self.files) if self.files is not None else []
+
+    def save_app(self, draft: AppEntry, before: AppEntry | None = None) -> AppEntry:
+        """Approve ``draft``, as a new entry or instead of ``before``. AppError says what is wrong."""
+        if self.files is None:
+            raise AppError("Apps can only be approved on Windows.")
+        apps = list(self.cfg.apps)
+        entry = approve(draft, self.files, before)
+        if before is not None:
+            apps[apps.index(before)] = entry
+        elif len(apps) >= MAX_APPS:
+            raise AppError(f"Only {MAX_APPS} apps can be approved. Remove one first.")
+        else:
+            apps.append(entry)
+        self._save_apps(apps)
+        return entry
+
+    def app_problems(self) -> dict[str, str]:
+        """Approved apps that wouldn't open now: ``missing`` or ``changed``, by ID."""
+        files = self.files
+        if files is None:
+            return {}
+        found = {app.id: problem(app, files) for app in self.cfg.apps}
+        return {app_id: what for app_id, what in found.items() if what is not None}
+
+    def remove_app(self, app_id: str) -> None:
+        self._save_apps([app for app in self.cfg.apps if app.id != app_id])
+
+    def move_app(self, app_id: str, step: int) -> None:
+        apps, app = list(self.cfg.apps), find_app(self.cfg.apps, app_id)
+        if app is None:
+            return
+        place = apps.index(app)
+        apps.insert(max(0, min(len(apps) - 1, place + step)), apps.pop(place))
+        self._save_apps(apps)
+
+    def _save_apps(self, apps: list[AppEntry]) -> None:
+        update_config_file(self.config_path, {"apps": apps_to_json(apps)})
+        self.cfg.apps = tuple(apps)
+        self.server.settings_changed()
+
+    def _set_switch(self, name: str, enabled: bool) -> None:
+        update_config_file(self.config_path, {name: enabled})
+        setattr(self.cfg, name, enabled)
+        self.server.settings_changed()
+
+    def set_remote_phone(self, phone: str, address: str) -> None:
+        """Allow ``phone`` to connect to this PC's ``address``; both empty = nobody.
+
+        A phone that is no longer allowed is disconnected.
+        """
+        if bool(phone) != bool(address) or (phone and phone == address):
+            raise ValueError("Enter the phone's own address, not this PC's.")
+        changes = {"remote_phone": shared_ipv4("The phone's address", phone),
+                   "remote_address": shared_ipv4("This PC's address", address)}
+        update_config_file(self.config_path, changes)
+        self.cfg.remote_phone, self.cfg.remote_address = phone, address
+        self.server.settings_changed()
+
     def set_focus_detection(self, enabled: bool) -> None:
         """Auto keyboard switch: off = "disabled" (no UI Automation), on = "smart".
 
@@ -270,6 +449,15 @@ class SettingsActions:
         update_config_file(self.config_path, {"keyboard_popup_mode": mode})
         self.cfg.keyboard_popup_mode = mode
         self.server.settings_changed()
+
+    def answer_display_change(self, keep: bool) -> None:
+        self.server.answer_display_change(keep)
+
+    def display_setup(self, msg: DisplaySetupRequest) -> Future[DisplaySetupMessage] | None:
+        return self.server.display_setup(msg)
+
+    def try_displays(self, msg: SetDisplayConfigMessage) -> Future[str] | None:
+        return self.server.try_displays(msg)
 
     def set_autostart(self, enabled: bool) -> None:
         if self.autostart is None:

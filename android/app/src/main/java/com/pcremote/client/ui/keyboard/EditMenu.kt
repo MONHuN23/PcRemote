@@ -53,6 +53,9 @@ private val extraKeys = listOf(
     KeyboardShortcut.CTRL_L,
     KeyboardShortcut.CTRL_T,
     KeyboardShortcut.CTRL_W,
+    KeyboardShortcut.PREVIOUS_APP,
+    KeyboardShortcut.MOVE_WINDOW_LEFT,
+    KeyboardShortcut.MOVE_WINDOW_RIGHT,
 )
 
 @OptIn(ExperimentalLayoutApi::class)
