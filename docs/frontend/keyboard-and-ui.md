@@ -45,6 +45,10 @@ Tap the status in the header to open **Connect to PC**. Use **Reconnect** after 
 
 ## 3. ViewModel & Theme
 
+### M9 UI work
+
+Use the [interactive M9 prototype](../mockups/pcremote-m9-interactive.html) for new UI work. Follow the [browser comparison steps](../../IMPLEMENTATION_PLAN.md#m9) and reuse the components below. The screenshots document the shipped M8.9 baseline.
+
 ### Look (M8.9)
 
 All panels follow [the approved prototype](../mockups/pcremote-m8-interactive.html) in sizes, colors and words. Shared parts live in `ui/Kit.kt` (`Entry`, `TileButton`, `Grid`, `SwitchRow`, `Segments`, `SelectField`, `OutlineCard`, `CategoryLabel`), `ui/Controls.kt`, `ui/Panel.kt` and `ui/Glyphs.kt`; use them before drawing a new button. Above a font scale of 1.3 grids get fewer columns and rows stack. `MockupMatchTest` opens every page in the real activity and renders it as `match-*.png`, to hold beside the prototype.
@@ -103,7 +107,7 @@ While connected in the foreground, the app polls the PC for media state: every 1
 
 `ui/windows/`: `DeskLink` (`PcDesk.kt`) talks to the PC, `WindowsPanel.kt` is the page.
 
-* **Foreground window** shows the app in front, its icon and its display. The phone asks when the page opens and every 2 s while it stays open, never otherwise.
+* **Foreground window** shows the app in front, its icon and its display. The phone polls every 2 s while the page is open. Apps can also request a foreground check for placement.
 * **Previous app**, **Show desktop** (Win+D) and **Move window left** / **right** are `key` messages and also work with older PCs. The moves are off with one screen.
 * **Move active window to** has a button for each display; the one it is on is off. **Recover window from TV** moves the topmost window of the TV to the primary display. A display counts as the TV when "TV" is a word in its name or nickname.
 * The card shows what the PC read back after a move, not what was asked for. After a lost answer the phone looks again and doesn't repeat the move.
@@ -126,9 +130,9 @@ While connected in the foreground, the app polls the PC for media state: every 1
 `ui/apps/`: `AppsLink` (`PcApps.kt`) talks to the PC, `AppsPanel.kt` has the favorite tiles and the pages **Apps** and **Favorites** in Controls.
 
 * **Icons (M8.9):** each app shows its program's own icon (`AppPictures.kt`, `AppIcon.kt`). The phone asks for a picture once per key and keeps it in memory. Until it arrives, and with older PCs, a simple icon stands in. A green dot marks a running app.
-* **Destination display (M8.9):** on the Apps page a start can be sent to a display. The phone moves the window with `window_move` after the PC says that this app is in front, and does nothing if another one is.
+* **Destination display (M8.9):** after `opened` or `focused` the phone compares the foreground icon key or name, then asks the PC to move the foreground window. Another window can match or come forward between those steps. The selector can also appear with multiple displays when the PC offers no window moves. See [W1 and W6](../../research/OPEN_QUESTIONS.md#r9-issues).
 * **The PC owns the list.** The phone gets a name and an icon for each approved app and sends back only its ID. There is no file picker and nothing to set up on the phone.
-* A favorite acts on the first tap. In the **Apps** list a running app comes forward at once, and a start asks first.
+* A favorite acts on the first tap. The **Apps** list asks before opening an app unless its last status was running. Both paths use `app_launch`, which can start the app if its window has since closed.
 * Up to four favorites for each PC, saved by the PC's name (`AppSettings.favorites`), so home and Tailscale share them. One that this route doesn't offer is hidden and keeps its place; one that the PC removed is gone.
 * While the PC works on one, no other can be tapped. The result stands in the panel until the next tap.
 * **Lost answer:** after 15 s, or when the connection drops, the phone says that it can't tell. It asks only for the list (`apps_get`) and never sends the launch again.

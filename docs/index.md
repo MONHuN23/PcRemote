@@ -13,9 +13,12 @@
 | [AGENTS.md](../AGENTS.md) | Shared multi-agent rules, tech choices, coding conventions, anti-complexity constraints | Both |
 | [CONTEXT.md](../CONTEXT.md) | Technical rationale, competitor findings, architecture diagram, and **authoritative wire contract (§6)** | Both |
 | [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md) | Current roadmap, completed improvements and release checks | Both |
+| [M9 interactive prototype](mockups/pcremote-m9-interactive.html) · [Hungarian task prompts](m9-prompts.md) | [UI workflow](../IMPLEMENTATION_PLAN.md#m9) and one prompt per bundle. Open the HTML in a browser to exercise the prototype. | Both |
 | [R8 · Convenience and UX](../research/CONVENIENCE_AND_REMOTE_ACCESS_RESEARCH.md) | Windows favorites, displays, sleep timer, optional TV actions and navigation alternatives (Hungarian) | Both |
 | [R8 · Remote access](../research/REMOTE_ACCESS_RESEARCH.md) | Tailscale, local and remote wake, sign-in limits and development sessions (Hungarian) | Both |
 | [R8 · Open issues and validation](../research/OPEN_QUESTIONS.md#r8) | Source findings and device checks for the [M8 candidates](../IMPLEMENTATION_PLAN.md#m8) | Both |
+| [R9 · Window management and TCL inputs](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md) | [Shared window actions](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#windows), [HDMI and Home](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#tv), power and timer feasibility (Hungarian). [M9 tasks](../IMPLEMENTATION_PLAN.md#m9) and [open findings and checks](../research/OPEN_QUESTIONS.md#r9) | Both |
+| [R9 · Connection controls](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#connections) | Forget PC, three attempts with Cancel and [two phones taking turns](../research/WINDOW_MANAGEMENT_AND_TV_RESEARCH.md#turns) (Hungarian). [M9.6–M9.8](../IMPLEMENTATION_PLAN.md#m96) and [R9-C checks](../research/OPEN_QUESTIONS.md#r9-c) | Both |
 
 ---
 
