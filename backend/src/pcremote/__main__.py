@@ -31,7 +31,7 @@ from .power import MockPower, PowerProvider
 from .server import PcRemoteServer
 from .tray import start_tray
 from .win32_files import Win32Files, pc_files
-from .window_desk import MockWindows, WindowDesk
+from .window_desk import SAMPLE_WINDOWS, MockWindows, WindowDesk
 
 log = logging.getLogger("pcremote")
 
@@ -137,7 +137,7 @@ def build_launcher(cfg: ServerConfig, power: PowerProvider | None) -> AppLaunche
     if files is None:
         return None
     if cfg.dry_run:
-        return AppLauncher(MockDesk(), files)
+        return AppLauncher(MockDesk() if power is None else MockDesk(power.is_locked), files)
     if power is None:
         return None  # nobody could say whether the PC is locked
     from .win32_launcher import Win32Desk
@@ -152,7 +152,7 @@ def build_launcher(cfg: ServerConfig, power: PowerProvider | None) -> AppLaunche
 def build_window_desk(cfg: ServerConfig) -> tuple[WindowDesk | None, IconStore | None]:
     """The foreground window and the programs' icons: samples for ``--dry-run``, else Win32."""
     if cfg.dry_run:
-        return MockWindows(), IconStore(sample_icon)
+        return MockWindows(SAMPLE_WINDOWS), IconStore(sample_icon)
     files = pc_files(False)
     if sys.platform != "win32" or not isinstance(files, Win32Files):
         return None, None

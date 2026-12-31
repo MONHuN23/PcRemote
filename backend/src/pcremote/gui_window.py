@@ -19,6 +19,7 @@ from .gui_apps import AppsPage
 from .gui_display import DisplayNote, DisplayQuestion
 from .gui_phones import PhonesSwitch, connected_from
 from .gui_profiles import ProfilesPage
+from .gui_permissions import PermissionsPage
 from .gui_remote import RemotePage
 from .gui_timer import TimerCard, TimerSwitch
 
@@ -171,6 +172,7 @@ class PcRemoteWindow:
         self.question = DisplayQuestion(self, actions.answer_display_change)
         self.remote.bind_escape(root)
         self.apps.bind_escape(root)
+        self.permissions.bind_escape(root)
         self.profiles.bind_escape(root)
         self._copy_labels = {self.copy_addr: "Copy", self.copy_pin: "Copy"}
         self._render_pin()
@@ -436,6 +438,7 @@ class PcRemoteWindow:
         self.timer = TimerSwitch(self, settings)
         self.profiles = ProfilesPage(self, settings)
         self.apps = AppsPage(self, settings)
+        self.permissions = PermissionsPage(self, settings)
         self.remote = RemotePage(self, settings)
 
         # Info note: what a switch does to the current connection
@@ -776,6 +779,7 @@ class PcRemoteWindow:
         self.phones.render()
         self.timer.render()
         self.apps.render()
+        self.permissions.render()
         self.remote.render()
         if self._compact is not None:
             self._resize_idle_if_needed()

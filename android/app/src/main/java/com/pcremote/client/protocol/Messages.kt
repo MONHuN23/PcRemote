@@ -214,7 +214,8 @@ data class TurnAckMessage(val turn: Long) : ClientMessage
 val ClientMessage.isAction: Boolean
     get() = when (this) {
         is AuthMessage, is TurnAckMessage, is PingMessage, is ConfigMessage, is CursorWatchMessage, is GetDisplaysMessage,
-        is DisplaySetupGetMessage, is TimerGetMessage, is AppsGetMessage, is WindowsGetMessage, is IconGetMessage,
+        is DisplaySetupGetMessage, is TimerGetMessage, is AppsGetMessage, is WindowsGetMessage,
+        is WindowListGetMessage, is IconGetMessage,
         // The PC itself knows who may answer.
         is ConfirmDisplayChangeMessage -> false
         // A phone that holds a button has the turn.
@@ -497,6 +498,21 @@ data class CursorWatchMessage(val on: Boolean) : ClientMessage
 @SerialName("windows_get")
 data class WindowsGetMessage(@SerialName("request_id") val requestId: String) : ClientMessage
 
+/**
+ * Asks for the list of open windows, which only reads; answered with [WindowListMessage]. Only for a PC that sent
+ * [AuthOkMessage.windowList]. At most one of the filters.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@SerialName("window_list_get")
+data class WindowListGetMessage(
+    @SerialName("request_id") val requestId: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("display_id") val displayId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("app_id") val appId: String? = null,
+) : ClientMessage
+
 /** Moves the window in front to [displayId]. With [fromDisplayId], the top window there, which then comes to the front. */
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -549,6 +565,9 @@ data class AuthOkMessage(
     /** This phone takes turns with another one; null: the last one to log in has the PC for itself. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val turns: TurnInfo? = null,
+    /** May this phone read the list of open windows, and only read it; null: this PC has none for us. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("window_list") val windowList: Boolean? = null,
 ) : ServerMessage
 
 /** Whose turn it is: "yours", "busy" (the other phone's) or "free". Each new [turn] has a higher number. */
@@ -826,6 +845,8 @@ data class DeskWindow(
     @SerialName("display_id") val displayId: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("icon_key") val iconKey: String? = null,
+    /** Like [ListedWindow.number], for a phone that may see the list. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val number: Int? = null,
 )
 
 /** [result] of a [WindowMoveMessage]: ok | no_window | not_found | failed | busy; null for a plain question. */
@@ -836,6 +857,46 @@ data class WindowsStateMessage(
     @SerialName("request_id") val requestId: String,
     val window: DeskWindow? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val result: String? = null,
+) : ServerMessage
+
+/** One open window. Everything here is for the screen only: never save or log it. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class ListedWindow(
+    /** This window in this answer, for a short time. */
+    val ref: String,
+    val name: String,
+    /** normal | maximized | minimized | fullscreen */
+    val state: String = "normal",
+    /** Tells windows of the same program apart. It stays with its window. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val number: Int? = null,
+    /** null: the PC isn't sure. For a minimized window it is the last one. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("display_id") val displayId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val front: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("icon_key") val iconKey: String? = null,
+    /** Only if the PC's owner allows titles. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val title: String? = null,
+    /** The approved apps it belongs to. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("app_ids") val appIds: List<String> = emptyList(),
+)
+
+/**
+ * [result]: ok | disabled | locked | not_found | busy | failed. With [partial] something may be missing. Without
+ * [requestId] the PC's switches were changed: the list we have is void.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@SerialName("window_list")
+data class WindowListMessage(
+    val allowed: Boolean,
+    val windows: List<ListedWindow> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("request_id") val requestId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val result: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val partial: Boolean = false,
 ) : ServerMessage
 
 /** The PC was locked or unlocked, from the phone or at the PC. */

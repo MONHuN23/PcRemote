@@ -27,6 +27,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 
 from .app_icons import IconStore
+from .app_match import program_names
 from .app_service import AppService
 from .auth_throttle import AuthThrottle
 from .browser_tabs import TabJump
@@ -60,7 +61,8 @@ from .sessions import Session, admit
 from .sleep_clock import Clock
 from .sleep_timer import SleepTimer
 from .turns import Turns, is_action
-from .window_desk import WindowDesk, WindowService
+from .window_desk import WindowDesk, WindowService, display_of
+from .window_list import WindowList
 from .protocol import (
     DISPLAY_SETUP_ACTIONS,
     PROTOCOL_VERSION,
@@ -92,7 +94,9 @@ from .protocol import (
     GetDisplaysMessage,
     HelloMessage,
     IconGetMessage,
+    IconMessage,
     KeyMessage,
+    LockStateMessage,
     MediaMessage,
     MediaSession,
     MediaSessionMessage,
@@ -116,6 +120,7 @@ from .protocol import (
     TimerSetMessage,
     TimerStateMessage,
     TurnAckMessage,
+    WindowListGetMessage,
     WindowMoveMessage,
     WindowsGetMessage,
     parse_client_message,
@@ -187,7 +192,7 @@ BACKGROUND_MESSAGES = (ClipboardGetMessage, ClipboardSetMessage, MediaSessionMes
                        DisplayProfileDeleteMessage, PowerMessage,
                        TimerGetMessage, TimerSetMessage, TimerCancelMessage,
                        AppsGetMessage, AppLaunchMessage,
-                       WindowsGetMessage, WindowMoveMessage, IconGetMessage)
+                       WindowsGetMessage, WindowMoveMessage, WindowListGetMessage, IconGetMessage)
 
 
 # All that a phone on the remote route may send. Whatever is added to the protocol later is
@@ -318,8 +323,12 @@ class PcRemoteServer:
             icons=icons, display_ids=self._display_ids)
         self.windows = WindowService(
             windows, icons, self._list_displays,
-            names=lambda: {app.target.casefold(): app.name for app in self.apps.entries()},
+            names=lambda: program_names(self.apps.entries()),
             in_the_way=lambda: self.display_guard.pending or self._entering_fullscreen)
+        # Without the launcher nobody can say whether this user is at an unlocked screen.
+        self.window_list = WindowList(windows, None if launcher is None else launcher.desk.usable, config,
+                                      self._list_displays, self.apps.entries, icons)
+        self.icons = icons
         self._listing_tabs = asyncio.Lock()
         self._display_busy = asyncio.Lock()  # requests apply in arrival order (lock, unlock...)
         self._display_label_cache: dict[tuple[int, int, int, int], tuple[str, str]] = {}
@@ -603,6 +612,9 @@ class PcRemoteServer:
         for conn, phone in self.sessions.items():
             if phone.apps_listens:
                 self._spawn(self._send_apps_state(conn))
+            news = self.window_list.news(phone)
+            if news is not None:
+                self._spawn(self._send_if_here(conn, news))
 
     def _outdated(self, phone: Session) -> str | None:
         """Why this phone has to connect again after a setting was changed."""
@@ -661,9 +673,10 @@ class PcRemoteServer:
                                              apps, self.display_setup.offered and not new.remote,
                                              self.windows.desk is not None and not new.remote,
                                              self.displays is not None and not new.remote,
-                                             self.turns.view(new) if new.takes_turns else None))
+                                             self.turns.view(new) if new.takes_turns else None,
+                                             self.window_list.offered(new)))
         if not new.remote:
-            self._spawn(self.power.watch(lambda: self.connected(conn), partial(self._send_if_here, conn)))
+            self._spawn(self.power.watch(lambda: self.connected(conn), partial(self._lock_news, new)))
         return True
 
     # -- two phones, one at a time (M9.8) ----------------------------------------------
@@ -794,7 +807,9 @@ class PcRemoteServer:
 
     async def _send_apps_state(self, conn: ServerConnection, request_id: str | None = None) -> None:
         reply = await self.apps.state(request_id)
-        if self.connected(conn):
+        phone = self.sessions.get(conn)
+        if phone is not None:
+            phone.icon_keys["apps"] = {app.icon_key for app in reply.apps if app.icon_key is not None}
             await self._send_quietly(conn, reply)
 
     async def _app_request(self, conn: ServerConnection, msg: AppLaunchMessage,
@@ -805,10 +820,28 @@ class PcRemoteServer:
 
     # -- windows, icons ----------------------------------------------------------------
 
-    async def _window_request(self, conn: ServerConnection, msg: DeskMessage) -> None:
-        reply = await self.windows.answer(msg, lambda: self.connected(conn))
-        if self.connected(conn):
-            await self._send_quietly(conn, reply)
+    async def _window_request(self, phone: Session, msg: DeskMessage) -> None:
+        reply = await self.windows.answer(msg, lambda: self.connected(phone.conn),
+                                          partial(self.window_list.number, phone))
+        if reply.window is not None and reply.window.icon_key is not None:
+            phone.icon_keys.setdefault("front", set()).add(reply.window.icon_key)
+        await self._send_if_here(phone.conn, reply)
+
+    async def _window_list_request(self, phone: Session, msg: WindowListGetMessage) -> None:
+        await self.window_list.answer(phone, msg, partial(self._send_if_here, phone.conn))
+
+    async def _icon_request(self, phone: Session, msg: IconGetMessage) -> None:
+        """Only pictures that this phone was told of, and still is allowed to see."""
+        def told() -> bool:
+            return any(msg.key in keys for keys in phone.icon_keys.values())
+
+        png = await self.icons.get(msg.key) if self.icons is not None and told() else None
+        await self._send_if_here(phone.conn, IconMessage(msg.request_id, msg.key, png if told() else None))
+
+    async def _lock_news(self, phone: Session, msg: ServerMessage) -> None:
+        if isinstance(msg, LockStateMessage) and msg.locked:
+            self.window_list.forget(phone)
+        await self._send_if_here(phone.conn, msg)
 
     async def _list_displays(self) -> list[DisplayInfo]:
         if self.displays is None:
@@ -817,11 +850,11 @@ class PcRemoteServer:
 
     async def _display_ids(self, places: Sequence[tuple[int, int, int, int]]) -> dict[tuple[int, int, int, int], str]:
         try:
-            shown = {display_rect(d): d.id for d in await self._list_displays()}
+            displays = await self._list_displays()
         except Exception:
             log.debug("no displays for the apps", exc_info=True)
             return {}
-        return {place: shown[place] for place in places if place in shown}
+        return {place: shown for place in places if (shown := display_of(displays, place)) is not None}
 
     async def _serve_session(self, conn: ServerConnection) -> None:
         requests: dict[str, None] = {}  # recent clipboard request ids, oldest first
@@ -881,8 +914,14 @@ class PcRemoteServer:
                     launch = self.apps.launch(msg, lambda: self.connected(conn), phone.key)
                     self._serve(phone, msg, self._app_request(conn, msg, launch))
                     continue
-                if isinstance(msg, (WindowsGetMessage, WindowMoveMessage, IconGetMessage)):
-                    self._serve(phone, msg, self._window_request(conn, msg))
+                if isinstance(msg, (WindowsGetMessage, WindowMoveMessage)):
+                    self._serve(phone, msg, self._window_request(phone, msg))
+                    continue
+                if isinstance(msg, WindowListGetMessage):
+                    self._serve(phone, msg, self._window_list_request(phone, msg))
+                    continue
+                if isinstance(msg, IconGetMessage):
+                    self._serve(phone, msg, self._icon_request(phone, msg))
                     continue
                 if isinstance(msg, CursorWatchMessage):
                     if msg.on:

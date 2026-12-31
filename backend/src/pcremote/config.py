@@ -62,6 +62,9 @@ class ServerConfig:
     apps: tuple[AppEntry, ...] = ()
     timer_enabled: bool = False  # the sleep timer (M8.5); needs the PIN, never on the remote route
     two_phones_enabled: bool = False  # two phones take turns (M9.8); needs the PIN, home only
+    # The list of open windows (M9.1): needs the PIN, home only. Titles only together with it.
+    window_list_enabled: bool = False
+    window_titles_enabled: bool = False
     # Remote route (Tailscale, M8.3): off until the owner allows one phone, PIN only.
     remote_enabled: bool = False
     remote_phone: str = ""  # the phone's address, 100.64.0.0/10
@@ -211,10 +214,11 @@ def config_from_dict(data: dict[str, Any]) -> ServerConfig:
         if not isinstance(data["timer_enabled"], bool):
             raise ConfigError("timer_enabled must be a boolean")
         cfg.timer_enabled = data["timer_enabled"]
-    if "two_phones_enabled" in data:
-        if not isinstance(data["two_phones_enabled"], bool):
-            raise ConfigError("two_phones_enabled must be a boolean")
-        cfg.two_phones_enabled = data["two_phones_enabled"]
+    for name in ("two_phones_enabled", "window_list_enabled", "window_titles_enabled"):
+        if name in data:
+            if not isinstance(data[name], bool):
+                raise ConfigError(f"{name} must be a boolean")
+            setattr(cfg, name, data[name])
     if "launcher_enabled" in data:
         if not isinstance(data["launcher_enabled"], bool):
             raise ConfigError("launcher_enabled must be a boolean")

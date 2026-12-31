@@ -65,6 +65,9 @@ import com.pcremote.client.protocol.CursorWatchMessage
 import com.pcremote.client.protocol.IconGetMessage
 import com.pcremote.client.protocol.IconMessage
 import com.pcremote.client.protocol.WindowMoveMessage
+import com.pcremote.client.protocol.ListedWindow
+import com.pcremote.client.protocol.WindowListGetMessage
+import com.pcremote.client.protocol.WindowListMessage
 import com.pcremote.client.protocol.WindowsGetMessage
 import com.pcremote.client.protocol.WindowsStateMessage
 import kotlinx.coroutines.CoroutineScope
@@ -79,6 +82,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -311,6 +315,26 @@ class LiveBackendIntegrationTest {
             assertEquals("not_found", askFor(WindowsStateMessage::class, WindowMoveMessage("w5", "nowhere")).result)
             val home = askFor(WindowsStateMessage::class, WindowMoveMessage("w6", front.window!!.displayId!!, tv.id))
             assertEquals("ok" to front.window, home.result to home.window)
+
+            // All open windows: only with a PIN and the PC's switch. Looking changes nothing.
+            val open = askFor(WindowListMessage::class, WindowListGetMessage("l1"))
+            assertEquals("l1", open.requestId)
+            assertEquals(connected.windowList, open.allowed)
+            if (open.allowed) {
+                assertEquals("ok" to false, open.result to open.partial)
+                val twins = open.windows.filter { it.name == "Brave" }
+                assertEquals("two windows of one program are told apart", twins.size, twins.map { it.number }.distinct().size)
+                assertTrue(twins.size > 1 && open.windows.map { it.ref }.distinct().size == open.windows.size)
+                val first = open.windows.single { it.front }
+                val now = askFor(WindowsStateMessage::class, WindowsGetMessage("l2")).window!!
+                assertEquals(listOf(now.name, now.number, now.displayId), listOf(first.name, first.number, first.displayId))
+                assertEquals(open.windows.filter { it.displayId == tv.id }.map { it.name to it.number },
+                    askFor(WindowListMessage::class, WindowListGetMessage("l3", tv.id)).windows.map { it.name to it.number })
+                assertEquals("not_found", askFor(WindowListMessage::class, WindowListGetMessage("l4", "nowhere")).result)
+                for (key in open.windows.mapNotNull { it.iconKey }.distinct()) assertNotNull(askFor(IconMessage::class, IconGetMessage("i$key", key)).png)
+            } else {
+                assertEquals("disabled" to emptyList<ListedWindow>(), open.result to open.windows)
+            }
             val place = askFor(CursorMessage::class, CursorWatchMessage(true))
             val pushed = askFor(CursorMessage::class, MoveMessage(200f, 0f, 16))
             assertTrue("$place -> $pushed", pushed.x != place.x)

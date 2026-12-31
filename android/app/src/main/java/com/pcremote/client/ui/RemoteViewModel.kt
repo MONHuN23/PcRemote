@@ -62,6 +62,7 @@ import com.pcremote.client.protocol.SetBrightnessMessage
 import com.pcremote.client.protocol.AppInfo
 import com.pcremote.client.protocol.CursorMessage
 import com.pcremote.client.protocol.IconMessage
+import com.pcremote.client.protocol.WindowListMessage
 import com.pcremote.client.protocol.WindowsStateMessage
 import com.pcremote.client.protocol.AppResultMessage
 import com.pcremote.client.protocol.AppsStateMessage
@@ -83,6 +84,8 @@ import com.pcremote.client.ui.apps.AppsUiState
 import com.pcremote.client.ui.apps.PictureLink
 import com.pcremote.client.ui.windows.DeskLink
 import com.pcremote.client.ui.windows.DeskUiState
+import com.pcremote.client.ui.windows.WindowListLink
+import com.pcremote.client.ui.windows.WindowListUiState
 import com.pcremote.client.ui.timer.PcTimer
 import com.pcremote.client.ui.timer.TimerLink
 import com.pcremote.client.ui.timer.TimerUiState
@@ -96,6 +99,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -253,6 +258,7 @@ data class UiState(
     val timer: TimerUiState = TimerUiState(),
     val apps: AppsUiState = AppsUiState(),
     val desk: DeskUiState = DeskUiState(),
+    val windows: WindowListUiState = WindowListUiState(),
     /** The programs' own icons, by the key the PC gave them. */
     val pictures: Map<String, ImageBitmap> = emptyMap(),
     /** Bumped each time the PC reports a focused text field: re-shows the soft keyboard. */
@@ -334,13 +340,19 @@ class RemoteViewModel(
 
     private val pictureLink = PictureLink(
         { sendTransportMessage(it) }, { _uiState.value.pictures },
-        update = { pictures -> _uiState.update { it.copy(pictures = pictures) } },
+        update = { pictures -> _uiState.update { it.copy(pictures = pictures) } }, clock = { clockMs() },
     )
 
     private val deskLink = DeskLink(
         viewModelScope, { sendTransportMessage(it) }, { _uiState.value.desk },
         update = { desk -> _uiState.update { it.copy(desk = desk) } },
         notify = { _videoFeedback.tryEmit(it) }, pictures = { pictureLink.need(listOfNotNull(it)) },
+    )
+
+    private val windowListLink = WindowListLink(
+        viewModelScope, { sendTransportMessage(it) }, { _uiState.value.windows },
+        update = { windows -> _uiState.update { it.copy(windows = windows) } },
+        pictures = pictureLink::need, listed = deskLink::refresh, notify = { _videoFeedback.tryEmit(it) },
     )
 
     /** The PC's cursor while a finger is on the touchpad or the display map is open. */
@@ -467,6 +479,16 @@ class RemoteViewModel(
         viewModelScope.launch {
             _uiState.map { it.isControlsSheetOpen && it.controlsPage == ControlsPage.WINDOWS }.distinctUntilChanged()
                 .collect(deskLink::shown)
+        }
+        viewModelScope.launch {
+            // Behind the lock screen nobody looks at it: that ends the list, and unlocking asks for a new one.
+            _uiState.map { it.isControlsSheetOpen && it.controlsPage == ControlsPage.WINDOWS && it.power.stage == null }
+                .distinctUntilChanged().collect(windowListLink::shown)
+        }
+        viewModelScope.launch {
+            // Without the empty list that each session starts with: the first one asks for the windows anyway.
+            _uiState.map { state -> state.displays.displays.map { it.id } }.filter { it.isNotEmpty() }.distinctUntilChanged().drop(1)
+                .collect { windowListLink.displaysChanged() }
         }
         viewModelScope.launch {
             _uiState.map { it.isDisplaySheetOpen }.distinctUntilChanged().collect(deskLink::map)
@@ -693,6 +715,7 @@ class RemoteViewModel(
                     pictureLink.sessionChanged()
                     appsLink.sessionChanged(connected)
                     deskLink.sessionChanged(connected)
+                    windowListLink.sessionChanged(connected)
                     displaySetupLink.sessionChanged(connected, _uiState.value.isDisplaySheetOpen)
                     showPins()
                 }
@@ -825,6 +848,9 @@ class RemoteViewModel(
                 if (msg is WindowsStateMessage) {
                     deskLink.onState(msg)
                 }
+                if (msg is WindowListMessage) {
+                    windowListLink.onList(msg)
+                }
                 if (msg is AppResultMessage) {
                     appsLink.onResult(msg)
                 }
@@ -900,11 +926,15 @@ class RemoteViewModel(
 
     fun onAppBackground() {
         leaveContext()
+        windowListLink.background(true)
         transport.pause()
     }
 
     /** Goes on with the attempts that were left. A PC that was given up stays so. */
-    fun onAppForeground() = transport.resume()
+    fun onAppForeground() {
+        transport.resume()
+        windowListLink.background(false)
+    }
 
     /** Wi-Fi is back: don't sit out the rest of the reconnect wait. */
     fun onNetworkAvailable() = transport.retryNow()
@@ -1206,6 +1236,10 @@ class RemoteViewModel(
         resetPad?.invoke(false)
         deskLink.move(to, from)
     }
+
+    fun showWindowsByDisplay(byDisplay: Boolean) = windowListLink.choose(byDisplay)
+
+    fun refreshWindows() = windowListLink.refresh()
 
     /** A finger is on the touchpad, or the last one has just left it. */
     fun padTouched(active: Boolean) = deskLink.touching(active)

@@ -29,6 +29,7 @@ from .protocol import (
     ScrollMessage,
     TimerGetMessage,
     TurnAckMessage,
+    WindowListGetMessage,
     WindowsGetMessage,
 )
 
@@ -39,7 +40,7 @@ MIN_CHECK_S = 0.01
 # the display guard itself knows who may answer.
 _PASSIVE = (PingMessage, TurnAckMessage, AuthMessage, ConfigMessage, CursorWatchMessage,
             GetDisplaysMessage, DisplaySetupGetMessage, TimerGetMessage, AppsGetMessage,
-            WindowsGetMessage, IconGetMessage, ConfirmDisplayChangeMessage)
+            WindowsGetMessage, WindowListGetMessage, IconGetMessage, ConfirmDisplayChangeMessage)
 
 
 def is_action(msg: ClientMessage) -> bool:

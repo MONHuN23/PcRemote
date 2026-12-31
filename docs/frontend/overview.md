@@ -50,6 +50,8 @@ com.pcremote.client/
     ├── Turns.kt                     # What rests while another phone is in control (M9.8)
     ├── PercentSlider.kt             # Contextual app volume and brightness
     ├── media/MediaSheet.kt
+    ├── windows/WindowsPanel.kt      # The window in front, and moving it (M8.9)
+    ├── windows/WindowList.kt        # The list of open windows from the PC (M9.1), drawn by WindowGroups.kt
     ├── display/DisplaySheet.kt
     ├── display/ProfilesSheet.kt     # Display profiles and displays that are off (M8.7)
     ├── connection/SettingsSheet.kt

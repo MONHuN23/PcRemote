@@ -1,5 +1,7 @@
 # Backend Front Window, App Icons and Cursor (`docs/backend/windows-and-icons.md`)
 
+> **See also:** [the list of open windows](window-list.md) (M9.1)
+>
 > **Modules:** `window_desk.py`, `win32_windows.py`, `app_icons.py`, `win32_icons.py`, `cursor_watch.py` | **Milestone:** `M8.9` | **Wire:** `CONTEXT.md` §6.3, §6.4 item 21, §6.5 item 12
 
 What the phone needs to look like the approved prototype: the apps' own icons, the window that is in front, moving it to a named display, and where the cursor is.
@@ -13,13 +15,13 @@ What the phone needs to look like the approved prototype: the apps' own icons, t
 
 ## What the phone learns
 
-* **Program name and icon.** The owner's own name for an approved app wins. §6 excludes window titles because they can identify a page or document. For `ApplicationFrameHost.exe` the current implementation assumes the first 64 characters of the frame caption are an app name. [W3](../../research/OPEN_QUESTIONS.md#r9-issues) records the unverified assumption and a synthetic counterexample.
-* **No path.** The key of an icon is a hash of its PNG. `icon_get` with an unknown key answers `png: null`.
+* **Program name and icon.** The owner's own name for an approved app wins. Never the window's title, because it can identify a page or document. The caption of a Store app's frame isn't its name either: that comes from the app's registration, or it is “Windows app” (M9.1, [window-list.md](window-list.md)).
+* **No path.** The key of an icon is a salted hash of the file's path, size and date; it changes with every start of PcRemote. `icon_get` with a key that this phone wasn't told on this connection answers `png: null`.
 * The home network only for windows and cursor: they are not in `REMOTE_MESSAGES`. `icon_get` is, because approved apps can be allowed over Tailscale.
 
 ## Icons
 
-`PrivateExtractIconsW` reads the icon out of the file without running it. A file is read once, and again after its size or date changed. Reading gets 1.5 s: what isn't ready is missing this time and there the next time. Icons over 48 KB are left out. YouTube and other sites opened by a browser have the browser's icon, because that is the program that was approved.
+`PrivateExtractIconsW` reads the icon out of the file without running it. A file is read when a phone asks for its picture, and again after its size or date changed. The newest 64 pictures are kept; one that was dropped is read again (M9.1). Reading gets 1.5 s: what isn't ready is `null` this time and there the next time. Icons over 48 KB are left out. YouTube and other sites opened by a browser have the browser's icon, because that is the program that was approved.
 
 ## Moving a window
 
@@ -34,4 +36,4 @@ What the phone needs to look like the approved prototype: the apps' own icons, t
 
 Polled only between `cursor_watch` on and off, and stopped with the session. Only changes are sent, and a slow connection skips to the newest place. Nothing is logged for a move.
 
-Tests: `test_window_desk.py` with fake windows, a fake `user32` and real sockets. `--dry-run` has two made-up windows and painted icons. No test moves a real window or the real cursor.
+Tests: `test_window_desk.py` with fake windows, a fake `user32` and real sockets. `--dry-run` has five made-up windows and painted icons. No test moves a real window or the real cursor.

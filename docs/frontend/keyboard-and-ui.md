@@ -165,6 +165,23 @@ While connected in the foreground, the app polls the PC for media state: every 1
 * **Move active window to** has a button for each display; the one it is on is off. **Recover window from TV** moves the topmost window of the TV to the primary display. A display counts as the TV when "TV" is a word in its name or nickname.
 * The card shows what the PC read back after a move, not what was asked for. After a lost answer the phone looks again and doesn't repeat the move.
 * Without `auth_ok.windows` (older PC, Tailscale) only the four key buttons are there.
+* Displays have their number in front, as in the Displays panel: **1 · Main** *(M9.1)*.
+
+### Window list (M9.1)
+
+`WindowListLink` (`ui/windows/WindowList.kt`) talks to the PC, `WindowGroups.kt` draws it. PC: [window-list.md](../backend/window-list.md).
+
+![Prototype and app: Active and By display with titles](img/window-list-1.png)
+![Prototype and app: partial list, unknown display](img/window-list-2.png)
+
+* With `auth_ok.window_list: true` the Windows page has two views. **Active** is the page from before; the window in front also has its number. **By display** lists every open window under its display, in the order of the Displays panel. The chosen view outlives the page and the connection, but nothing else does.
+* A row has the program's icon and name, its number if there are several, the title if the PC allows it, and the state. A minimized window says **Last display**. The window in front has a blue edge and **In front**.
+* A row can't be tapped yet and has no arrow. The prototype's details page comes with M9.2.
+* **Never a claim that isn't certain.** A window whose display the PC can't tell stands under **Unknown display**. With `partial` an amber line says so, and a display without windows says **Incomplete** and **Could not read this display** instead of **No open windows**. The prototype shows this for the one display it simulates; the PC only knows that something is missing.
+* The phone asks when the page opens, when **By display** is chosen, after **Refresh**, and 0.35 s after the set of displays changed. Never on a timer. Only the answer to the last question counts. `busy` is tried twice more, 0.7 s apart; a lost answer is said after 5 s.
+* The list is gone when the page closes, the PC is locked, the app leaves the screen, the session ends or the owner changes a switch. It is never saved and stands in no message.
+* With `window_list: false` the phone asks once after login, only to hear when the owner allows it. The page is as before until then, also with older PCs and over Tailscale.
+* It takes no turn, so it also works while [another phone](#two-phones-m98) is in control.
 
 ### Sleep timer (M8.5)
 
@@ -182,7 +199,7 @@ While connected in the foreground, the app polls the PC for media state: every 1
 
 `ui/apps/`: `AppsLink` (`PcApps.kt`) talks to the PC, `AppsPanel.kt` has the favorite tiles and the pages **Apps** and **Favorites** in Controls.
 
-* **Icons (M8.9):** each app shows its program's own icon (`AppPictures.kt`, `AppIcon.kt`). The phone asks for a picture once per key and keeps it in memory. Until it arrives, and with older PCs, a simple icon stands in. A green dot marks a running app.
+* **Icons (M8.9):** each app shows its program's own icon (`AppPictures.kt`, `AppIcon.kt`). The phone asks for a picture once per key, two at a time, and keeps it in memory. One that couldn't be asked for or didn't come is asked for again when it is needed again, three times at most (M9.1). Until it arrives, and with older PCs, a simple icon stands in. A green dot marks a running app.
 * **Destination display (M8.9):** after `opened` or `focused` the phone compares the foreground icon key or name, then asks the PC to move the foreground window. Another window can match or come forward between those steps. The selector can also appear with multiple displays when the PC offers no window moves. See [W1 and W6](../../research/OPEN_QUESTIONS.md#r9-issues).
 * **The PC owns the list.** The phone gets a name and an icon for each approved app and sends back only its ID. There is no file picker and nothing to set up on the phone.
 * A favorite acts on the first tap. The **Apps** list asks before opening an app unless its last status was running. Both paths use `app_launch`, which can start the app if its window has since closed.

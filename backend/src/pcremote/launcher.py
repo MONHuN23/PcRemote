@@ -52,12 +52,13 @@ class AppDesk(Protocol):
 class MockDesk:
     """``--dry-run`` and tests: nothing is started. A started app has a window from then on."""
 
-    def __init__(self) -> None:
+    def __init__(self, is_locked: Callable[[], bool | None] = lambda: False) -> None:
         self.calls: list[tuple[str, str]] = []
         self.open: dict[str, list[int]] = {}
+        self._is_locked = is_locked
 
     def usable(self) -> bool:
-        return True
+        return self._is_locked() is False
 
     def elevated(self) -> bool:
         return False

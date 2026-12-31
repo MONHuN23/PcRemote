@@ -78,6 +78,11 @@ class LiveTwoPhonesTest {
             }
             assertTrue(b.send(GetDisplaysMessage))
             assertTrue(displays.await().available)
+            val windows = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(5000) { b.incomingMessages.filterIsInstance<WindowListMessage>().first() }
+            }
+            assertTrue(b.send(WindowListGetMessage("l")))
+            assertEquals("l", windows.await().requestId)
             b.until("is free") { it.turns?.busy == false }
 
             // Both at the same moment, many times: one of them wins, and nobody is thrown out.

@@ -146,6 +146,7 @@ class _WindowApi:
             (self.user32, "EnumWindows", [self.callback_type, wintypes.LPARAM], boolean),
             (self.user32, "IsWindowVisible", [hwnd], boolean),
             (self.user32, "IsIconic", [hwnd], boolean),
+            (self.user32, "IsZoomed", [hwnd], boolean),
             (self.user32, "GetWindow", [hwnd, wintypes.UINT], hwnd),
             (self.user32, "GetWindowTextW", [hwnd, wintypes.LPWSTR, ctypes.c_int], ctypes.c_int),
             (self.user32, "GetWindowThreadProcessId", [hwnd, ctypes.POINTER(dword)], dword),
@@ -169,15 +170,32 @@ class _WindowApi:
              [wintypes.HANDLE, dword, wintypes.LPWSTR, ctypes.POINTER(dword)], boolean),
             (self.kernel32, "GetApplicationUserModelId",
              [wintypes.HANDLE, ctypes.POINTER(dword), wintypes.LPWSTR], wintypes.LONG),
+            (self.kernel32, "GetProcessTimes", [wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4], boolean),
             (self.kernel32, "CloseHandle", [wintypes.HANDLE], boolean),
         ):
             function = getattr(dll, name)
             function.argtypes, function.restype = args, result
 
     def pid(self, hwnd: int) -> int:
+        return self.thread(hwnd)[1]
+
+    def thread(self, hwnd: int) -> tuple[int, int]:
+        """The window's thread and process."""
         pid = wintypes.DWORD()
-        self.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        return pid.value
+        return self.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)), pid.value
+
+    def started(self, pid: int) -> int:
+        """When this process started, in Windows' own count. 0: Windows doesn't say."""
+        process = self.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not process:
+            return 0
+        try:
+            times = [wintypes.FILETIME() for _ in range(4)]
+            if not self.kernel32.GetProcessTimes(process, *map(ctypes.byref, times)):
+                return 0
+            return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
+        finally:
+            self.kernel32.CloseHandle(process)
 
     def title(self, hwnd: int) -> str:
         title = ctypes.create_unicode_buffer(4096)

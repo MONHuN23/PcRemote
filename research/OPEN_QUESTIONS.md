@@ -350,6 +350,8 @@ Five in-memory probes used the repository's existing mocks and synthetic data. T
 
 **Existing baseline.** On Windows with Python 3.12, `pytest -k "not test_real_" backend/tests/test_window_desk.py backend/tests/test_launcher.py backend/tests/test_sleep_timer.py` passed 174 tests with three live Windows cases deliberately deselected. The probes below are separate. No M9 implementation or release gate was tested.
 
+**Status, 31 December 2026 (M9.1).** All six are fixed scenes in [test_window_findings.py](../backend/tests/test_window_findings.py), written before the change, and W1 and W6 also on the phone in [WindowListTest.kt](../android/app/src/test/java/com/pcremote/client/WindowListTest.kt). **W3 and W5 are repaired.** W1, W2 and W4 still happen exactly as described and stand as strict expected failures; W6 is recorded as it behaves. They belong to M9.2 and M9.3.
+
 | ID and evidence | Reproduction or risk | Required outcome |
 |---|---|---|
 | **W1 · Apps destination can move another window.** Mock reproduced the focus race. | [DeskLink.place / onState](../android/app/src/main/java/com/pcremote/client/ui/windows/PcDesk.kt) compares icon key or name. [WindowService](../backend/src/pcremote/window_desk.py) resolves foreground again. With `MockWindows`, read Brave, reverse the fake front order, send the same display-only move to `mock-left`. VLC moved and the result was `ok`. Two Brave windows can also match the same icon. The current [Android test](../android/app/src/test/java/com/pcremote/client/MockupMatchTest.kt) changes the front app before the check. | B1–2. Test a switch **after** the check too. Bind the exact target or skip placement. Expire `bound` on a lost lookup so a later panel refresh cannot trigger a delayed move. Preserve intentional manual foreground moves. |
@@ -368,6 +370,21 @@ Five in-memory probes used the repository's existing mocks and synthetic data. T
 3. **Stale selection.** Close and reopen between listing and action. Change focus, nickname, layout, lock status, PIN, grant or connection. Try different sessions, same-process handle reuse, delayed results, mixed versions and a display trial. Require zero substitute actions. No titles on disallowed routes. Confirm the manual foreground shortcuts remain usable.
 4. **Reach.** Compare both paths in portrait at 320/360/412 dp, landscape, 1.5× and 2× text. Check 48 dp targets, TalkBack order, Back, X, rotation, no IME, drag release and Keep / Revert. Record taps, scrolls and mistakes. An ordinary favorite still takes one tap. A single match needs no intermediate picker.
 5. **Cost.** On the same build and runner compare a 60/120 Hz mock input trace alone and with repeated list opens, slow icon reads and one blocked worker. Record sample count, p50/p95 input dispatch delay, longest gap, list time to first text, bytes, queue peak and scan count. Check one scan per refresh, no scans in the background, partial indication on overflow and no delayed release or dropped movement. Investigate regressions before enabling periodic list refresh.
+
+<a id="r9-w-a"></a>
+
+**The window list (M9.1), hands-on, open.** Needs the new exe and the new APK. In the PcRemote window **Require PIN** is on. Open two windows of one approved program, one of a program that isn't approved, a Store app (Calculator) and one minimized window. Don't write down private titles.
+
+1. With **Permissions → List individual windows** off, open **Controls → Windows** on the phone. It is the page from before, with no **By display**.
+2. Leave the page open and turn the switch on. **Active** and **By display** appear within a second. Compare **By display** with the PC: every window once, under the right display, the two of one program as Window 1 and Window 2, and **In front** at the right one. Calculator is called Calculator, not “Windows app”.
+3. No titles yet. Turn **Show short window titles** on: they appear without another tap. Turn it off: they are gone.
+4. Move a window to another display, minimize one and close one. Tap **Refresh** after each. The others keep their place and number. The minimized one says **Last display** and the right display.
+5. Switch the TV off and on, or use a display profile. The groups follow by themselves. Note windows that Windows moves later than that.
+6. Lock the PC with the list open. The list is gone, and there is a new one after signing in. Do the same with the app in the background for a minute.
+7. If you can, let a program hang (“Not responding”). It is there once, and the list doesn't wait for it.
+8. Move the cursor in circles with one hand and tap **Refresh** again and again with the other. The cursor must not stutter. Note how long the list takes with your usual windows open.
+9. Turn on **Two phones** and look at the list on one phone while the other one moves the cursor. Both work.
+10. Over Tailscale, and with an old APK or exe on one side, the Windows page is as before.
 
 <a id="r9-t"></a>
 

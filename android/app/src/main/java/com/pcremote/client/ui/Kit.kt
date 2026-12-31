@@ -173,7 +173,8 @@ internal fun SwitchRow(name: String, detail: String, tag: String, checked: Boole
 
 /** One of a few, all in sight. The tag of a choice is [tag]_ and its name in lower case. */
 @Composable
-internal fun <T> Segments(options: List<Pair<String, T>>, chosen: T, tag: String, optionTag: (T) -> String, choose: (T) -> Unit) {
+internal fun <T> Segments(options: List<Pair<String, T>>, chosen: T, tag: String, optionTag: (T) -> String, choose: (T) -> Unit,
+    height: Dp = 46.dp) {
     Row(
         Modifier.fillMaxWidth().testTag(tag).background(SegmentSurface, RoundedCornerShape(15.dp)).padding(3.dp).selectableGroup(),
         Arrangement.spacedBy(2.dp),
@@ -181,7 +182,7 @@ internal fun <T> Segments(options: List<Pair<String, T>>, chosen: T, tag: String
         for ((label, option) in options) {
             val on = option == chosen
             Box(
-                Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(12.dp))
+                Modifier.weight(1f).heightIn(min = height).clip(RoundedCornerShape(12.dp))
                     .background(if (on) Selected else Color.Transparent)
                     .selectable(on, role = Role.Tab) { choose(option) }.testTag(optionTag(option)).padding(4.dp),
                 Alignment.Center,

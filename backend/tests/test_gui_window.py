@@ -65,6 +65,15 @@ class FakeActions:
         self.cfg.two_phones_enabled = enabled
         self.calls.append(("phones", enabled))
 
+    def set_window_list_enabled(self, enabled: bool) -> None:
+        self.cfg.window_list_enabled = enabled
+        self.cfg.window_titles_enabled &= enabled
+        self.calls.append(("windows", enabled))
+
+    def set_window_titles_enabled(self, enabled: bool) -> None:
+        self.cfg.window_titles_enabled = enabled
+        self.calls.append(("titles", enabled))
+
     def cancel_timer(self, timer_id: str, revision: int) -> None:
         self.calls.append(("cancel", (timer_id, revision)))
 
@@ -830,6 +839,39 @@ def test_two_phones_switch_and_status(root: Any) -> None:
     cfg.auth_enabled = True
     win._render_pin()
     assert switch.cget("state") == "normal" and switch.get() == 1
+
+
+def test_window_list_permissions(root: Any) -> None:
+    from pcremote import gui_window
+
+    cfg = ServerConfig(pin="1234")
+    actions = FakeActions(cfg)
+    win = gui_window.PcRemoteWindow(root, cfg, actions, on_hide=lambda: None,  # type: ignore[arg-type]
+                                    on_quit=lambda: None)
+    page = win.permissions
+    root.deiconify()
+    page.open()
+    root.update()
+    assert page.frame.winfo_ismapped() and not win.body.winfo_ismapped()
+    assert page.sw_list.get() == page.sw_titles.get() == 0 and "can't list" in page.summary.cget("text")
+    assert "outside the approved" in page.sw_list.detail.cget("text")
+    assert page.sw_titles.cget("state") == "disabled" and "List individual" in page.sw_titles.detail.cget("text")
+    page.sw_list.toggle()
+    assert page.sw_titles.cget("state") == "normal" and "private documents" in page.sw_titles.detail.cget("text")
+    assert "without titles" in page.summary.cget("text")
+    page.sw_titles.toggle()
+    assert "read their titles" in page.summary.cget("text")
+
+    cfg.auth_enabled = False  # needs the PIN; the choice itself is kept
+    win._render_pin()
+    assert page.sw_list.get() == page.sw_titles.get() == 0 and page.sw_list.cget("state") == "disabled"
+    assert "PIN" in page.sw_list.detail.cget("text") and "Closed" in page.summary.cget("text")
+    cfg.auth_enabled = True
+    win._render_pin()
+    assert page.sw_list.get() == page.sw_titles.get() == 1
+    page.sw_list.toggle()
+    assert page.sw_titles.get() == 0 and not cfg.window_titles_enabled
+    assert actions.calls == [("windows", True), ("titles", True), ("windows", False)]
 
 
 def test_sleep_timer_without_a_phone(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -3,17 +3,16 @@ from __future__ import annotations
 
 import ctypes
 import logging
-import ntpath
 import time
 from collections.abc import Callable
 from ctypes import wintypes
 from typing import Any
 
+from .app_match import is_frame
 from .display_backend import Rect
 from .win32_display import MONITORINFOEXW, RECT
-from .win32_launcher import FRAME_HOST, GWL_EXSTYLE, WS_EX_TOOLWINDOW
+from .win32_launcher import window_app_id
 from .win32_video import (
-    GW_OWNER,
     MONITOR_DEFAULTTONEAREST,
     WINDOWPLACEMENT,
     _window_api,
@@ -22,29 +21,26 @@ from .win32_video import (
     is_fullscreen,
     send_alt_key,
 )
-from .window_desk import DeskWindow
+from .win32_window_scan import GA_ROOTOWNER, Programs, class_name, is_app_window, scan, store_app_name
+from .window_desk import DeskWindow, Scan, WindowId
 
 log = logging.getLogger("pcremote.windows")
 
-GA_ROOTOWNER = 3
 SW_SHOWNORMAL, SW_SHOWMAXIMIZED = 1, 3
 WPF_ASYNCWINDOWPLACEMENT = 0x4
 SWP_NOZORDER, SWP_NOACTIVATE, SWP_ASYNCWINDOWPOS = 0x4, 0x10, 0x4000
-DWMWA_CLOAKED = 14
 ARRIVE_WAIT_S = 1.2
-SHELL_CLASSES = frozenset({  # the desktop, taskbars, Start, the Alt+Tab view
-    "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "XamlExplorerHostIslandWindow",
-    "MultitaskingViewFrame", "ForegroundStaging"})
 
 
 class Win32Windows:
     """``window_desk.WindowDesk``. The arguments replace Windows in tests."""
 
     def __init__(self, describe: Callable[[str], str], *, api: Any = None, dwm: Any = None,
-                 sleep: Callable[[float], None] = time.sleep) -> None:
+                 sleep: Callable[[float], None] = time.sleep, app_id: Callable[[int], str | None] = window_app_id,
+                 store_name: Callable[[str], str] = store_app_name) -> None:
         from .win32_dll import system_dll
 
-        self._describe = describe  # a program's path -> what it calls itself
+        self._programs = Programs(describe, app_id, store_name)  # describe: a path -> what the program calls itself
         self._api = api if api is not None else _window_api()
         self._dwm = dwm if dwm is not None else system_dll("dwmapi.dll")
         self._sleep = sleep
@@ -83,32 +79,18 @@ class Win32Windows:
         self._api.user32.EnumWindows(inspect, 0)
         return self._describe_window(found[0]) if found else None
 
+    def scan(self, seconds: float) -> Scan:
+        return scan(self._api, self._dwm, self._programs, seconds)
+
     def _is_app(self, hwnd: int) -> bool:
-        """A normal window of a program, as Alt+Tab would show it."""
-        user32 = self._api.user32
-        if (not user32.IsWindowVisible(hwnd) or user32.GetWindow(hwnd, GW_OWNER)
-                or user32.GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW
-                or not self._api.title(hwnd)):
-            return False
-        cloaked = ctypes.c_uint32()
-        if self._dwm.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(cloaked), 4) == 0 and cloaked.value:
-            return False
-        name = ctypes.create_unicode_buffer(256)
-        user32.GetClassNameW(hwnd, name, len(name))
-        return name.value not in SHELL_CLASSES
+        return is_app_window(hwnd, self._api, self._dwm)
 
     def _describe_window(self, hwnd: int) -> DeskWindow:
-        path = self._api.image_path(self._api.pid(hwnd))
-        if ntpath.basename(path).casefold() == FRAME_HOST:  # a Store app: its frame says only its name
-            return DeskWindow(hwnd, "", self._api.title(hwnd)[:64], self._screen(hwnd))
-        name = ""
-        if path:
-            try:
-                name = self._describe(path)
-            except OSError:
-                pass
-        return DeskWindow(hwnd, path, name[:64] or ntpath.splitext(ntpath.basename(path))[0] or "Unknown app",
-                          self._screen(hwnd))
+        thread, pid = self._api.thread(hwnd)
+        path, window = self._api.image_path(pid), WindowId(hwnd, pid, thread, self._api.started(pid), class_name(hwnd, self._api))
+        if is_frame(path):  # a Store app: the frame is no program that could be shown
+            return DeskWindow(hwnd, "", self._programs.store_name(self._programs.app_id(hwnd)), self._screen(hwnd), window)
+        return DeskWindow(hwnd, path, self._programs.name(path), self._screen(hwnd), window)
 
     def _screen(self, hwnd: int) -> Rect | None:
         info = _window_monitor_info(hwnd, self._api)

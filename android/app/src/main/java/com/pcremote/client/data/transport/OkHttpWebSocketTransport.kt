@@ -30,6 +30,7 @@ import com.pcremote.client.protocol.ServerMessage
 import com.pcremote.client.protocol.TimerAction
 import com.pcremote.client.protocol.TimerStateMessage
 import com.pcremote.client.protocol.TurnAckMessage
+import com.pcremote.client.protocol.WindowListMessage
 import com.pcremote.client.protocol.WindowsStateMessage
 import com.pcremote.client.protocol.bounded
 import com.pcremote.client.protocol.isAction
@@ -552,6 +553,7 @@ class OkHttpWebSocketTransport(
                             windows = msg.windows,
                             cursor = msg.cursor,
                             turns = msg.turns?.let { Turns(busy = it.state == TURN_BUSY) },
+                            windowList = msg.windowList,
                         )
                         startPingLocked(webSocket)
                     }
@@ -573,7 +575,7 @@ class OkHttpWebSocketTransport(
                     is ClipboardResultMessage, is FocusMessage, is MediaStateMessage,
                     is MediaTabsMessage, is DisplaysMessage, is PowerResultMessage, is LockStateMessage,
                     is TimerStateMessage, is AppsStateMessage, is AppResultMessage, is DisplaySetupMessage,
-                    is IconMessage, is CursorMessage, is WindowsStateMessage,
+                    is IconMessage, is CursorMessage, is WindowsStateMessage, is WindowListMessage,
                     is com.pcremote.client.protocol.DisplayChangePendingMessage -> Unit
                 }
                 _incomingMessages.tryEmit(gen to msg)

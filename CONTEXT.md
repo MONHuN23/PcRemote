@@ -202,6 +202,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    Optional `apps` *(M8.6, boolean)*: `true`: this phone may open the apps that the owner approved (§6.4 item 19). `false`: the PC can do it, but doesn't allow it now. Missing on older PCs, and over the remote route unless it is allowed there; clients then show no apps.
    Optional `display_setup` *(M8.7, only `true`)*: the PC lists connected displays that are off and keeps display profiles (§6.4 item 20). Missing on older PCs, over the remote route and when the PC can't do it; clients then show neither.
    Optional `windows` *(M8.9, only `true`)*: the PC says which window is in front and can move it to a display (§6.4 item 21). Optional `cursor` *(M8.9, only `true`)*: it can say where the cursor is. Both are missing on older PCs and over the remote route; clients then show neither.
+   Optional `window_list` *(M9.1, boolean)*: `true`: this phone may read the list of open windows (§6.4 item 23). `false`: the PC can do it, but doesn't allow it now. Missing on older PCs, over the remote route and when the PC can't do it; clients then show only what `windows` offers. It is a permission to look and nothing else: acting on a listed window will get a field of its own (M9.2), and no client may conclude it from this one.
    Optional `turns` *(M9.8)*, e.g. `{"state":"free","turn":7}`: this connection takes turns with another phone. Same fields as `control` (§6.5 item 13). Missing whenever the old takeover applies: older PCs, the switch or the PIN off, the remote route, no `share_id`.
    *(On wrong PIN: server delays 500 ms, sends `error` with `"code": "AUTH_FAILED"`, and closes with WebSocket code `4001` after 3 failed attempts or auth timeout. Wrong PINs are also counted across connections: an address that must wait gets the same code, a `message` with the remaining seconds, and `4001`, even for the right PIN.)*
 
@@ -490,7 +491,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
 
    * Send the first two only after `auth_ok.windows`, `cursor_watch` only after `auth_ok.cursor`. Over the remote route they are `UNAUTHORIZED`. `icon_get` works on every route that lists apps.
    * `window_move` moves the window in front to the display and keeps its size. With `from_display_id` it moves the topmost window of that display instead and brings it to the front. The phone names displays only, never a window.
-   * `key` comes from `apps_state` or `windows_state`: 1 to 64 lower-case hex digits. The same key always means the same picture, so ask once and keep it.
+   * `key` comes from `apps_state`, `windows_state` or `window_list`: 1 to 64 lower-case hex digits. The same key always means the same picture, so ask once and keep it. *(M9.1)* A phone only gets pictures whose key it was told on this connection; every other key is answered with `null`.
    * While `cursor_watch` is on, the PC sends `cursor`. Turn it off when nothing shows it. It ends with the session.
    * `request_id` is only echoed. After a lost answer send `windows_get`, never the move again.
    * Answers: `windows_state`, `icon` and `cursor` (§6.5 item 12).
@@ -513,13 +514,30 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    A wrong PIN never gets this far, so it can't disturb anyone. A phone that vanished without a goodbye keeps its place until the keepalive notices it (at most 25 s). Turning the switch or the PIN off leaves only the phone that had the last turn; the other one gets `4002`. A new PIN ends both with `4001`. Turning the switch on ends an older connection of a phone that could take turns with `1001` (`SETTINGS_CHANGED`), and it reconnects.
 
    **Whose turn it is.** Being connected is not controlling. While the turn is free, the first action takes it and is carried out once. The other phone's actions are then dropped: not queued, not answered, no error.
-   * *Actions*: every message that does something at the PC or reads its clipboard. *Not actions*: `ping`, `turn_ack`, `config`, `cursor_watch`, `get_displays`, `display_setup_get`, `timer_get`, `apps_get`, `windows_get`, `icon_get`, `media_session` with `query` or `list_tabs`, a `move` or `scroll` by zero, and the `up` of a button that this phone does not hold. These work for both phones at any time, and never take or prolong a turn.
+   * *Actions*: every message that does something at the PC or reads its clipboard. *Not actions*: `ping`, `turn_ack`, `config`, `cursor_watch`, `get_displays`, `display_setup_get`, `timer_get`, `apps_get`, `windows_get`, `window_list_get`, `icon_get`, `media_session` with `query` or `list_tabs`, a `move` or `scroll` by zero, and the `up` of a button that this phone does not hold. These work for both phones at any time, and never take or prolong a turn.
    * The turn ends 1.5 s after the last action, by the PC's clock. It lasts longer while the phone holds a mouse button, while the PC still works on one of its actions, and while its display change waits for an answer. A phone that holds a button and stops answering loses it after 3 s, as before.
    * If the phone disconnects, the PC first releases what it held and forgets its cursor lock, then the turn is free. The other phone leaving changes nothing.
    * Every new turn has a higher number. **`turn_ack`** is the phone's echo of each `control`, sent before anything else. An action counts only if the phone has acknowledged the last turn (or had it itself). So a message that was on its way while the other phone had the turn is dropped, also when the turn is free again.
    * `confirm_display_change` needs no turn. Only the phone that made the change may answer it (or the PC); one made in the PC's own window can be answered by both.
    * Sensitivity, keyboard mode, cursor lock, text fields (`focus`), answers and `request_id`s belong to one phone. `display_change_pending` and its result go to the phone that asked; the other one gets the new list. The sleep timer and its news belong to the PC and go to both.
    * The PC's own mouse and keyboard are never locked.
+
+23. **List of open windows (`window_list_get`)** *(M9.1; optional, backward compatible)*
+
+   ```json
+   {"type":"window_list_get","request_id":"l1"}
+   {"type":"window_list_get","request_id":"l2","display_id":"1a2b3-1102"}
+   {"type":"window_list_get","request_id":"l3","app_id":"k3f9a1"}
+   ```
+
+   * Send it only after `auth_ok.window_list`, `true` or `false`. It is read-only: it never brings a window forward, moves, starts or closes anything, and it needs no turn (item 22).
+   * **Who may.** The PC's switch `window_list_enabled` (default false) and the PIN are on, the phone logged in with the PIN over the home network, and this user is at the PC's own unlocked screen. All of it is checked for every request, and again after Windows was asked. Over the remote route the answer is `UNAUTHORIZED`. The list is not limited to the approved apps, and it gives no right to start one.
+   * **Titles** need a second switch, `window_titles_enabled` (default false). Turning the list off turns this one off, too.
+   * Without a filter: every window. With `display_id` (from `displays`): those on that display. With `app_id` (from `apps_state`): those of that approved app; an app that this phone may not open is `not_found`. At most one of the two; any other field is `INVALID_PAYLOAD`. The PC filters before it cuts a list that is too long.
+   * `request_id` is only echoed. The same id may come again: nothing happens twice, because nothing happens. While one list for this phone is still being made or sent, another request is answered with `busy`.
+   * Ask when the user opens or refreshes the list and when displays change, **never on a timer**: every request makes Windows go through all its windows. Forget the list when the connection ends, the app goes to the background, the PC is locked, or the PC says that it is no longer allowed. Never save it, or a title, anywhere.
+   * A phone that sent this message once on a connection also hears of later changes of the two switches. So one that was told `false` sends it once, to hear when it is allowed.
+   * Answer: `window_list` (§6.5 item 14).
 
 ### 6.5 Server -> Client Status & Error Messages
 
@@ -773,7 +791,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    {"type":"cursor","x":1204,"y":655}
    ```
 
-   * `window` is `null` when the desktop is in front or the PC can't tell. `name` is the program's, never the window's title. `display_id` and `icon_key` can be missing.
+   * `window` is `null` when the desktop is in front or the PC can't tell. `name` is the program's, never the window's title. `display_id` and `icon_key` can be missing. A Windows Store app has its registered name or “Windows app”: its caption isn't used, because it can be a document. *(M9.1)* `number`, only for a phone that may see the window list: as in item 14.
    * `result` only answers `window_move`: `"ok"` (read back: the window is there), `"no_window"`, `"not_found"` (no such display), `"busy"` or `"failed"`. Treat an unknown one as `failed`. `window` is what is in front afterwards.
    * `png` is base64, at most 48 KB decoded, or `null` when the PC has no such picture.
    * `cursor` is in the same virtual desktop pixels as `displays`. At most 30 a second, only when it changed, the first one at once.
@@ -787,6 +805,32 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * Answer each one with `turn_ack` at once. From `busy` on, send no actions, and give up everything that still waits for an answer: it was not carried out. After it, only a new touch or tap counts, never the rest of an old one.
    * If `turn` went up and the state isn't `yours`, the other phone was in control in between, even if this one never saw `busy`.
    * `busy` is a connected state. It is no reason to reconnect.
+
+14. **`window_list`** *(M9.1; optional, answers §6.4 item 23)*:
+
+   ```json
+   {
+     "type": "window_list", "request_id": "l1", "allowed": true, "result": "ok", "partial": false,
+     "windows": [
+       {"ref": "q7Zr0c9KpXw2", "name": "Brave", "number": 1, "display_id": "1a2b3-1100", "state": "maximized", "front": true,
+        "icon_key": "5b0c9e1f7a2d4c68", "title": "Harbour timelapse", "app_ids": ["k3f9a1"]},
+       {"ref": "Vb31mTq8sLd0", "name": "Spotify", "display_id": "1a2b3-1102", "state": "minimized"}
+     ]
+   }
+   ```
+
+   * `result`: `"ok"`; `"disabled"` (not allowed for this phone, and `allowed` is `false`); `"locked"` (nobody is at the PC's own unlocked screen); `"not_found"` (no such active display, or no such app for this phone); `"busy"`; `"failed"`. Treat an unknown one as `failed`. `windows` is empty unless it is `ok`. An empty list with `ok` and `partial: false` really means that there is no such window.
+   * `partial: true`: something may be missing or could not be checked. More windows than fit, the time was up, a program didn't say who it is, or Windows didn't say where the displays are. Say so instead of claiming that nothing is open.
+   * `ref` stands for exactly this window in exactly this answer: random, for this connection only, valid for 30 s and only until the next `window_list`. It says nothing about the window. In M9.1 nothing takes it yet.
+   * `name` is the program's, or the owner's own name for it if one approved app fits; never the caption. A Windows Store app is called by its registered name, or “Windows app”. At most 64 characters. `number` tells windows with the same `name` apart. It stays with its window as long as that is open, so there can be gaps; missing when there is nothing to tell apart.
+   * `display_id`: the active display that shows the window. Missing when that isn't certain, for example for a mirrored screen: show it as unknown, never as the main one. For a minimized window it is the display it was on.
+   * `state`: `"normal"`, `"maximized"`, `"minimized"` or `"fullscreen"` (borderless and as large as its display: a good guess). Treat an unknown one as `normal`. `front: true` on at most one.
+   * `title`: only with the PC's consent, at most 96 characters, without control and text direction characters. Missing also when there is none.
+   * `app_ids`: the approved apps that this phone may open and that this window belongs to. Missing when none does.
+   * `icon_key`: like in `apps_state`. The list never waits for a picture.
+   * At most 64 windows and 48 KiB (UTF-8) in one answer. The window in front is never the one that is left out. The order is stable: a window keeps its place among the others, wherever it is moved.
+   * **Without `request_id`** the PC reports a change of its switches: `result` is `null` and `windows` empty. Forget the list. `allowed` says whether a new one may be asked for.
+   * Left out on purpose: dialogs (they belong to their window), tool windows, windows of the desktop and the taskbar, hidden ones and those on another virtual desktop, and PcRemote's own.
 
 ### 6.6 Mock Backend & Independent Testing Strategy
 * **Backend `--dry-run` Mode:** `python -m pcremote --dry-run` runs the full UDP discovery + WebSocket server using `LoggingMockInputController` instead of `Win32InputController`, allowing automated integration tests and Android emulator testing on the developer's PC without hijacking the physical cursor.
@@ -873,6 +917,8 @@ PcRemote/
 ---
 
 ## 10. Current Project Status
+
+**M9.1 — A shared, read-only window list (31 December 2026).** With **List individual windows** on in the PC window's new **Permissions** page (off by default; needs the PIN), the phone's **Windows** page gets **Active** and **By display**: every open window under the display it is on, with a number for windows of the same program, its state and which one is in front. **Show short window titles** is a second switch, also off. What is missing or not certain is said, never guessed. It only reads: choosing, switching to and moving a listed window comes with M9.2. Additive wire changes: `auth_ok.window_list`, `window_list_get`, `window_list` and `windows_state.window.number` (§6.4 item 23, §6.5 item 14); `PROTOCOL_VERSION` stays 1. Not over Tailscale, not while the PC is locked. Also repaired: a Store app's caption no longer becomes its name (W3), an icon that fell out of the PC's memory is read again (W5), and a phone only gets icons it was told of. Needs the new exe and the new APK; with an older one the page is as before. Details: [window-list.md](docs/backend/window-list.md). Automated tests, rendered screens and a live dry run only; the [hands-on steps](research/OPEN_QUESTIONS.md#r9-w-a) are open.
 
 **M9.8 — Two phones taking turns (31 December 2026).** With **Two phones** on in the PC window (off by default; needs the PIN), two phones on the home network stay connected and the first action takes control. The other phone shows "The other phone is in control", keeps its own panels and **Disconnect**, and may act 1.5 s after the last action, with a fresh touch. A held button, a request still under way or a display trial keeps the turn. Late frames are dropped, a third phone is turned away, and each phone has its own sensitivity, cursor lock and answers. Additive wire changes: `auth.share_id`, `auth_ok.turns`, `control`, `turn_ack`, close code `4003` (§5.5, §6.4 item 22, §6.5 item 13); `PROTOCOL_VERSION` stays 1. With the switch off, an older app or the remote route everything works as before, with `4002`. Needs the new exe and the new APK. Details: [two-phones.md](docs/backend/two-phones.md). Automated tests, rendered screens and a live dry run with two clients only; the [hands-on steps](research/OPEN_QUESTIONS.md#r9-c-i) are open and 1.5 s is a trial value.
 

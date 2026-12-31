@@ -24,6 +24,7 @@ internal object Glyphs {
     val Keyboard = glyph("Keyboard", "M5 5.5h14a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5H5A2.5 2.5 0 0 1 2.5 16V8A2.5 2.5 0 0 1 5 5.5z" +
         "M6.5 9.5h.01M10 9.5h.01M13.5 9.5h.01M17.3 9.5h.01M6.5 12.5h.01M10 12.5h.01M13.5 12.5h.01M17.3 12.5h.01M9 15.5h6")
     val Displays = glyph("Displays", box(2f, 3f, 20f, 14f, 2f) + "M8 21h8M12 21v-4")
+    val Tv = glyph("TV", box(2f, 7f, 20f, 15f, 2f) + "M17 2l-5 5-5-5")
     val Media = glyph("Media", circle(12f, 12f, 9f), "M10 8.5v7l5.5-3.5z")
     val Video = glyph("Video", "M5 4.5h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2zM8 21h8",
         "M10.3 8.3v5.4l4.4-2.7z")
