@@ -1,5 +1,6 @@
 package com.pcremote.client
 
+import androidx.lifecycle.ViewModelStore
 import com.pcremote.client.data.AppSettings
 import com.pcremote.client.data.InMemorySettingsStore
 import com.pcremote.client.data.savedPcs
@@ -7,6 +8,7 @@ import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.OkHttpWebSocketTransport
 import com.pcremote.client.ui.RemoteViewModel
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.resetMain
@@ -23,7 +25,9 @@ class LiveForgetTest {
         assumeTrue(System.getProperty("pcremote.liveIntegration") == "true")
         val port = System.getProperty("pcremote.testPort")?.toInt() ?: 9876
         val pin = System.getProperty("pcremote.testPin")
-        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val executor = Executors.newSingleThreadExecutor()
+        val main = executor.asCoroutineDispatcher()
+        val owner = ViewModelStore()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         Dispatchers.setMain(main)
         try {
@@ -31,6 +35,7 @@ class LiveForgetTest {
                 val store = InMemorySettingsStore(AppSettings(lastHost = "127.0.0.1", lastPort = port, savedPin = pin))
                 val link = OkHttpWebSocketTransport(scope)
                 val vm = RemoteViewModel(link, store) { emptyList() }
+                owner.put("vm", vm)
                 suspend fun <T : ConnectionState> reach(type: Class<T>) = withTimeout(10_000) {
                     vm.uiState.first { type.isInstance(it.connectionState) }
                 }
@@ -54,9 +59,12 @@ class LiveForgetTest {
                 vm.disconnect()
             }
         } finally {
-            Dispatchers.resetMain()
+            // The ViewModel may still be busy with the last disconnect: it has to end before its main thread does.
+            runBlocking(main) { owner.clear() }
             scope.cancel()
             main.close()
+            executor.awaitTermination(5, TimeUnit.SECONDS)
+            Dispatchers.resetMain()
         }
     }
 }
