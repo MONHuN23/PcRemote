@@ -202,7 +202,8 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    Optional `apps` *(M8.6, boolean)*: `true`: this phone may open the apps that the owner approved (§6.4 item 19). `false`: the PC can do it, but doesn't allow it now. Missing on older PCs, and over the remote route unless it is allowed there; clients then show no apps.
    Optional `display_setup` *(M8.7, only `true`)*: the PC lists connected displays that are off and keeps display profiles (§6.4 item 20). Missing on older PCs, over the remote route and when the PC can't do it; clients then show neither.
    Optional `windows` *(M8.9, only `true`)*: the PC says which window is in front and can move it to a display (§6.4 item 21). Optional `cursor` *(M8.9, only `true`)*: it can say where the cursor is. Both are missing on older PCs and over the remote route; clients then show neither.
-   Optional `window_list` *(M9.1, boolean)*: `true`: this phone may read the list of open windows (§6.4 item 23). `false`: the PC can do it, but doesn't allow it now. Missing on older PCs, over the remote route and when the PC can't do it; clients then show only what `windows` offers. It is a permission to look and nothing else: acting on a listed window will get a field of its own (M9.2), and no client may conclude it from this one.
+   Optional `window_list` *(M9.1, boolean)*: `true`: this phone may read the list of open windows (§6.4 item 23). `false`: the PC can do it, but doesn't allow it now. Missing on older PCs, over the remote route and when the PC can't do it; clients then show only what `windows` offers. It is a permission to look and nothing else: acting on a listed window has a field of its own, and no client may conclude it from this one.
+   Optional `window_actions` *(M9.2, boolean)*: `true`: this phone may bring listed windows forward and move them (§6.4 item 24). `false`: the PC can do it, but doesn't allow it now. Missing on older PCs, over the remote route and when the PC can't do it. `window_list.can_act` reports later changes.
    Optional `turns` *(M9.8)*, e.g. `{"state":"free","turn":7}`: this connection takes turns with another phone. Same fields as `control` (§6.5 item 13). Missing whenever the old takeover applies: older PCs, the switch or the PIN off, the remote route, no `share_id`.
    *(On wrong PIN: server delays 500 ms, sends `error` with `"code": "AUTH_FAILED"`, and closes with WebSocket code `4001` after 3 failed attempts or auth timeout. Wrong PINs are also counted across connections: an address that must wait gets the same code, a `message` with the remaining seconds, and `4001`, even for the right PIN.)*
 
@@ -455,6 +456,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * Over the remote route it also needs `remote_launcher_enabled` and the entry's own **Allow over Tailscale**, both off by default. Entries without it are not listed there and are `stale`.
    * Changing what an entry starts gives it a new `id`. Old ones are never used again.
    * `request_id` as for the timer. The same request again gets the first answer and is not carried out twice, also after a reconnect. The same id with other content is `INVALID_PAYLOAD`.
+   * *(M9.2, only after `auth_ok.window_actions`)* `"start": false`: only bring its window forward. If it has none the result is `closed` and nothing is started. `"display_id"`: afterwards move exactly that window to this display; needs `auth_ok.window_actions: true`. Both are optional and left out otherwise.
    * After a lost answer clients send `apps_get` only, never the launch again. Nothing starts by itself after a reconnect or wake-up.
    * Answers: `apps_state` and `app_result` (§6.5 item 10).
 
@@ -533,11 +535,26 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * Send it only after `auth_ok.window_list`, `true` or `false`. It is read-only: it never brings a window forward, moves, starts or closes anything, and it needs no turn (item 22).
    * **Who may.** The PC's switch `window_list_enabled` (default false) and the PIN are on, the phone logged in with the PIN over the home network, and this user is at the PC's own unlocked screen. All of it is checked for every request, and again after Windows was asked. Over the remote route the answer is `UNAUTHORIZED`. The list is not limited to the approved apps, and it gives no right to start one.
    * **Titles** need a second switch, `window_titles_enabled` (default false). Turning the list off turns this one off, too.
-   * Without a filter: every window. With `display_id` (from `displays`): those on that display. With `app_id` (from `apps_state`): those of that approved app; an app that this phone may not open is `not_found`. At most one of the two; any other field is `INVALID_PAYLOAD`. The PC filters before it cuts a list that is too long.
+   * Without a filter: every window. With `display_id` (from `displays`): those on that display. With `app_id` (from `apps_state`): those of that approved app; an app that this phone may not open is `not_found`. At most one of the filters; any other field is `INVALID_PAYLOAD`. The PC filters before it cuts a list that is too long.
+   * *(M9.2)* With `ref`, only after `auth_ok.window_actions`: look at one listed window again. The answer has that window with a new `ref`, no window if it is gone, or `not_found` for a `ref` that the PC no longer knows. A `ref` that was used for an action, or that belongs to the list before the last one, still serves for this and for nothing else.
    * `request_id` is only echoed. The same id may come again: nothing happens twice, because nothing happens. While one list for this phone is still being made or sent, another request is answered with `busy`.
    * Ask when the user opens or refreshes the list and when displays change, **never on a timer**: every request makes Windows go through all its windows. Forget the list when the connection ends, the app goes to the background, the PC is locked, or the PC says that it is no longer allowed. Never save it, or a title, anywhere.
    * A phone that sent this message once on a connection also hears of later changes of the two switches. So one that was told `false` sends it once, to hear when it is allowed.
    * Answer: `window_list` (§6.5 item 14).
+
+24. **Act on one listed window (`window_action`)** *(M9.2; optional, backward compatible)*
+
+   ```json
+   {"type":"window_action","request_id":"x1","ref":"q7Zk2v0d","action":"focus"}
+   {"type":"window_action","request_id":"x2","ref":"q7Zk2v0d","action":"move","display_id":"1a2b3-1102"}
+   ```
+
+   * Send it only after `auth_ok.window_actions` and only what the window's `actions` offer. `focus` restores a minimized window and brings it to the front. `move` keeps its size and state and doesn't bring it to the front. `display_id` belongs to `move` and is required there. Any other field is `INVALID_PAYLOAD`.
+   * **Who may.** As for the list (item 23), plus the PC's switch `window_actions_enabled` (default false). It is an action (item 22), so it needs the turn. Over the remote route the answer is `UNAUTHORIZED`.
+   * `ref` comes from the last `window_list`. It is good for one action, for 30 s and until the next list. The PC compares the window again before each step and never takes another one instead.
+   * One change of windows at a time for the whole PC, `app_launch` and `window_move` included. Meanwhile, during a display trial and while a video becomes fullscreen the result is `busy`.
+   * The same request again gets the first answer and is carried out once. The same `request_id` with other content is `INVALID_PAYLOAD`. After a lost answer send `window_list_get` with the `ref`, never the action again.
+   * Answer: `window_result` (§6.5 item 15).
 
 ### 6.5 Server -> Client Status & Error Messages
 
@@ -728,7 +745,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    ```
 
    * `apps_state` answers `apps_get`. Without `request_id` the PC reports a change of the list or the permission, only to a session that has sent `apps_get` or `app_launch`. `allowed: false` comes with an empty list.
-   * `apps`: what this phone may open on this route, in the owner's order. Paths, parameters and window titles are never sent. `icon`: `browser`, `player`, `calculator`, `sound`, `editor` or `app`; treat an unknown one as `app`. `pin`: the owner allows it among the phone's favorites. `running`: it has a window now; missing when the PC didn't look or can't tell.
+   * `apps`: what this phone may open on this route, in the owner's order. Paths, parameters and window titles are never sent. `icon`: `browser`, `player`, `calculator`, `sound`, `editor` or `app`; treat an unknown one as `app`. `pin`: the owner allows it among the phone's favorites. `running`: it has a window now; missing when the PC didn't look or can't tell. *(M9.2)* `can_switch: true`: `start: false` works for it.
    * `app_result.result`:
 
      | `result` | Meaning |
@@ -747,6 +764,8 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
      | `busy` | Another launch, a display change or a fullscreen switch is under way. |
      | `failed` | Windows refused. |
      | `unverified` | No answer from Windows in time. It may still open. |
+
+     *(M9.2)* `closed`: it has no window any more, and `start: false` was sent. Nothing was started. `placed`, only after a `display_id`: how the move ended, with the results of item 15.
 
      The answer can take up to 12 s. Treat an unknown result as `failed`.
 
@@ -821,16 +840,26 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
 
    * `result`: `"ok"`; `"disabled"` (not allowed for this phone, and `allowed` is `false`); `"locked"` (nobody is at the PC's own unlocked screen); `"not_found"` (no such active display, or no such app for this phone); `"busy"`; `"failed"`. Treat an unknown one as `failed`. `windows` is empty unless it is `ok`. An empty list with `ok` and `partial: false` really means that there is no such window.
    * `partial: true`: something may be missing or could not be checked. More windows than fit, the time was up, a program didn't say who it is, or Windows didn't say where the displays are. Say so instead of claiming that nothing is open.
-   * `ref` stands for exactly this window in exactly this answer: random, for this connection only, valid for 30 s and only until the next `window_list`. It says nothing about the window. In M9.1 nothing takes it yet.
+   * `ref` stands for exactly this window in exactly this answer: random, for this connection only, valid for 30 s and only until the next `window_list`. It says nothing about the window. It is good for one `window_action`.
    * `name` is the program's, or the owner's own name for it if one approved app fits; never the caption. A Windows Store app is called by its registered name, or “Windows app”. At most 64 characters. `number` tells windows with the same `name` apart. It stays with its window as long as that is open, so there can be gaps; missing when there is nothing to tell apart.
    * `display_id`: the active display that shows the window. Missing when that isn't certain, for example for a mirrored screen: show it as unknown, never as the main one. For a minimized window it is the display it was on.
    * `state`: `"normal"`, `"maximized"`, `"minimized"` or `"fullscreen"` (borderless and as large as its display: a good guess). Treat an unknown one as `normal`. `front: true` on at most one.
    * `title`: only with the PC's consent, at most 96 characters, without control and text direction characters. Missing also when there is none.
    * `app_ids`: the approved apps that this phone may open and that this window belongs to. Missing when none does.
+   * *(M9.2)* `can_act: true` on the message: this phone may act on listed windows now. Missing otherwise. `actions` on a window: what the PC offers for it, `"focus"` and `"move"`. Missing when nothing. Ignore an unknown one.
    * `icon_key`: like in `apps_state`. The list never waits for a picture.
    * At most 64 windows and 48 KiB (UTF-8) in one answer. The window in front is never the one that is left out. The order is stable: a window keeps its place among the others, wherever it is moved.
    * **Without `request_id`** the PC reports a change of its switches: `result` is `null` and `windows` empty. Forget the list. `allowed` says whether a new one may be asked for.
    * Left out on purpose: dialogs (they belong to their window), tool windows, windows of the desktop and the taskbar, hidden ones and those on another virtual desktop, and PcRemote's own.
+
+15. **`window_result`** *(M9.2; answers §6.4 item 24)*:
+
+   ```json
+   {"type":"window_result","request_id":"x2","result":"ok","window":{"ref":"m3Xw81hs","name":"Brave","number":2,"display_id":"1a2b3-1102","state":"normal","actions":["focus","move"]}}
+   ```
+
+   * `window` is the window as it is afterwards, like in item 14, with a new `ref`. Missing when the PC can't or may not say.
+   * `result`: `ok` (read back), `denied` (Windows didn't let it come forward), `failed`, `gone` (the window was closed), `expired` (choose it again), `unavailable` (not possible for this window as it is now), `not_found` (no such display), `busy`, `locked`, `disabled`, `unverified` (no answer from Windows in time; it may still happen). Treat an unknown one as `failed`.
 
 ### 6.6 Mock Backend & Independent Testing Strategy
 * **Backend `--dry-run` Mode:** `python -m pcremote --dry-run` runs the full UDP discovery + WebSocket server using `LoggingMockInputController` instead of `Win32InputController`, allowing automated integration tests and Android emulator testing on the developer's PC without hijacking the physical cursor.
@@ -917,6 +946,8 @@ PcRemote/
 ---
 
 ## 10. Current Project Status
+
+**M9.2 — Select, switch to and move one window (31 December 2026).** With the new switch **Manage individual windows** on (off by default; needs the list and the PIN), a row in **Windows** opens the window's details: bring it to the front, or move it to a display without bringing it forward. In **Apps** a running app has two targets: the row switches to it and never starts it again, the button with the number of windows opens the details or a picker. An app's destination display now moves exactly the window that the PC brought forward (W1). Also repaired: a late step after the session is gone (W2), a maximized window that wasn't maximized again after a move (W4 in part), and a closed app that a tap on its running row started again (W6). One change of windows at a time, checked before every step, read back, never repeated. Minimized and fullscreen windows can only be brought forward; moving them, size and close are M9.3. Additive wire changes: `auth_ok.window_actions`, `window_action`, `window_result`, `window_list_get.ref`, `window_list.can_act`, `actions`, and `start`, `display_id`, `closed`, `placed`, `can_switch` for apps; `PROTOCOL_VERSION` stays 1. Needs the new exe and the new APK. Details: [window-actions.md](docs/backend/window-actions.md). Automated tests, rendered screens and a live dry run only; the [hands-on steps](research/OPEN_QUESTIONS.md#r9-w-b) are open.
 
 **M9.1 — A shared, read-only window list (31 December 2026).** With **List individual windows** on in the PC window's new **Permissions** page (off by default; needs the PIN), the phone's **Windows** page gets **Active** and **By display**: every open window under the display it is on, with a number for windows of the same program, its state and which one is in front. **Show short window titles** is a second switch, also off. What is missing or not certain is said, never guessed. It only reads: choosing, switching to and moving a listed window comes with M9.2. Additive wire changes: `auth_ok.window_list`, `window_list_get`, `window_list` and `windows_state.window.number` (§6.4 item 23, §6.5 item 14); `PROTOCOL_VERSION` stays 1. Not over Tailscale, not while the PC is locked. Also repaired: a Store app's caption no longer becomes its name (W3), an icon that fell out of the PC's memory is read again (W5), and a phone only gets icons it was told of. Needs the new exe and the new APK; with an older one the page is as before. Details: [window-list.md](docs/backend/window-list.md). Automated tests, rendered screens and a live dry run only; the [hands-on steps](research/OPEN_QUESTIONS.md#r9-w-a) are open.
 

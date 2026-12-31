@@ -37,6 +37,7 @@ All of these, checked for every message and again right before Windows is asked:
 ## One launch
 
 1. Look for windows of that program by its full path. Exactly one: restore it and bring it forward. More than one, or unclear: `multiple`, and nothing happens. A background process without a window doesn't count.
+   With `start: false` the launcher stops here: no window is `closed`. With a `display_id` it then moves exactly this window (M9.2, [window-actions.md](window-actions.md#apps)).
 2. No window: check the file, its identity and the folder again, then start it once with `shell=False`, a fixed program name and separate arguments. PcRemote's own DLL folder and variables are not passed on.
 3. Wait up to 6 s for its window. None yet is `started`, and the same entry isn't started again for 15 s.
 

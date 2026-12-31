@@ -52,6 +52,7 @@ com.pcremote.client/
     ├── media/MediaSheet.kt
     ├── windows/WindowsPanel.kt      # The window in front, and moving it (M8.9)
     ├── windows/WindowList.kt        # The list of open windows from the PC (M9.1), drawn by WindowGroups.kt
+    ├── windows/WindowPick.kt        # The chosen window and its actions (M9.2), drawn by WindowDetails.kt
     ├── display/DisplaySheet.kt
     ├── display/ProfilesSheet.kt     # Display profiles and displays that are off (M8.7)
     ├── connection/SettingsSheet.kt

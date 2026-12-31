@@ -2,7 +2,7 @@
 
 `window_list.py` (who may see it, and one answer), `win32_window_scan.py` (one pass over Windows' windows), `app_match.py` (which approved app a window belongs to), `gui_permissions.py` (the two switches), with `window_desk.py` and `server.py` around them. The wire is in [CONTEXT.md](../../CONTEXT.md) §6.3 (`window_list`), §6.4 item 23 and §6.5 item 14. The phone's side: [keyboard-and-ui.md](../frontend/keyboard-and-ui.md#window-list-m91).
 
-It is **only for looking**. One format serves every view: all windows, those of one display (`display_id`) or those of one approved app (`app_id`). Acting on a listed window is M9.2.
+It is **only for looking**. One format serves every view: all windows, those of one display (`display_id`) or those of one approved app (`app_id`). Acting on a listed window: [window-actions.md](window-actions.md).
 
 ## Who may see it
 
@@ -27,13 +27,6 @@ The window keeps its place and its number for as long as it is open (`Numbers`),
 **Displays.** By the monitor's exact rectangle, and only if exactly one display has it. Mirrored screens have the same one, so such a window has no `display_id`. For a minimized window it is the display it would come back to.
 
 **Apps.** `app_match.belongs()` goes by the full path, never by name, icon or caption, and is the same rule that opening an app uses. Only a VS Code project is also told by its caption, and a Store app by its registration. When Windows doesn't say, the answer to `app_id` is `partial`.
-
-## For M9.2
-
-* `phone.refs.find(ref)` gives the `WindowId` (handle, process, thread, process start, window class) or `None`: never told, replaced by a later answer, older than 30 s, locked, or a switch changed. There is no second best: never act on the window in front instead.
-* Compare the whole `WindowId` again before every step. Windows gives a handle to another window as soon as the first one is gone.
-* The right to act needs its own switch, its own field in `auth_ok` and its own check. The mockup's third switch, **Manage individual windows**, goes between the two in `gui_permissions.py`.
-* W1, W2, W4 and W6 stand in `test_window_findings.py` as strict `xfail`s and in `WindowListTest.kt` as known issues. Both fail as soon as one is repaired, so that they are turned into plain tests.
 
 ## Icons
 
