@@ -34,7 +34,7 @@ class PermissionsPage(SubPage):
             content, "apps", "List individual windows", LIST, self._list_on,
             lambda on: self._apply(window.actions.set_window_list_enabled, on))
         self.sw_actions = window._switch_row(
-            content, "layers", "Manage individual windows", ACTIONS, self._actions_on,
+            content, "app", "Manage individual windows", ACTIONS, self._actions_on,
             lambda on: self._apply(window.actions.set_window_actions_enabled, on))
         self.sw_titles = window._switch_row(
             content, "info", "Show short window titles", TITLES, self._titles_on,

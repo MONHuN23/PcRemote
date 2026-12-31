@@ -85,7 +85,7 @@ internal fun AppWindows(list: WindowListUiState, app: AppInfo?, displays: Displa
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
             Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
-                Text(app?.name.orEmpty(), Modifier.semantics { heading() }, style = CardTitle)
+                Text(app?.name.orEmpty(), Modifier.semantics { heading() }, style = CardTitle.copy(fontSize = 17.sp, lineHeight = 22.sp))
                 Text("Choose a window", Modifier.padding(top = 2.dp), TextSecondary, style = Detail)
             }
             RefreshWindows(onRefresh)

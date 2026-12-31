@@ -1,6 +1,5 @@
 package com.pcremote.client.ui.windows
 
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -28,8 +27,7 @@ internal fun WindowDetails(
         if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
     val place = displays.numbered(window.displayId)
-    OutlineCard(Modifier.testTag("window_details").then(if (window.front) Modifier.border(1.dp, FrontEdge, cardShape) else Modifier)
-        .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+    OutlineCard(Modifier.testTag("window_details").semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(if (narrowScreen) 9.dp else 13.dp), Alignment.CenterVertically) {
             WindowIdentity(window, place ?: UNKNOWN_DISPLAY)
         }

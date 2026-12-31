@@ -66,6 +66,8 @@ import com.pcremote.client.protocol.IconGetMessage
 import com.pcremote.client.protocol.IconMessage
 import com.pcremote.client.protocol.WindowMoveMessage
 import com.pcremote.client.protocol.ListedWindow
+import com.pcremote.client.protocol.WindowActionMessage
+import com.pcremote.client.protocol.WindowResultMessage
 import com.pcremote.client.protocol.WindowListGetMessage
 import com.pcremote.client.protocol.WindowListMessage
 import com.pcremote.client.protocol.WindowsGetMessage
@@ -335,6 +337,7 @@ class LiveBackendIntegrationTest {
             } else {
                 assertEquals("disabled" to emptyList<ListedWindow>(), open.result to open.windows)
             }
+            windowActions(transport, connected, tv.id)
             val place = askFor(CursorMessage::class, CursorWatchMessage(true))
             val pushed = askFor(CursorMessage::class, MoveMessage(200f, 0f, 16))
             assertTrue("$place -> $pushed", pushed.x != place.x)
@@ -441,36 +444,7 @@ class LiveBackendIntegrationTest {
                 assertEquals("ok", timerReply("t6", TimerSetMessage("t6", TimerAction.SLEEP, 1)).result)
                 assertEquals("sleep", done.await().last!!.action)
             }
-            // Approved apps: need a PIN, "launcher_enabled": true and one approved app. The dry run starts nothing.
-            suspend fun appsReply(id: String): AppsStateMessage {
-                val reply = async(start = CoroutineStart.UNDISPATCHED) {
-                    withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<AppsStateMessage>().first { it.requestId == id } }
-                }
-                assertTrue(transport.send(AppsGetMessage(id)))
-                return reply.await()
-            }
-            suspend fun launchReply(id: String, app: String): String {
-                val reply = async(start = CoroutineStart.UNDISPATCHED) {
-                    withTimeout(15_000L) { transport.incomingMessages.filterIsInstance<AppResultMessage>().first { it.requestId == id } }
-                }
-                assertTrue(transport.send(AppLaunchMessage(id, app)))
-                return reply.await().also { assertEquals(app, it.id) }.result
-            }
-            val offered = appsReply("a1")
-            assertEquals(pin != null, connected.apps)
-            assertEquals(pin != null, offered.allowed)
-            if (pin == null) {
-                assertTrue(offered.apps.isEmpty())
-                assertEquals("disabled", launchReply("a2", "anything"))
-            } else {
-                val app = offered.apps.first()
-                assertEquals(false, app.running)
-                assertEquals("opened", launchReply("a2", app.id))
-                assertEquals(true, appsReply("a3").apps.first().running)
-                assertEquals("focused", launchReply("a4", app.id))
-                assertEquals("opened", launchReply("a2", app.id)) // the same request is not done again
-                assertEquals("stale", launchReply("a5", "removed"))
-            }
+            approvedApps(transport, connected, pin, tv.id)
             // Power menu: the dry run only notes the command, and says that the PC is locked.
             assertEquals(PowerAction.entries, connected.power)
             val lockState = async(start = CoroutineStart.UNDISPATCHED) {
@@ -493,6 +467,72 @@ class LiveBackendIntegrationTest {
         } finally {
             transport.disconnect()
             transportScope.cancel()
+        }
+    }
+
+    /** Approved apps: need a PIN, "launcher_enabled": true and one approved app. The dry run starts nothing. */
+    private suspend fun approvedApps(transport: OkHttpWebSocketTransport, connected: ConnectionState.Connected, pin: String?, tv: String) = coroutineScope {
+        suspend fun appsReply(id: String): AppsStateMessage {
+            val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(5_000L) { transport.incomingMessages.filterIsInstance<AppsStateMessage>().first { it.requestId == id } }
+            }
+            assertTrue(transport.send(AppsGetMessage(id)))
+            return reply.await()
+        }
+        suspend fun launchReply(id: String, app: String, start: Boolean = true, display: String? = null): String {
+            val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(15_000L) { transport.incomingMessages.filterIsInstance<AppResultMessage>().first { it.requestId == id } }
+            }
+            assertTrue(transport.send(AppLaunchMessage(id, app, start, display)))
+            return reply.await().also {
+                assertEquals(app, it.id)
+                if (display != null) assertEquals("ok".takeIf { connected.windowActions == true } ?: "disabled", it.placed)
+            }.result
+        }
+        val offered = appsReply("a1")
+        assertEquals(pin != null, connected.apps)
+        assertEquals(pin != null, offered.allowed)
+        if (pin == null) {
+            assertTrue(offered.apps.isEmpty())
+            assertEquals("disabled", launchReply("a2", "anything"))
+        } else {
+            val app = offered.apps.first()
+            assertEquals(false, app.running)
+            assertEquals("closed", launchReply("a0", app.id, start = false))
+            assertEquals("opened", launchReply("a2", app.id))
+            assertEquals("focused", launchReply("a6", app.id, start = false, display = tv))
+            assertEquals(true, appsReply("a3").apps.first().running)
+            assertEquals("focused", launchReply("a4", app.id))
+            assertEquals("opened", launchReply("a2", app.id)) // the same request is not done again
+            assertEquals("stale", launchReply("a5", "removed"))
+        }
+    }
+
+    /** One of the listed windows, by its ref: moved without focus, brought forward, and never a second time by the same ref. */
+    private suspend fun windowActions(transport: OkHttpWebSocketTransport, connected: ConnectionState.Connected, tv: String) = coroutineScope {
+        suspend fun <T : ServerMessage> askFor(type: KClass<T>, command: ClientMessage): T {
+            val reply = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(5_000L) { transport.incomingMessages.filterIsInstance(type).first() }
+            }
+            assertTrue(transport.send(command))
+            return reply.await()
+        }
+        val open = askFor(WindowListMessage::class, WindowListGetMessage("b0"))
+        assertEquals(connected.windowActions, open.canAct)
+        if (open.canAct) {
+            val second = askFor(WindowListMessage::class, WindowListGetMessage("b1")).windows.first { it.name == "Brave" && !it.front && "move" in it.actions }
+            val looked = askFor(WindowListMessage::class, WindowListGetMessage("b2", ref = second.ref)).windows.single()
+            val moved = askFor(WindowResultMessage::class, WindowActionMessage("b3", looked.ref, "move", tv))
+            assertEquals(Triple("ok", tv, false), Triple(moved.result, moved.window!!.displayId, moved.window!!.front))
+            assertEquals(second.number, moved.window!!.number)
+            assertEquals("expired", askFor(WindowResultMessage::class, WindowActionMessage("b4", looked.ref, "focus")).result)
+            val shown = askFor(WindowResultMessage::class, WindowActionMessage("b5", moved.window!!.ref, "focus"))
+            assertEquals("ok" to true, shown.result to shown.window!!.front)
+            assertEquals(shown, askFor(WindowResultMessage::class, WindowActionMessage("b5", moved.window!!.ref, "focus")))
+            val back = askFor(WindowResultMessage::class, WindowActionMessage("b6", shown.window!!.ref, "move", second.displayId))
+            assertEquals("ok" to second.displayId, back.result to back.window!!.displayId)
+        } else {
+            assertEquals("disabled", askFor(WindowResultMessage::class, WindowActionMessage("b3", "anything", "focus")).result)
         }
     }
 
