@@ -65,3 +65,4 @@ python -m pcremote --no-pin
   1. Update its status in `IMPLEMENTATION_PLAN.md` and `CONTEXT.md` §10.
   2. If a module name, public function signature, config key, or dependency changes, update the matching `docs/backend/<area>.md` file in the same turn.
 * Keep modules small (~100–250 lines), typed (`from __future__ import annotations`), and free of 1-to-1 wrapper classes.
+* **Linux CI & release safety (see [AGENTS.md](AGENTS.md) §10):** Guard all Windows-only imports/symbols (`ctypes.WINFUNCTYPE`, `ctypes.windll`, `winreg`, `winrt.*`) so `backend/` imports and passes tests on Ubuntu CI runners. Release builds are driven by `v*` tags and must preserve `make_version_info.py` PE metadata, `PcRemote.exe` + `PcRemote.exe.sha256` naming, and hash-pinned `requirements-build.txt`.
