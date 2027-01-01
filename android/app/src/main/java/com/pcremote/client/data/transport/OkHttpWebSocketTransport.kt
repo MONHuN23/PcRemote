@@ -109,6 +109,7 @@ class OkHttpWebSocketTransport(
     /** The attempt [resume] goes on with; null = not paused. */
     private var pausedAttempt: Int? = null
     private var pausedMaxAttempts: Int = MAX_ATTEMPTS
+    private var restartDueMs: Long? = null
     private var reconnectJob: Job? = null
     /** Ends an attempt that the PC doesn't answer. */
     private var deadlineJob: Job? = null
@@ -159,6 +160,7 @@ class OkHttpWebSocketTransport(
             reconnectHalted = false
             pausedAttempt = null
             pausedMaxAttempts = MAX_ATTEMPTS
+            restartDueMs = null
             attempt = firstAttempt
             currentMaxAttempts = maxAttempts
             currentHostname = null
@@ -231,7 +233,8 @@ class OkHttpWebSocketTransport(
         val port: Int
         val gen: Long
         synchronized(lock) {
-            if (manualDisconnect || !worthIt(_connectionState.value)) return
+            // Re-registering network callbacks on resume must not drain the reboot budget.
+            if (manualDisconnect || restartDueMs != null || !worthIt(_connectionState.value)) return
             reconnectHalted = false
             host = targetHost ?: return
             port = targetPort
@@ -255,9 +258,11 @@ class OkHttpWebSocketTransport(
                 state is ConnectionState.RouteFailed && state.problem.retryable -> attempt to currentMaxAttempts
                 else -> return
             }
+            val due = restartDueMs
             stopLocked().also {
                 pausedAttempt = next
                 pausedMaxAttempts = max
+                restartDueMs = due
             }
         }
         close()
@@ -275,6 +280,18 @@ class OkHttpWebSocketTransport(
             host = targetHost ?: return
             if (next > max) {
                 _connectionState.value = ConnectionState.Unreachable
+                return
+            }
+            // A brief trip to another app must not spend a reboot attempt early.
+            val remaining = restartDueMs?.minus(clockMs()) ?: 0L
+            if (max == RESTART_MAX_ATTEMPTS && remaining > 0) {
+                manualDisconnect = false
+                reconnectHalted = false
+                attempt = next
+                currentMaxAttempts = max
+                val waiting = if (next == 1) ConnectionState.RestartWaiting
+                    else ConnectionState.Reconnecting(next, max)
+                waitForAttemptLocked(waiting, remaining)
                 return
             }
         }
@@ -324,6 +341,7 @@ class OkHttpWebSocketTransport(
         currentMaxAttempts = MAX_ATTEMPTS
         pausedAttempt = null
         pausedMaxAttempts = MAX_ATTEMPTS
+        restartDueMs = null
         clearExpectedPowerLocked()
         seenTimerState = false
         lastTimerOutcome = null
@@ -377,15 +395,20 @@ class OkHttpWebSocketTransport(
     }
 
     private fun scheduleRestartLocked() {
-        val host = targetHost ?: return
-        val port = targetPort
         if (reconnectJob?.isActive == true) return
         currentMaxAttempts = RESTART_MAX_ATTEMPTS
         attempt = 1
+        waitForAttemptLocked(ConnectionState.RestartWaiting, restartInitialDelayMs)
+    }
+
+    private fun waitForAttemptLocked(state: ConnectionState, delayMs: Long) {
+        val host = targetHost ?: return
+        val port = targetPort
         val scheduledGen = activeGen
-        _connectionState.value = ConnectionState.RestartWaiting
+        restartDueMs = if (currentMaxAttempts == RESTART_MAX_ATTEMPTS) clockMs() + delayMs else null
+        _connectionState.value = state
         reconnectJob = scope.launch(backoffDispatcher) {
-            delay(restartInitialDelayMs)
+            delay(delayMs)
             val nextGen = synchronized(lock) { beginAttemptLocked(scheduledGen) }
             if (nextGen != null) {
                 open(host, port, nextGen)
@@ -518,14 +541,13 @@ class OkHttpWebSocketTransport(
     private fun beginAttemptLocked(scheduledGen: Long): Long? {
         if (activeGen != scheduledGen || manualDisconnect || reconnectHalted) return null
         reconnectJob = null
+        restartDueMs = null
         activeGen += 1L
         _connectionState.value = ConnectionState.Connecting(attempt, currentMaxAttempts)
         return activeGen
     }
 
     private fun scheduleReconnectLocked() {
-        val host = targetHost ?: return
-        val port = targetPort
         if (reconnectJob?.isActive == true) return
 
         if (attempt >= currentMaxAttempts) {
@@ -535,7 +557,6 @@ class OkHttpWebSocketTransport(
             return
         }
         attempt += 1
-        val scheduledGen = activeGen
         val delays = if (currentMaxAttempts == RESTART_MAX_ATTEMPTS) restartBackoffDelaysMs else backoffDelaysMs
         val delayMs = if (delays.isEmpty()) {
             500L
@@ -544,14 +565,7 @@ class OkHttpWebSocketTransport(
             delays[rawIndex.coerceIn(0, delays.lastIndex)]
         }
 
-        _connectionState.value = ConnectionState.Reconnecting(attempt, currentMaxAttempts)
-        reconnectJob = scope.launch(backoffDispatcher) {
-            delay(delayMs)
-            val nextGen = synchronized(lock) { beginAttemptLocked(scheduledGen) }
-            if (nextGen != null) {
-                open(host, port, nextGen)
-            }
-        }
+        waitForAttemptLocked(ConnectionState.Reconnecting(attempt, currentMaxAttempts), delayMs)
     }
 
     private inner class TransportListener(

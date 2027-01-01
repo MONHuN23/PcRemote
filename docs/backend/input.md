@@ -1,7 +1,7 @@
 # Backend Input & Pointer Ballistics (`docs/backend/input.md`)
 
-> **Modules:** `input_backend.py` (M2.2 ✅), `win32_input.py` (mouse M2.2 ✅; keyboard M2.4 ✅; scroll/media M2.5 ✅), `win32_keys.py` (M2.4 ✅), `ballistics.py` (M2.3 ✅), optional `precision_uia.py`
-> **Milestones:** `M2.2`, `M2.3`, `M2.4`, `M2.5`, optional `M2.8`
+> **Modules:** `input_backend.py` (M2.2 ✅), `win32_input.py` (mouse M2.2 ✅; keyboard M2.4 ✅; scroll/media M2.5 ✅), `win32_keys.py` (M2.4 ✅), `ballistics.py` (M2.3 ✅)
+> **Milestones:** `M2.2`, `M2.3`, `M2.4`, `M2.5`. M2.8 was skipped.
 
 ---
 
@@ -16,7 +16,7 @@ Isolates Win32 `ctypes` calls so protocol, ballistics, and WebSocket tests never
 * `scroll(dx: float, dy: float) -> None`
 * `send_text(text: str) -> None`
 * `send_key(key: str, modifiers: list[str] | None = None) -> None`
-* `warp_cursor(x: int, y: int) -> None` (M5.2: absolute jump to a virtual-desktop pixel, e.g. a display centre)
+* `warp_cursor(x: int, y: int) -> bool` reports whether Windows accepted the absolute jump to a virtual-desktop pixel. Acceptance cannot guarantee the cursor stays there.
 * `set_cursor_lock(rect: tuple[int, int, int, int] | None) -> None` (M5.2: clamp every `move_cursor_pixels` into the rect; `release_all()` clears it; see [display.md](display.md))
 * `media_action(action: str) -> None`
 * `release_all() -> None` — Releases any currently held mouse buttons and retries key releases that Windows refused.
@@ -100,8 +100,6 @@ Pure math module (no Win32 imports). Converts physical Android finger movement `
 
 ---
 
-## 4. Optional UIA Gain Dampener (`precision_uia.py` — Off by Default)
+## 4. Precision assistance
 
-* **Do NOT implement unless user explicitly requests `M2.8`.**
-* Never snap cursor coordinates and never draw HWND highlight overlays.
-* If enabled (`"precision_assist_enabled": true`), runs on an isolated daemon STA thread (`CoInitialize`), queries `ElementFromPoint` at ≤ 10 Hz only when `v < 25 mm/s` using a single `IUIAutomationCacheRequest`, and exposes a lock-free `damp_factor = 0.55` only over small (`<= 40x40 logical px`) `Button`/`Hyperlink` controls (excluding `Edit`, `Document`, `Pane`, `Window`, `List`).
+The shipped assistance is the low-speed zone of `PointerBallistics`. It never examines, attracts or snaps to a target. M2.8 was skipped. The parser retains `precision_assist_enabled` for compatibility, but neither setting starts a worker. The server leaves `damp_factor` at 1. UI Automation used for keyboard focus and browser actions is separate.

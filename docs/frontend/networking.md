@@ -37,7 +37,7 @@
   * `4002` (session replaced) → transition to `ReplacedElsewhere`, **stop** auto-retry.
   * `4003` (two phones are connected) → transition to `TwoPhones`, **stop** auto-retry.
   * `1001` with `PC_SHUTTING_DOWN` / `PC_SLEEPING` / `PC_HIBERNATING` (captured in both `onClosing` and `onClosed` so abrupt TCP resets after the close frame still work), or a socket drop after an acknowledged `power_result: "ok"` (`shutdown` / `sleep`) or executing/accepted sleep timer → transition to `PowerOffline`, **suppress** automatic reconnection and UDP moved-PC discovery.
-  * `1001` with `PC_RESTARTING`, or a socket drop after an acknowledged `power_result: "ok"` (`restart`) → transition to `RestartWaiting` (15 s initial grace wait, then up to `RESTART_MAX_ATTEMPTS = 6` gentle bounded attempts at 10–20 s intervals; pauses cleanly in background and cancels immediately).
+  * `1001` with `PC_RESTARTING` or a drop after an acknowledged restart enters `RestartWaiting`. After 15 s, try up to six times with 10–20 s waits. Backgrounding stops the timer and retains the deadline. On resume the phone waits out any remaining time. Wi-Fi and VPN callbacks cannot shorten reboot waits. Cancel stops the cycle immediately.
   * Anything else (unexpected network/server loss, unacknowledged power commands, failed/cancelled/expired power transitions, normal `1001`) → the next of [three attempts](#three-attempts-m97). Never assumes the PC powered off solely from connection loss.
 * On reconnect success, pushes saved `sensitivity` via `ConfigMessage`.
 

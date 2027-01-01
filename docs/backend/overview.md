@@ -21,7 +21,6 @@ The Windows backend receives low-latency JSON commands from the Android client o
 | `customtkinter` + `pystray` + `Pillow` | Desktop window + tray (`--gui`, default for `PcRemote.exe`); see [desktop.md](desktop.md) | Optional extra (`[gui]`), bundled in the exe |
 | Python stdlib `ctypes` (CCD `QueryDisplayConfig`, `GetMonitorInfoW`) | Multi-monitor list, cursor jump/lock (M5.2); see [display.md](display.md) | Built-in |
 | PyWinRT (`winrt-runtime` 4.x + `winrt-Windows.Media.Control` & co.) | Browser/app media sessions (play/pause, ±15 s); see [media.md](media.md) | Optional extra (`[media]`, Windows only), bundled in the exe |
-| `comtypes` | Optional `M2.8` UIA gain dampener (off by default; recommended skip for MVP) | Optional extra (only if requested) |
 | `pytest`, `pytest-asyncio` | Automated unit & integration tests | Dev only |
 
 **Forbidden:** `pyautogui`, `pynput`, `fastapi`, `flask`, `django`, `sqlalchemy`, `zeroconf`, `pydantic`.
@@ -49,7 +48,6 @@ flowchart TD
     Server --> Ballistics["ballistics.py<br/>(3-zone mm/s curve)"]
     Server --> Mock
     Win32 -.implements.-> Mock
-    Ballistics -.optional lock-free read.-> UIA["precision_uia.py<br/>(optional M2.8)"]
 ```
 
 ---

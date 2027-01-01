@@ -99,13 +99,14 @@ Per Microsoft `MOUSEINPUT` documentation, calling `SendInput` with relative `MOU
 
 ### 5.2 Hybrid Split for Adaptive Pointer Sensitivity (3-Zone Ballistics)
 * **Android measures physical distance & hardware time:** Android converts raw touch pixels into physical **millimeters** (`dx_mm = dx_px / xdpi * 25.4`, `dy_mm = dy_px / ydpi * 25.4`) and computes `dt_ms` from hardware touch timestamps (`PointerInputChange.uptimeMillis`, not wall-clock arrival time), batching samples once per display frame (~8–16 ms, 60–120 Hz). This eliminates phone PPI differences and Wi-Fi packet-burst velocity distortion.
-* **Windows computes velocity gain & DPI scaling:** Windows computes instantaneous physical speed $v_{\text{raw}} = \frac{\sqrt{dx^2 + dy^2}}{dt / 1000}$ in **mm/s**, smooths it with a 3-sample EMA ($\alpha = 0.5$, reset if idle $> 80\text{ ms}$ or direction reverses $> 90^\circ$), and evaluates a $C^1$-continuous 3-zone gain curve (in base logical px/mm before multiplying by `dpi_scale * session_sensitivity`):
+* **Windows computes velocity gain and DPI scaling.** Windows computes instantaneous physical speed $v_{\text{raw}} = \frac{\sqrt{dx^2 + dy^2}}{dt / 1000}$ in **mm/s**, smooths it with an exponential moving average ($\alpha = 0.5$, reset when $dt \ge 80\text{ ms}$ or direction changes by $> 90^\circ$), and evaluates a continuous three-zone gain curve. The base gains below are in logical px/mm before applying display scale and session sensitivity.
   1. **Zone 1 — Micro-Precision ($v < 12\text{ mm/s}$):** Flat low gain $G_{\text{min}} = 1.2\text{ px/mm}$ for effortless sub-pixel targeting of tiny buttons.
   2. **Zone 2 — Smooth Browsing Ramp ($12 \le v < 140\text{ mm/s}$):**
      $$G(v) = G_{\text{min}} + (G_{\text{max}} - G_{\text{min}}) \cdot \left(\frac{v - 12}{140 - 12}\right)^{1.15}$$
-  3. **Zone 3 — Fast Traversal Ceiling ($v \ge 140\text{ mm/s}$):** Capped at $G_{\text{max}} = 14.0\text{ px/mm}$ so a 40 mm thumb flick crosses a 1080p/4K TV predictably without overshooting.
+  3. **Zone 3 — Fast traversal ceiling ($v \ge 140\text{ mm/s}$).** Capped at $G_{\text{max}} = 14.0\text{ px/mm}$. A 40 mm flick entirely at the ceiling gives 560 logical pixels at default sensitivity.
 
 ### 5.3 Critical Evaluation of UI Automation (UIA) Precision Assistance
+* **Shipped behavior.** M2.8 was skipped. `precision_assist_enabled` is reserved and has no effect. `PointerBallistics` uses finger speed only, with the low-gain zone for fine aiming. See the [precision measurements](docs/feature-refinement.md).
 * **Finding:** Calling `IUIAutomation::ElementFromPoint` against Chromium browsers (Chrome, Edge) triggers Chromium's Full Accessibility Mode (`AXMode`), forcing continuous DOM tree serialization and IPC flushing on dynamic pages like YouTube, while completely missing `<canvas>` and custom video player controls. Furthermore, cursor coordinate *snapping* creates frustrating gravity wells around adjacent links, tabs, and search fields, and topmost transparent HWND overlays flicker over fullscreen video.
 * **Decision:** **Do not implement cursor snapping or visual highlight overlays.** Zone 1 of the adaptive ballistics curve provides universal, zero-latency precision across all apps. If Phase 2 Milestone M2.8 (Optional Precision Assistance) is included, it must be **disabled by default (`"precision_assist_enabled": false`)**, execute strictly asynchronously on an isolated STA background thread at $\le 10\text{ Hz}$ only when $v < 25\text{ mm/s}$, and apply subtle **gain dampening** (`0.55x` sticky-target friction over small $\le 40\times 40\text{ logical px}$ buttons/links, excluding text inputs) rather than cursor warping.
 
@@ -219,7 +220,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
 
 1. **Relative Pointer Move (`move`)**
    * `dx`, `dy`: `float`, finger movement in **millimeters** (`+dx` = right, `+dy` = down).
-   * `dt`: `int`, elapsed hardware touch duration in **milliseconds** (clamped by server to `[1, 100]`).
+   * `dt`: `int`, elapsed hardware touch duration in **milliseconds** (clamped by server to `[1, 100]`). Once moving, include elapsed time from suppressed stationary frames on the same contact. A fresh contact starts its own clock.
    ```json
    {
      "type": "move",
@@ -327,7 +328,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
 
    * Controls an app's media session through Windows' System Media Transport Controls (the same list the Windows media flyout shows): the app itself plays/pauses/seeks, so a browser video stays in its tab, needs no fullscreen, no window focus and no keystrokes. A browser is **one** session that follows its most recently playing tab.
    * `action`: `"query" | "jump" | "play_pause" | "play" | "pause" | "next" | "previous" | "seek"`. When the server advertises `can_target_fullscreen: true`, `"toggle_fullscreen"` and `"exit_fullscreen"` are also available. They require an explicit session ID and use that exact player unless `follow_cursor` is true. Windows matches the selected media title and browser to a unique visible window, brings it forward on its current display and acts only while that same window is foreground. `exit_fullscreen` sends Esc. `toggle_fullscreen` sends Esc if the window is already fullscreen. Otherwise, in a Chromium browser, it presses the player’s own fullscreen button through UI Automation, or sends F if there is none, and checks the result (at most 6 s). In other browsers it sends F. The pointer may move onto the player for a moment to bring up its controls, then goes back. A background tab, ambiguous title or denied activation can prevent the action.
-   * `session`: optional string (`1..256` chars), an `id` from the last `media_state`; `null`/missing uses automatic routing as described above.
+   * `session`: optional string (`1..256` chars), an `id` from the last `media_state`. A missing or null ID uses automatic routing as described above. If an explicit playback ID disappears with `follow_cursor: false`, return `no_session`. The updated list may show another player without operating it.
    * `offset`: `float` seconds, required for `seek` (relative jump, non-zero, `|offset| <= 86400`, was 3600 before M7.11; `-15` = back 15 s), ignored otherwise.
    * Except for successful jumps, the server answers with `media_state` (§6.5 item 5), after a command ~0.35 s later so the new state is visible. A `query` arriving while another is still running is dropped. Android polls `query` (~1.5 s) while connected in the foreground to keep touchpad playback controls and the Media card current.
    ```json
@@ -362,7 +363,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * `id`: string (`1..128` chars) from the last `displays`, or `null` (only with `lock: false`: just unlock).
    * `jump`: `bool` (optional, default `true`; forced `false` when `id` is `null`): warp the cursor to the display's centre (absolute `SendInput`, physical pixels).
    * `lock`: `bool` (optional, default `false`): `true` keeps every phone `move` inside that display's rectangle (software clamp in the input layer; the PC's own mouse stays free; the cursor jumps there first if it is on another display). `false` releases any lock. The lock always ends with the session (disconnect, `4002`, server stop) and when the locked display disappears. If that display changes size or position the lock follows it. In both cases the server sends an unrequested `displays` message with `result: null`.
-   * The server answers with `displays` carrying `result`. Cursor jump/lock never changes display settings (switching is `set_display_config`, item 16).
+   * The server answers with `displays` carrying `result`. A missing destination or refused jump preserves a still-valid lock. Cursor jump/lock never changes display settings (switching is `set_display_config`, item 16).
    ```json
    {
      "type": "focus_display",
@@ -492,7 +493,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    ```
 
    * Send the first two only after `auth_ok.windows`, `cursor_watch` only after `auth_ok.cursor`. Over the remote route they are `UNAUTHORIZED`. `icon_get` works on every route that lists apps.
-   * `window_move` moves the window in front to the display and keeps its size. With `from_display_id` it moves the topmost window of that display instead and brings it to the front. The phone names displays only, never a window.
+   * `window_move` moves the window in front to the display and keeps its logical size within the destination work area. With `from_display_id` it moves the topmost window of that display instead and brings it to the front. The phone names displays only, never a window.
    * `key` comes from `apps_state`, `windows_state` or `window_list`: 1 to 64 lower-case hex digits. The same key always means the same picture, so ask once and keep it. *(M9.1)* A phone only gets pictures whose key it was told on this connection; every other key is answered with `null`.
    * While `cursor_watch` is on, the PC sends `cursor`. Turn it off when nothing shows it. It ends with the session.
    * `request_id` is only echoed. After a lost answer send `windows_get`, never the move again.
@@ -955,6 +956,10 @@ PcRemote/
 ---
 
 ## 10. Current Project Status
+
+**2 January 2027 — [Post-audit feature validation](docs/post-audit-validation.md).** Browser probe failures refuse the shortcut. Picker icon reads run off Tk. Windows cancellation overrides late power results and Android preserves reboot waits. The updater guards foreground checks, dismissal, version consistency and cancellation through installer handoff. No v1 change. Local automated checks passed with conditional skips. See the [checkpoint](IMPLEMENTATION_PLAN.md#post-audit-feature-validation) for device checks and the separate release handoff.
+
+**Established feature refinement.** [Measurements and validation](docs/feature-refinement.md) and [checkpoint](IMPLEMENTATION_PLAN.md#established-feature-refinement). Preserved the three-zone pointer curve and v1 wire format. Fixed elapsed time within a touch, two-phone pointer isolation, rejected display jumps, media selection and late focus, and logical window sizing across monitors. Local automated checks and v1.3.0 interoperability passed. Phone, PC and TV acceptance remains open.
 
 **In-app Android update mechanism (1 January 2027).** Implemented a lightweight, verified in-app updater for the Android client reusing the existing OkHttp + `kotlinx.serialization-json` stack (zero new dependencies, no background services, no extra servers, no protocol v1 changes; [docs/frontend/in-app-updates.md](docs/frontend/in-app-updates.md)):
 * **GitHub Releases API & caching (`data/update/UpdateModels.kt`, `data/update/GitHubReleaseClient.kt`, `data/update/UpdateCache.kt`, `ui/update/AppUpdater.kt`):** Queries `https://api.github.com/repos/MONHuN23/PcRemote/releases/latest` (rejecting drafts, prereleases, and non-stable SemVer tags) with `ETag` / `If-None-Match` (`304 Not Modified`), private `SharedPreferences` cache (`pcremote_update_cache`), 12-hour optional foreground auto-check (`SettingsStore.autoCheckUpdates`, default on), 1-hour error backoff, and GitHub rate-limit awareness. Enforces strict HTTPS + official GitHub host allowlists across initial URLs and explicit redirect hops (`followRedirects = false`, max 5 hops) with bounded response sizes.

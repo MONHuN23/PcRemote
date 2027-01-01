@@ -508,6 +508,8 @@ class MediaSession:
     display_id: str | None = None
     display_name: str | None = None
     monitor_rect: tuple[int, int, int, int] | None = field(default=None, repr=False)
+    # Only for a resolved Jump on the PC. Never serialized or parsed.
+    jump_window: tuple[int, str] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)

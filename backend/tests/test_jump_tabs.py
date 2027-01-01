@@ -365,6 +365,7 @@ async def test_takeover_stops_the_jump(step: str) -> None:
                 go.set()
                 await asyncio.sleep(0.2)
                 assert "key" not in steps(log)
+                assert "focus" not in steps(log)
                 if step == "select":
                     assert "warp" not in steps(log) and "activate" not in steps(log)
                 with pytest.raises(TimeoutError):  # nothing of the old jump reaches the new phone
@@ -375,6 +376,33 @@ async def test_takeover_stops_the_jump(step: str) -> None:
 
 
 # ---- the main Jump button ----------------------------------------------------------
+
+@pytest.mark.parametrize("interruption", ["timeout", "takeover"])
+async def test_expired_player_lookup_cannot_activate_a_window(interruption: str) -> None:
+    entered, release = threading.Event(), threading.Event()
+    desk = Desk([])
+
+    def find(_: MediaSession) -> list[int]:
+        entered.set()
+        release.wait(5)
+        return [20]
+
+    controller = MediaController(lambda: FakeProvider([BRAVE]), timeout=0.2,
+                                 find_browser_windows=find, window_activator=desk.activate)
+    try:
+        task = asyncio.create_task(controller.activate_jump(BRAVE))
+        assert await asyncio.to_thread(entered.wait, 2)
+        if interruption == "takeover":
+            controller.change_owner()
+            release.set()
+        await task
+        release.set()
+        await controller.handle(MediaSessionMessage("query"))  # drain the single worker
+        assert desk.log == []
+    finally:
+        release.set()
+        controller.close()
+
 
 async def _main_jump(desk: Desk, session: MediaSession) -> tuple[MediaStateMessage | None, str | None]:
     controller = MediaController(lambda: FakeProvider([session]), tabs=desk,
@@ -409,6 +437,26 @@ async def test_main_jump_shows_the_playing_one_of_two_equal_tabs() -> None:
     assert state is not None and state.sessions[0].monitor_center == display_center(TV)
     assert detail == "tab_activated"
     assert log == [("select", 20, 0), ("activate", 20)]
+
+
+async def test_overlapping_jumps_keep_their_own_browser_windows() -> None:
+    desk = Desk([])
+    provider = FakeProvider([replace(BRAVE, can_jump=True)])
+    controller = MediaController(lambda: provider, tabs=desk, window_activator=desk.activate)
+    try:
+        jump = MediaSessionMessage("jump", BRAVE.id)
+        first = await controller.handle(jump)
+        # Another video in the same browser takes over while the server lists displays.
+        provider.items = [replace(BRAVE, can_jump=True, title="Rain")]
+        second = await controller.handle(jump)
+        assert first and first.sessions[0].monitor_center == display_center(TV)
+        assert second and second.sessions[0].monitor_center == display_center(MAIN)
+        for state in (first, second):
+            assert "jump_window" not in json.loads(serialize_server_message(state))["sessions"][0]
+            await controller.activate_jump(state.sessions[0])
+        assert [e for e in desk.log if e[0] == "activate"] == [("activate", 20), ("activate", 10)]
+    finally:
+        controller.close()
 
 
 async def test_main_jump_keeps_the_older_look_up_when_unsure_or_paused() -> None:

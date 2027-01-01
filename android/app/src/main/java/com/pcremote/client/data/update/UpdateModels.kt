@@ -69,13 +69,16 @@ data class SemVer(
         fun parse(raw: String?): SemVer? {
             val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             val match = PATTERN.matchEntire(trimmed) ?: return null
+            if ((1..3).any { match.groupValues[it].hasLeadingZero() }) return null
             val major = match.groupValues[1].toIntOrNull() ?: return null
             val minor = match.groupValues[2].toIntOrNull() ?: return null
             val patch = match.groupValues[3].toIntOrNull() ?: return null
             val pre = match.groupValues[4].takeIf { it.isNotEmpty() }
-            if (pre != null && pre.split('.').any { it.isEmpty() }) return null
+            if (pre != null && pre.split('.').any { it.isEmpty() || it.hasLeadingZero() }) return null
             return SemVer(major, minor, patch, pre)
         }
+
+        private fun String.hasLeadingZero() = length > 1 && first() == '0' && all { it.isDigit() }
 
         private fun comparePrerelease(a: String, b: String): Int {
             val partsA = a.split('.')
@@ -123,7 +126,7 @@ data class ReleaseInfo(
     val checksumUrl: String? = null,
     val apiSha256: String? = null,
 ) {
-    val semVer: SemVer? get() = SemVer.parse(versionName)
+    val semVer: SemVer? get() = SemVer.parse(tagName)?.takeIf { it == SemVer.parse(versionName) }
 }
 
 /** State machine for the Android in-app update workflow. */

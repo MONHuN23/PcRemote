@@ -76,6 +76,8 @@ class AppPicker:
         self.complete = True
         self.loading = False
         self.buttons: list[Any] = []
+        self._icons: list[tuple[Candidate, Any]] = []
+        self._icon_cancel: threading.Event | None = None
         self.load()
 
     def load(self) -> None:
@@ -129,6 +131,9 @@ class AppPicker:
 
     def show(self, start: int) -> None:
         gw, window = self.gw, self.window
+        if self._icon_cancel is not None:
+            self._icon_cancel.set()
+        self._icons.clear()
         self.start = max(0, start)
         results = [item for item in self.items if item.matches(self.query)]
         visible = results[self.start:self.start + PAGE]
@@ -157,16 +162,43 @@ class AppPicker:
                 button.select()
             self.buttons.append(button)
             window._line(text, item.entry.target, inset=42)
-            # Extract only this page's icons, after the names are already usable.
-            icon.after_idle(lambda i=item, label=icon: self.paint(i, label))
+            self._icons.append((item, icon))
         self.update_selection()
         window.wrap_lines()
+        if self._icons and self._icon_cancel is None:
+            self._load_icons()
 
-    @staticmethod
-    def paint(item: Candidate, label: Any) -> None:
-        image = thumbnail(item)
-        if image is not None:
-            label.configure(image=ctk.CTkImage(light_image=image, dark_image=image, size=(24, 24)))
+    def _load_icons(self) -> None:
+        """One reader per picker. A new search supersedes the rest of the previous page."""
+        cancel = self._icon_cancel = threading.Event()
+        items = [item for item, _ in self._icons]
+        result: queue.SimpleQueue[list[Image.Image | None]] = queue.SimpleQueue()
+
+        def read() -> None:
+            images: list[Image.Image | None] = []
+            try:
+                for item in items:
+                    if cancel.is_set():
+                        break
+                    images.append(thumbnail(item))
+            finally:
+                result.put(images)
+
+        def finish() -> None:
+            if result.empty():
+                self.frame.after(25, finish)
+                return
+            self._icon_cancel = None
+            if cancel.is_set():
+                if self._icons:
+                    self._load_icons()
+                return
+            for (_, label), image in zip(self._icons, result.get(), strict=False):
+                if image is not None:
+                    label.configure(image=ctk.CTkImage(light_image=image, dark_image=image, size=(24, 24)))
+
+        threading.Thread(target=read, daemon=True, name="installed-icons").start()
+        self.frame.after(25, finish)
 
     def commit(self) -> None:
         try:

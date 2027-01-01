@@ -279,6 +279,38 @@ async def test_controller_unsupported_and_no_session(controllers: list[MediaCont
     assert state == MediaStateMessage(available=True, result="no_session")
 
 
+@pytest.mark.parametrize("action", ["pause", "play_pause", "seek", "next"])
+async def test_missing_explicit_player_never_controls_the_replacement(
+    controllers: list[MediaController], action: str,
+) -> None:
+    provider = FakeProvider([replace(CHROME, can_next=True)])
+    controller = make_controller(controllers, provider)
+    state = await controller.handle(MediaSessionMessage(action, SPOTIFY.id, 15 if action == "seek" else 0))
+    assert provider.calls == []
+    assert state and state.result == "no_session" and state.target == CHROME.id
+    # Queries still refresh the choice. Automatic commands may follow another player.
+    await controller.handle(MediaSessionMessage("pause", SPOTIFY.id, follow_cursor=True))
+    assert provider.calls == [(CHROME.id, "pause", 0)]
+
+
+async def test_auto_jump_uses_requested_fallback_only_when_no_player_is_local(
+    controllers: list[MediaController],
+) -> None:
+    remote = replace(CHROME, monitor_center=(-1280, 720))
+    fallback = replace(SPOTIFY, monitor_center=(4480, 1080))
+    provider = FakeProvider([remote, fallback])
+    controller = make_controller(controllers, provider)
+    jump = MediaSessionMessage("jump", SPOTIFY.id, follow_cursor=True)
+    state = await controller.handle(jump)
+    assert state and state.target == SPOTIFY.id
+    provider.items = [remote]
+    stale = await controller.handle(jump)
+    assert stale and stale.result == "jump_failed"
+    provider.items = [replace(remote, under_cursor=True), fallback]
+    local = await controller.handle(jump)
+    assert local and local.target == CHROME.id
+
+
 async def test_controller_failed_command(controllers: list[MediaController]) -> None:
     c = make_controller(controllers, FakeProvider([CHROME], ok=False))
     state = await c.handle(MediaSessionMessage("play_pause"))
@@ -862,6 +894,35 @@ async def test_cursor_routing_rechecks_paused_source_for_each_action() -> None:
         assert state and state.target == CHROME.id
     finally:
         controller.close()
+
+
+async def test_jump_timeout_never_warps_to_cached_first_player() -> None:
+    from pcremote.display_backend import MockDisplayController
+
+    release = threading.Event()
+
+    class Stalled(FakeProvider):
+        def sessions(self) -> list[MediaSession]:
+            result = super().sessions()
+            self.block = release  # allow the initial snapshot, stall the Jump
+            return result
+
+    provider = Stalled([replace(CHROME, monitor_center=(-1280, 720)),
+                        replace(SPOTIFY, monitor_center=(4480, 1080))])
+    srv = await _server(MediaController(lambda: provider, timeout=0.2), displays=MockDisplayController())
+    try:
+        snapshot, _, reply = await _session_frames(
+            srv, {"type": "media_session", "action": "query"},
+            {"type": "focus_display", "id": "mock-main", "lock": True},
+            {"type": "media_session", "action": "jump", "session": SPOTIFY.id},
+        )
+        assert snapshot["target"] == CHROME.id
+        assert isinstance(srv.input, LoggingMockInputController)
+        assert [e for e in srv.input.events if e[0] == "warp"] == [("warp", 1280, 720)]
+        assert reply["result"] == "jump_failed"
+    finally:
+        release.set()
+        await srv.stop()
 
 
 @pytest.mark.asyncio

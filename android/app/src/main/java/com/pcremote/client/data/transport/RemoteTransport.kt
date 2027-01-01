@@ -111,7 +111,7 @@ interface RemoteTransport {
     fun submitPin(pin: String)
     /** Answer to [ConnectionState.NoPinConfirmation]: connect without a PIN. */
     fun acceptNoPin()
-    /** The network is back: end a reconnect wait early. Does nothing in any other state. */
+    /** The network is back. End an ordinary reconnect wait early, preserving reboot delays. */
     fun retryNow() {}
     /** The VPN is (back) on: like [retryNow] for a remote route, also after it failed without one. */
     fun retryRemote() {}

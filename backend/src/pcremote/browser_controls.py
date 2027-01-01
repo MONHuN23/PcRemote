@@ -72,8 +72,12 @@ async def shortcut(phone: Session, msg: BrowserActionMessage, current: Callable[
     window = phone.browser_window
 
     def valid() -> bool:
-        return (current() and msg.browser_ref == phone.browser_ref and time.monotonic() < phone.browser_until
-                and look() == window)
+        if not current() or msg.browser_ref != phone.browser_ref or time.monotonic() >= phone.browser_until:
+            return False
+        try:
+            return look() == window
+        except OSError:
+            return False
 
     if not window or not valid():
         return STALE

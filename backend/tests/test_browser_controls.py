@@ -27,6 +27,15 @@ def test_protocol_and_turns() -> None:
             parse_client_message(serialize_client_message(bad))
 
 
+async def test_lost_foreground_during_probe_refuses_shortcut() -> None:
+    phone = Session(Mock(), Mock())
+    ref = snapshot(phone, (1, 2, 3, 4))
+    send = Mock()
+    assert await shortcut(phone, BrowserActionMessage("back", ref), lambda: True, send,
+                          Mock(side_effect=OSError("window closed")))
+    send.assert_not_called()
+
+
 async def test_close_rechecks_after_lookup_and_expires() -> None:
     phone = Session(Mock(), Mock())
     send = Mock()

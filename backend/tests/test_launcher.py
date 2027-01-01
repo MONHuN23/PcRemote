@@ -269,6 +269,35 @@ async def test_a_pc_locked_after_the_start_keeps_its_windows(desk: FakeDesk) -> 
     assert desk.calls == [("start", "brave1")]
 
 
+@pytest.mark.parametrize("interruption", ["lock", "revoke"])
+@pytest.mark.parametrize("running", [False, True])
+async def test_change_during_window_scan_prevents_focus(
+    desk: FakeDesk, interruption: str, running: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if running:
+        desk.open[BRAVE.id] = [7]
+    allowed = True
+    scan = desk.windows
+
+    def interrupted(entry: AppEntry) -> list[int] | None:
+        nonlocal allowed
+        windows = scan(entry)
+        if windows:
+            if interruption == "lock":
+                desk.usable_now = False
+            else:
+                allowed = False
+        return windows
+
+    monkeypatch.setattr(desk, "windows", interrupted)
+    result = await run(desk, ok=lambda: allowed)
+    if running:
+        assert result == ("locked" if interruption == "lock" else "disabled")
+        assert desk.calls == []
+    else:
+        assert (result, desk.calls) == ("started", [("start", BRAVE.id)])
+
+
 async def test_settings_and_projects_decide_themselves(desk: FakeDesk) -> None:
     for app in (SOUND, CODE):  # always asked, also with a window open: they don't open twice
         desk.open[app.id] = [3]

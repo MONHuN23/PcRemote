@@ -13,6 +13,7 @@ import com.pcremote.client.ui.update.UpdateServices
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
@@ -150,6 +151,139 @@ class AppUpdaterFlowTest {
         signingCertHistorySha256 = setOf(cert),
         hasMultipleSigners = false,
     )
+
+    @Test
+    fun backgroundBeforeSettingsDefersUpdateTrafficUntilResume() {
+        val network = FakeNetwork({ ReleaseCheckResult.Found(release150, "tag") })
+        val (vm, _) = createVm(services = UpdateServices(
+            network, FakeInspector(installed140()) { candidate150() }, InMemoryUpdateCache(),
+            FakeInstaller(), tempFolder.newFolder(), ioDispatcher = mainDispatcherRule.dispatcher,
+        ))
+        vm.onAppBackground()
+        runPending()
+        assertEquals(0, network.fetchedEtags.size)
+        vm.onAppForeground()
+        runPending()
+        assertEquals(1, network.fetchedEtags.size)
+    }
+
+    @Test
+    fun backgroundDuringCacheLoadDefersAutomaticRequest() {
+        val network = FakeNetwork({ ReleaseCheckResult.Found(release150, "tag") })
+        val io = StandardTestDispatcher(TestCoroutineScheduler())
+        val (vm, _) = createVm(services = UpdateServices(
+            network, FakeInspector(installed140()) { candidate150() }, InMemoryUpdateCache(),
+            FakeInstaller(), tempFolder.newFolder(), ioDispatcher = io,
+        ))
+        runPending()
+        vm.onAppBackground()
+        repeat(4) { io.scheduler.runCurrent(); runPending() }
+        assertEquals(0, network.fetchedEtags.size)
+        vm.onAppForeground()
+        repeat(4) { io.scheduler.runCurrent(); runPending() }
+        assertEquals(1, network.fetchedEtags.size)
+    }
+
+    @Test
+    fun unfinishedCheckPreservesBackoffAcrossRestartAndFreshResumesSkipProbes() {
+        var probes = 0
+        val cache = InMemoryUpdateCache()
+        val reply = CompletableDeferred<ReleaseCheckResult>()
+        val network = FakeNetwork({ reply.await() })
+        val services = UpdateServices(
+            network, FakeInspector(installed140()) { candidate150() }, cache, FakeInstaller(),
+            tempFolder.newFolder(), hasInternet = { probes++; true }, ioDispatcher = mainDispatcherRule.dispatcher,
+        )
+        val (vm, _) = createVm(services = services)
+        runPending()
+        assertNotNull(cache.read().lastAttemptEpochMs)
+        assertNull(cache.read().lastCheckEpochMs)
+        createVm(services = services)
+        runPending()
+        assertEquals(1, network.fetchedEtags.size)
+        reply.complete(ReleaseCheckResult.Found(release150, "tag"))
+        runPending()
+        repeat(5) {
+            vm.onAppForeground()
+            runPending()
+        }
+        assertEquals(1, network.fetchedEtags.size)
+        assertEquals(1, probes)
+        assertEquals(release150, cache.read().cachedRelease)
+        assertEquals(cache.read().lastCheckEpochMs, cache.read().lastAttemptEpochMs)
+    }
+
+    @Test
+    fun failedAutoCheckBacksOffAcrossColdStartThenRetries() {
+        var nowMs = 1_800_000_000_000L
+        val network = FakeNetwork({ ReleaseCheckResult.Failed("offline", true) })
+        val services = UpdateServices(
+            network, FakeInspector(installed140()) { candidate150() }, InMemoryUpdateCache(),
+            FakeInstaller(), tempFolder.newFolder(), clockEpochMs = { nowMs },
+            ioDispatcher = mainDispatcherRule.dispatcher,
+        )
+        createVm(services = services)
+        runPending()
+        nowMs += UpdateConfig.AUTO_CHECK_ERROR_BACKOFF_MS - 1
+        val (vm, _) = createVm(services = services)
+        runPending()
+        assertEquals(1, network.fetchedEtags.size)
+        nowMs += 1
+        vm.onAppForeground()
+        runPending()
+        assertEquals(2, network.fetchedEtags.size)
+        assertEquals(UpdateStatus.Idle, vm.uiState.value.update.status)
+    }
+
+    @Test
+    fun dismissDuringConditionalRefreshSurvivesItsResponse() {
+        val reply = CompletableDeferred<ReleaseCheckResult>()
+        val cache = InMemoryUpdateCache(CachedUpdateState(etag = "tag", cachedRelease = release150))
+        val network = FakeNetwork({ reply.await() })
+        val (vm, _) = createVm(services = UpdateServices(
+            network, FakeInspector(installed140()) { candidate150() }, cache,
+            FakeInstaller(), tempFolder.newFolder(), ioDispatcher = mainDispatcherRule.dispatcher,
+        ))
+        runPending()
+        assertEquals(listOf("tag"), network.fetchedEtags)
+        vm.dismissUpdateNotice()
+        runPending()
+        assertFalse(vm.uiState.value.update.hasUnseenUpdate)
+        reply.complete(ReleaseCheckResult.Found(release150, "new-etag"))
+        runPending()
+        assertFalse(vm.uiState.value.update.hasUnseenUpdate)
+        assertEquals(release150.tagName, cache.read().dismissedTag)
+        assertEquals("new-etag", cache.read().etag)
+    }
+
+    @Test
+    fun cancellingDuringFinalInspectionNeverLaunchesInstaller() {
+        val installer = FakeInstaller()
+        val inspector = FakeInspector(installed140()) { candidate150() }
+        val dir = tempFolder.newFolder()
+        val network = FakeNetwork({ ReleaseCheckResult.Found(release150, "tag") }) { _, dest, _ ->
+            dest.writeBytes(payloadBytes)
+            DownloadResult.Success(dest, payloadSha256, payloadSha256)
+        }
+        val (vm, _) = createVm(services = UpdateServices(
+            network, inspector, InMemoryUpdateCache(), installer, dir,
+            ioDispatcher = mainDispatcherRule.dispatcher,
+        ))
+        runPending()
+        vm.downloadUpdate()
+        runPending()
+        assertTrue(vm.uiState.value.update.status is UpdateStatus.ReadyToInstall)
+        inspector.candidateProvider = {
+            assertTrue(vm.uiState.value.update.status is UpdateStatus.Verifying)
+            vm.cancelUpdateOperation()
+            candidate150()
+        }
+        vm.installUpdate()
+        runPending()
+        assertEquals(0, installer.launchedApks.size)
+        assertEquals(UpdateStatus.Available(release150), vm.uiState.value.update.status)
+        assertTrue(dir.listFiles()!!.isEmpty())
+    }
 
     @Test
     fun automaticCheckCachesEtagRespectsIntervalAndUses304AfterTtl() {
@@ -432,7 +566,12 @@ class AppUpdaterFlowTest {
                 dest.parentFile?.mkdirs()
                 File(dest.parentFile, "${dest.name}.part").writeText("in-progress")
                 onProgress(100L, 1000L)
-                gate.await()
+                try {
+                    gate.await()
+                } finally {
+                    // A read already underway can deliver its final chunk after Cancel.
+                    onProgress(1000L, 1000L)
+                }
                 DownloadResult.Failed("should be cancelled")
             },
         )

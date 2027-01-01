@@ -87,8 +87,8 @@ class InputBackend(Protocol):
 
     def media_action(self, action: str) -> None: ...
 
-    def warp_cursor(self, x: int, y: int) -> None:
-        """Put the cursor on physical virtual-desktop pixel ``(x, y)`` (display jump)."""
+    def warp_cursor(self, x: int, y: int) -> bool:
+        """Return whether the system accepted the absolute move to pixel ``(x, y)``."""
         ...
 
     def set_cursor_lock(self, rect: Rect | None) -> None:
@@ -131,9 +131,10 @@ class LoggingMockInputController:
             x, y = self.cursor[0] + int(dx_px), self.cursor[1] + int(dy_px)
             self.cursor = clamp_point(x, y, self.lock) if self.lock is not None else (x, y)
 
-    def warp_cursor(self, x: int, y: int) -> None:
+    def warp_cursor(self, x: int, y: int) -> bool:
         self._record("warp", int(x), int(y))
         self.cursor = (int(x), int(y))
+        return True
 
     def set_cursor_lock(self, rect: Rect | None) -> None:
         self.lock = check_rect(rect)

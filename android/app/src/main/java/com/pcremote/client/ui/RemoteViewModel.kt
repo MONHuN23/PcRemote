@@ -404,6 +404,7 @@ class RemoteViewModel(
         AppUpdater(
             scope = viewModelScope,
             services = services,
+            isForeground = { foreground.value },
             currentState = { _uiState.value.update },
             updateState = { next -> _uiState.update { it.copy(update = next) } },
         )

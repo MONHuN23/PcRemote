@@ -1,6 +1,7 @@
 package com.pcremote.client.data.update
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
@@ -361,9 +362,10 @@ class GitHubUpdateClient internal constructor(
                 reqBuilder.header(name, value)
             }
             val call = client.newCall(reqBuilder.build())
-            val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
-                if (cause is CancellationException) call.cancel()
-            }
+            // The parent cannot complete while execute() or a body read is blocked.
+            // An empty child completes on cancellation and interrupts the socket immediately.
+            val guard = Job(currentCoroutineContext().job)
+            guard.invokeOnCompletion { cause -> if (cause != null) call.cancel() }
             try {
                 val response = call.execute()
                 if (response.code !in REDIRECT_CODES) {
@@ -386,7 +388,7 @@ class GitHubUpdateClient internal constructor(
                     currentHeaders = currentHeaders.filterKeys { !it.equals("If-None-Match", ignoreCase = true) }
                 }
             } finally {
-                cancelHandle.dispose()
+                guard.complete()
             }
         }
         throw IOException("Too many redirects.")

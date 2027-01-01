@@ -378,6 +378,19 @@ async def test_long_input_keeps_the_turn_and_costs_nothing_extra(
     assert sum(e[0] == "move" for e in mock(srv).events) > 500
 
 
+async def test_idle_observer_cannot_reset_another_phones_subpixel_motion(
+        serve: Factory, join: Join) -> None:  # noqa: F811
+    srv = await serve(sharing())
+    a, b = await join(srv, "a"), await join(srv, "b")
+    for _ in range(2):
+        await a.send(type="move", dx=0.5, dy=0, dt=50)  # 0.6 px per move
+        await a.sync()
+        await b.send(type="move", dx=0, dy=0, dt=80)
+        await b.sync()
+    assert b.state == "busy"
+    assert [e for e in mock(srv).events if e[0] == "move"] == [("move", 1, 0)]
+
+
 async def test_slow_requests_of_one_phone_do_not_hold_up_the_other(
         serve: Factory, join: Join) -> None:  # noqa: F811
     gate = threading.Event()

@@ -239,6 +239,12 @@ def test_locked_flicks_never_leave_the_tv(mode: str) -> None:
         u.cursor = expected
 
 
+def test_windows_reports_refused_jump(monkeypatch: pytest.MonkeyPatch) -> None:
+    controller, api = win32()
+    monkeypatch.setattr(api, "SendInput", lambda *_: 0)
+    assert controller.warp_cursor(*display_center(TV)) is False
+
+
 def test_locked_move_at_the_edge_sends_nothing() -> None:
     c, u = win32(cursor=(2560, 500))
     c.set_cursor_lock(display_rect(TV))
@@ -480,6 +486,22 @@ async def test_jump_lock_flick_and_disconnect_unlocks(make_server: ServerFactory
             break
         await asyncio.sleep(0.02)
     assert inp.lock is None and srv.locked_display is None
+
+
+@pytest.mark.parametrize(("target", "lock", "expected"), [
+    ("gone", False, "not_found"), ("mock-main", False, "failed"), ("mock-main", True, "failed"),
+])
+async def test_failed_jump_keeps_valid_lock(
+    make_server: ServerFactory, monkeypatch: pytest.MonkeyPatch, target: str, lock: bool, expected: str,
+) -> None:
+    srv = await make_server()
+    inp = mock(srv)
+    async with await session(srv) as ws:
+        await ask(ws, type="focus_display", id=TV.id, lock=True)
+        monkeypatch.setattr(inp, "warp_cursor", lambda *_: False)
+        reply = await ask(ws, type="focus_display", id=target, lock=lock)
+        assert (reply["result"], reply["locked"], inp.lock) == (expected, TV.id, display_rect(TV))
+        assert inp.cursor == display_center(TV)
 
 
 async def test_lock_from_another_display_jumps_first(make_server: ServerFactory) -> None:

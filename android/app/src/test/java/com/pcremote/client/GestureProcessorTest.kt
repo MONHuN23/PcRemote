@@ -125,6 +125,46 @@ class GestureProcessorTest {
     }
 
     @Test
+    fun stationaryFramesPreserveElapsedTimeWithoutExtraMoves() {
+        // After crossing slop, 2 px every 20 ms at 254 dpi is 10 mm/s.
+        // Batching the unchanged samples into history must not change speed.
+        fun replay(batch: Boolean): List<MoveMessage> {
+            val pad = GestureProcessor(254f, 254f)
+            pad.processFrame(listOf(sample(0, ptr(1, 0f, 0f)), sample(10, ptr(1, 40f, 0f))))
+            return (0 until 40).map { i ->
+                val t = 10L + i * 20L
+                val x = 40f + 2f * i
+                val still = sample(t + 10, ptr(1, x, 0f))
+                val moved = sample(t + 20, ptr(1, x + 2, 0f, pressed = i != 39))
+                if (!batch) assertTrue(pad.processFrame(listOf(still)).isEmpty())
+                val events = pad.processFrame(if (batch) listOf(still, moved) else listOf(moved))
+                messages(events).single() as MoveMessage
+            }
+        }
+        val split = replay(false)
+        assertEquals(800, split.sumOf { it.dt })
+        assertEquals(replay(true), split)
+    }
+
+    @Test
+    fun stationaryTimeReachesIdleResetButNeverTheNextContact() {
+        for (lock in listOf(false, true)) {
+            val pad = GestureProcessor(254f, 254f, dragLockEnabled = lock)
+            if (lock) pad.processFrame(tap(0) + tap(100))
+            pad.processFrame(listOf(sample(500, ptr(1, 0f, 0f)), sample(510, ptr(1, 40f, 0f))))
+            for (t in 520L..580L step 10) {
+                assertTrue(pad.processFrame(listOf(sample(t, ptr(1, 40f, 0f)))).isEmpty())
+            }
+            val resumed = messages(pad.processFrame(listOf(sample(590, ptr(1, 41f, 0f)))))
+            assertEquals(80, (resumed.single() as MoveMessage).dt)
+            pad.processFrame(listOf(sample(600, ptr(1, 41f, 0f)), sample(620, ptr(1, 41f, 0f, false))))
+            pad.processFrame(listOf(sample(900, ptr(2, 0f, 0f))))
+            val fresh = messages(pad.processFrame(listOf(sample(908, ptr(2, 50f, 0f)))))
+            assertEquals(8, (fresh.single() as MoveMessage).dt)
+        }
+    }
+
+    @Test
     fun intraFrameHistoricalSamples_coalesceIntoSingleMoveMessage() {
         val processor = GestureProcessor(xdpi = 254f, ydpi = 254f) // 10 px == 1 mm
         processor.processFrame(listOf(sample(0L, ptr(1L, 0f, 0f))))

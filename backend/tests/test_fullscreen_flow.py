@@ -90,6 +90,20 @@ async def test_quick_button_puts_the_pointer_back_unless_it_was_moved(moved: boo
         await srv.stop()
 
 
+async def test_failed_hover_never_nudges_the_old_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
+    srv, desk, log = await start()
+    srv.input.cursor = (10, 10)
+    srv.media._find_video_window = lambda _s: FakeWindow(desk, 20)
+    desk.area = AREA
+    monkeypatch.setattr(srv.input, "warp_cursor", lambda *_: False)
+    try:
+        await _session_frames(srv, TOGGLE)
+        assert srv.input.cursor == (10, 10) and ("move", 4, 4) not in log
+        assert F in log
+    finally:
+        await srv.stop()
+
+
 async def test_locked_pointer_and_held_button_do_not_move() -> None:
     srv, desk, log = await start()
     lock: list[Any] = [(0, 0, 100, 100)]

@@ -9,7 +9,11 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -53,15 +57,18 @@ fun androidUpdateServices(context: Context): UpdateServices {
 internal class AppUpdater(
     private val scope: CoroutineScope,
     private val services: UpdateServices,
+    private val isForeground: () -> Boolean,
     private val currentState: () -> UpdateUiState,
     private val updateState: (UpdateUiState) -> Unit,
 ) {
     private var installed: InstalledAppInfo? = null
     private var cached: CachedUpdateState = CachedUpdateState()
+    private val cacheWrites = Mutex()
     private var initialized = false
     private var checkJob: Job? = null
     private var downloadJob: Job? = null
     private var installJob: Job? = null
+    private var cleanupJob: Job? = null
 
     fun initialize(autoCheckEnabled: Boolean) {
         if (initialized) {
@@ -89,7 +96,6 @@ internal class AppUpdater(
                     installedVersionName = info.versionName,
                     installedVersionCode = info.versionCode,
                     installedIsDebug = info.isDebugBuild,
-                    autoCheckEnabled = autoCheckEnabled,
                     lastCheckedEpochMs = loadedCache.lastCheckEpochMs,
                     dismissedTag = loadedCache.dismissedTag,
                     status = if (currentState().status == UpdateStatus.Idle) initialStatus else currentState().status,
@@ -137,9 +143,10 @@ internal class AppUpdater(
         }
     }
 
-    fun maybeAutoCheck() {
+    private fun maybeAutoCheck() {
         val state = currentState()
-        if (!initialized || !state.autoCheckEnabled || state.isBusy) return
+        if (installed == null || !isForeground() || !state.autoCheckEnabled || state.isBusy ||
+            checkJob?.isActive == true) return
         if (state.status is UpdateStatus.ReadyToInstall ||
             state.status is UpdateStatus.PermissionRequired ||
             state.status is UpdateStatus.InstallerLaunched ||
@@ -148,7 +155,6 @@ internal class AppUpdater(
         ) {
             return
         }
-        if (!services.hasInternet()) return
         val nowMs = services.clockEpochMs()
         val resetSec = cached.rateLimitResetEpochSec
         if (resetSec != null && (nowMs / 1000L) < resetSec) return
@@ -156,6 +162,7 @@ internal class AppUpdater(
         if (lastCheck != null && (nowMs - lastCheck) < UpdateConfig.AUTO_CHECK_INTERVAL_MS) return
         val lastAttempt = cached.lastAttemptEpochMs
         if (lastAttempt != null && (nowMs - lastAttempt) < UpdateConfig.AUTO_CHECK_ERROR_BACKOFF_MS) return
+        if (!services.hasInternet()) return
         checkForUpdates(manual = false)
     }
 
@@ -174,8 +181,8 @@ internal class AppUpdater(
             val info = ensureInstalledInfo()
             val nowMs = services.clockEpochMs()
             val currentCache = cached.copy(lastAttemptEpochMs = nowMs)
-            cached = currentCache
-            withContext(services.ioDispatcher) { services.cache.write(currentCache) }
+            persistCache(currentCache)
+            if (!manual && (!isForeground() || !currentState().autoCheckEnabled)) return@launch
 
             val userAgent = "PcRemote-Android/${info.versionName.ifBlank { "unknown" }}"
             val result = withContext(services.ioDispatcher) {
@@ -185,12 +192,9 @@ internal class AppUpdater(
             when (result) {
                 is ReleaseCheckResult.Found -> {
                     val newer = isNewerStableRelease(result.release, info.versionName)
-                    val nextDismissed = if (newer && currentCache.dismissedTag == result.release.tagName) {
-                        currentCache.dismissedTag
-                    } else {
-                        null
-                    }
-                    val nextCache = currentCache.copy(
+                    // A badge may have been dismissed while this request was in flight.
+                    val nextDismissed = cached.dismissedTag?.takeIf { newer && it == result.release.tagName }
+                    val nextCache = cached.copy(
                         etag = result.etag,
                         lastCheckEpochMs = nowMs,
                         lastAttemptEpochMs = nowMs,
@@ -205,14 +209,14 @@ internal class AppUpdater(
                             installedVersionCode = info.versionCode,
                             installedIsDebug = info.isDebugBuild,
                             lastCheckedEpochMs = nowMs,
-                            dismissedTag = nextDismissed,
+                            dismissedTag = cached.dismissedTag,
                             status = if (newer) UpdateStatus.Available(result.release) else UpdateStatus.UpToDate,
                         ),
                     )
                 }
 
                 ReleaseCheckResult.NotModified -> {
-                    val nextCache = currentCache.copy(
+                    val nextCache = cached.copy(
                         lastCheckEpochMs = nowMs,
                         lastAttemptEpochMs = nowMs,
                         rateLimitResetEpochSec = null,
@@ -233,8 +237,8 @@ internal class AppUpdater(
                 }
 
                 is ReleaseCheckResult.NoCompatibleRelease -> {
-                    val nextCache = currentCache.copy(
-                        etag = result.etag ?: currentCache.etag,
+                    val nextCache = cached.copy(
+                        etag = result.etag,
                         lastCheckEpochMs = nowMs,
                         lastAttemptEpochMs = nowMs,
                         rateLimitResetEpochSec = null,
@@ -250,7 +254,7 @@ internal class AppUpdater(
                 }
 
                 is ReleaseCheckResult.RateLimited -> {
-                    val nextCache = currentCache.copy(
+                    val nextCache = cached.copy(
                         lastAttemptEpochMs = nowMs,
                         rateLimitResetEpochSec = result.resetEpochSec,
                     )
@@ -297,7 +301,10 @@ internal class AppUpdater(
 
         updateState(state.copy(status = UpdateStatus.Downloading(release, 0L, release.apkSizeBytes)))
 
+        val cleanup = cleanupJob
         downloadJob = scope.launch {
+            cleanup?.join()
+            val download = this
             val info = ensureInstalledInfo()
             val safeVersion = release.versionName.replace(Regex("[^0-9A-Za-z._-]"), "_")
             val destFile = File(services.updatesDir, "PcRemote-$safeVersion.apk")
@@ -311,11 +318,12 @@ internal class AppUpdater(
                         val now = services.clockEpochMs()
                         if (now - lastProgressEmitMs >= PROGRESS_THROTTLE_MS || (total > 0L && downloaded >= total)) {
                             lastProgressEmitMs = now
-                            updateState(
-                                currentState().copy(
-                                    status = UpdateStatus.Downloading(release, downloaded, total),
-                                ),
-                            )
+                            download.launch {
+                                val latest = currentState()
+                                if (latest.status is UpdateStatus.Downloading) {
+                                    updateState(latest.copy(status = UpdateStatus.Downloading(release, downloaded, total)))
+                                }
+                            }
                         }
                     }
                 }
@@ -371,7 +379,7 @@ internal class AppUpdater(
                     }
                 }
             } catch (ce: CancellationException) {
-                withContext(services.ioDispatcher) {
+                withContext(NonCancellable + services.ioDispatcher) {
                     destFile.delete()
                     File(destFile.parentFile, "${destFile.name}.part").delete()
                 }
@@ -384,15 +392,7 @@ internal class AppUpdater(
         val state = currentState()
         when (val status = state.status) {
             is UpdateStatus.Downloading, is UpdateStatus.Verifying -> {
-                downloadJob?.cancel()
-                downloadJob = null
-                val release = state.availableRelease
-                scope.launch(services.ioDispatcher) { clearUpdatesDir() }
-                updateState(
-                    state.copy(
-                        status = if (release != null) UpdateStatus.Available(release) else UpdateStatus.Idle,
-                    ),
-                )
+                deleteDownloadedUpdate()
             }
             is UpdateStatus.Checking -> {
                 checkJob?.cancel()
@@ -465,6 +465,7 @@ internal class AppUpdater(
                 return@launch
             }
 
+            ensureActive()
             val launchResult = services.installer.launchInstall(apkFile)
             if (launchResult.isSuccess) {
                 updateState(
@@ -507,16 +508,22 @@ internal class AppUpdater(
 
     fun dismissUpdateNotice() {
         val release = currentState().availableRelease ?: return
-        val nextCache = cached.copy(dismissedTag = release.tagName)
-        scope.launch { persistCache(nextCache) }
+        cached = cached.copy(dismissedTag = release.tagName)
+        scope.launch { persistCache(cached) }
         updateState(currentState().copy(dismissedTag = release.tagName))
     }
 
     fun deleteDownloadedUpdate() {
         val state = currentState()
         val release = state.availableRelease
+        // A retry uses the same filenames. Finish the previous writers and cleanup first.
+        val previous = listOfNotNull(cleanupJob, downloadJob, installJob)
+        downloadJob?.cancel()
         installJob?.cancel()
-        scope.launch(services.ioDispatcher) { clearUpdatesDir() }
+        cleanupJob = scope.launch(services.ioDispatcher) {
+            previous.forEach { it.join() }
+            clearUpdatesDir()
+        }
         updateState(
             state.copy(
                 status = if (release != null) UpdateStatus.Available(release) else UpdateStatus.Idle,
@@ -615,7 +622,9 @@ internal class AppUpdater(
 
     private suspend fun persistCache(next: CachedUpdateState) {
         cached = next
-        withContext(services.ioDispatcher) { services.cache.write(next) }
+        cacheWrites.withLock {
+            withContext(services.ioDispatcher) { services.cache.write(next) }
+        }
     }
 
     private fun clearUpdatesDir() {

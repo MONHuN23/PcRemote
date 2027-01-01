@@ -539,6 +539,36 @@ async def test_restart_command_refines_os_shutdown_event_to_restarting(make_serv
         await ws.close()
 
 
+@pytest.mark.parametrize("action", ["shutdown", "restart"])
+async def test_cancel_before_native_return_cannot_rearm_power(
+        make_server: ServerFactory, action: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    srv = await make_server(FakePower())
+
+    async def cancel_before_return(provider: Any, requested: str) -> str:
+        assert requested == action
+        srv.handle_system_power_event("shutdown_canceled")
+        await asyncio.sleep(0)
+        return "ok"
+
+    monkeypatch.setattr(srv.power, "_do", cancel_before_return)
+    async with await session(srv) as ws:
+        await ask(ws, action)
+        assert await recv(ws) == {"type": "power_result", "action": action, "result": "failed"}
+        await ws.send(json.dumps({"type": "ping", "ts": 7}))
+        assert await recv(ws) == {"type": "pong", "ts": 7}
+
+
+async def test_cancel_before_native_return_rejects_timed_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    control = PowerControl(FakePower())
+
+    async def cancel_before_return(provider: Any, requested: str) -> str:
+        assert control.cancel_pending() == requested
+        return "ok"
+
+    monkeypatch.setattr(control, "_do", cancel_before_return)
+    assert await control.run_timed("shutdown") == "failed"
+
+
 async def test_canceled_shutdown_notifies_phone_and_keeps_session(make_server: ServerFactory) -> None:
     srv = await make_server(FakePower())
     async with await session(srv) as ws:

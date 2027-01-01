@@ -14,6 +14,8 @@
 | [CONTEXT.md](../CONTEXT.md) | Technical rationale, competitor findings, architecture diagram, and **authoritative wire contract (§6)** | Both |
 | [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md) | Current roadmap, completed improvements and release checks | Both |
 | [Performance and reliability audit](performance.md) | Before and after measurements, regression tests, reproduction steps and pending device checks | Both |
+| [Established feature refinement](feature-refinement.md) | Pointer timing, rejected gain changes, Jump routing, mixed-DPI windows and validation | Both |
+| [Post-audit feature validation](post-audit-validation.md) | Browser, installed apps, reconnect, power, Android updater, regression evidence and handoff | Both |
 | [M9 interactive prototype](mockups/pcremote-m9-interactive.html) · [Hungarian task prompts](m9-prompts.md) | [UI workflow](../IMPLEMENTATION_PLAN.md#m9) and one prompt per bundle. Open the HTML in a browser to exercise the prototype. | Both |
 | [R8 · Convenience and UX](../research/CONVENIENCE_AND_REMOTE_ACCESS_RESEARCH.md) | Windows favorites, displays, sleep timer, optional TV actions and navigation alternatives (Hungarian) | Both |
 | [R8 · Remote access](../research/REMOTE_ACCESS_RESEARCH.md) | Tailscale, local and remote wake, sign-in limits and development sessions (Hungarian) | Both |
@@ -29,7 +31,7 @@
 | :--- | :--- | :--- |
 | [backend/overview.md](backend/overview.md) | `backend/pyproject.toml`, `__main__.py` | Architecture, module dependency graph, CLI flags, runtime dependencies, startup/shutdown flow |
 | [backend/protocol.md](backend/protocol.md) | `config.py`, `protocol.py` | Config file (`config.json`, **no database**), PIN generation, message dataclasses, validation rules, error codes |
-| [backend/input.md](backend/input.md) | `input_backend.py`, `win32_input.py`, `win32_keys.py`, `ballistics.py`, optional `precision_uia.py` | `InputBackend` protocol, `LoggingMockInputController`, Win32 `SendInput` structs, DPI & `absolute_delta`, Unicode/surrogates, atomic shortcuts, 3-zone velocity curve |
+| [backend/input.md](backend/input.md) | `input_backend.py`, `win32_input.py`, `win32_keys.py`, `ballistics.py` | `InputBackend` protocol, `LoggingMockInputController`, Win32 `SendInput` structs, DPI & `absolute_delta`, Unicode/surrogates, atomic shortcuts, 3-zone velocity curve |
 | [backend/networking.md](backend/networking.md) | `server.py`, `auth_throttle.py`, `net_policy.py`, `discovery.py`, optional `tray.py` | WebSocket server (`TCP_NODELAY`, `/health`, `Origin` reject, PIN auth, takeover `4002`, `release_all()`), UDP `9877` discovery, optional `--tray` |
 | [backend/two-phones.md](backend/two-phones.md) | `turns.py`, `sessions.py`, `gui_phones.py` | M9.8 two phones connected, one in control at a time: who may stay, when a turn ends, late frames (`share_id`, `turns`, `control`, `turn_ack`, `4003`) |
 | [backend/desktop.md](backend/desktop.md) | `gui.py`, `gui_window.py`, `gui_page.py`, `gui_remote.py`, `gui_timer.py`, `gui_apps.py`, `gui_permissions.py`, `gui_profiles.py`, `gui_profile_view.py`, `desktop.py`, `single_instance.py`, `autostart.py`, `app_icon.py`, `tray.py` | Desktop window (status, IP, PIN, settings switches), hide-to-tray, single instance, Start with Windows |

@@ -93,6 +93,7 @@ class PowerControl:
         self._clock = clock
         self._busy = False
         self._pending: tuple[str, float] | None = None
+        self._end_canceled = False
         self.actions: tuple[str, ...] = ()
         self.timed_actions: tuple[str, ...] = ()
         self.timer_active: Callable[[], bool] = lambda: False
@@ -128,8 +129,12 @@ class PowerControl:
             if action in ("restart", "shutdown"):
                 self._remember(action)
             result = await self._do(self._provider, action)
-            if action in ("restart", "shutdown") and result != "ok":
-                self._clear_pending(action)
+            if action in ("restart", "shutdown"):
+                if self._end_canceled:
+                    # WM_ENDSESSION(FALSE) already sent "failed" while the worker was returning.
+                    return
+                if result != "ok":
+                    self._clear_pending(action)
             await send(PowerResultMessage(action, "failed" if result == "locked" else result))
         finally:
             self._busy = False
@@ -149,6 +154,8 @@ class PowerControl:
             if action in ("sleep", "hibernate", "shutdown"):
                 self._remember(action)
             result = await self._do(self._provider, action)
+            if action == "shutdown" and self._end_canceled:
+                return "failed"
             if result != "ok" or action in ("sleep", "hibernate"):
                 self._clear_pending(action)
             return result
@@ -170,10 +177,12 @@ class PowerControl:
         pending = self._current_pending()
         if pending in ("shutdown", "restart"):
             self._pending = None
+            self._end_canceled = True
             return pending
         return None
 
     def _remember(self, action: str) -> None:
+        self._end_canceled = False
         self._pending = (action, self._clock() + PENDING_ACTION_TTL_S)
 
     def _clear_pending(self, action: str) -> None:

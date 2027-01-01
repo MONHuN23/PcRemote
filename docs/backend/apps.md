@@ -17,7 +17,9 @@ The phone opens programs that the owner approved on the PC, or brings their wind
 
 ## What can be approved
 
-Up to 12 entries: an `.exe` on a fixed drive, or the built-in **Sound settings** target. An optional working directory. Start options are a fixed list for each program, with the arguments written in the code: New window for Chromium browsers, Fullscreen for VLC, Open project folder (also in a new window) for VS Code.
+Up to 12 entries can be local fixed-drive executables, supported Store apps or **Sound settings**. Executables may have a working directory and fixed start options such as New window for Chromium, Fullscreen for VLC and Open project folder for VS Code.
+
+The PC's **Installed apps** picker reads AppsFolder and App Paths on demand. Search filters the local results. Only the six visible entries request thumbnails, with up to 64 cached. Saving rechecks the selection and rejects duplicate or redirected targets before writing the batch. Enable launch separately in Edit.
 
 Refused: network paths, links that lead elsewhere, scripts, shortcuts, command interpreters, terminals, script hosts and `explorer.exe` (`INTERPRETERS`).
 
@@ -36,6 +38,8 @@ All of these, checked for every message and again right before Windows is asked:
 
 ## One launch
 
+Window discovery can outlast the phone's permission or the unlocked desktop. The launcher checks both again after finding a single window, including after starting a program. If Windows already accepted the start, loss of permission at this point leaves the result at `started` and skips focus and placement.
+
 1. Look for windows of that program by its full path. Exactly one: restore it and bring it forward. More than one, or unclear: `multiple`, and nothing happens. A background process without a window doesn't count.
    With `start: false` the launcher stops here: no window is `closed`. With a `display_id` it then moves exactly this window (M9.2, [window-actions.md](window-actions.md#apps)).
 2. No window: check the file, its identity and the folder again, then start it once with `shell=False`, a fixed program name and separate arguments. PcRemote's own DLL folder and variables are not passed on.
@@ -43,7 +47,7 @@ All of these, checked for every message and again right before Windows is asked:
 
 VS Code with a project and Sound settings are always handed to the program itself, which has a single instance and picks the right window. VS Code's own trust question stays.
 
-**Store apps** (packages under `WindowsApps`, such as the ChatGPT desktop app) aren't supported: their folder changes with every update, and starting the file directly may be refused. Not tried on a real PC ([M8.8 steps](../../research/OPEN_QUESTIONS.md#r8-s-m88)).
+**Store apps** use only the exact package family and application IDs in [`PACKAGED`](../../backend/src/pcremote/apps.py). Windows activates that ID without arguments. The picker skips direct executables under `WindowsApps`. A saved ID can outlive an uninstall, so activation can still fail.
 
 There is no elevation. A program that asks for administrator rights is `admin`. If PcRemote itself runs as administrator, it only brings windows forward, because a started program would inherit the rights.
 

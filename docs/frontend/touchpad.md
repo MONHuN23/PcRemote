@@ -13,6 +13,7 @@ Pure Kotlin class (zero Compose imports) converting raw Android pointer events i
   * `dxMm = dxPx / xdpi * 25.4f`
   * `dyMm = dyPx / ydpi * 25.4f`
 * Computes `dtMs` from hardware `uptimeMillis` (never wall-clock arrival time) so Wi-Fi jitter never distorts velocity.
+* After movement starts, a stationary frame sends no packet. Its elapsed time counts toward the next move on that contact, including during a drag. A fresh contact starts its own clock. This keeps the speed and the PC's 80 ms idle reset consistent when Android delivers stationary samples separately or as history.
 
 ### Drag Lock
 

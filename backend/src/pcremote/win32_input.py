@@ -313,9 +313,9 @@ class Win32InputController:
         if (x, y) != (pt.x, pt.y):
             self._move_absolute(x, y)
 
-    def warp_cursor(self, x: int, y: int) -> None:
+    def warp_cursor(self, x: int, y: int) -> bool:
         """Jump to a pixel (display centre) through the same absolute ``SendInput`` path."""
-        self._move_absolute(int(x), int(y))
+        return self._move_absolute(int(x), int(y))
 
     def set_cursor_lock(self, rect: Rect | None) -> None:
         self._lock = check_rect(rect)

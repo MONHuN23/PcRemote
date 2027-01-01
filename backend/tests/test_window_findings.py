@@ -8,6 +8,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from pcremote.app_icons import IconStore
 from pcremote.display_backend import MockDisplayController
 from pcremote.launcher import AppLauncher, MockDesk
@@ -67,6 +69,28 @@ async def test_w3_a_store_apps_caption_is_never_its_name() -> None:
     reply = await service(win32({1: frame}, 1)).answer(WindowsGetMessage("a"), lambda: True)
     assert isinstance(reply, WindowsStateMessage) and reply.window is not None
     assert reply.window.name and "Kovács" not in repr(reply)
+
+
+@pytest.mark.parametrize("maximized", [False, True])
+async def test_front_move_and_recovery_keep_logical_size(maximized: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 800 x 600 physical at 125% is 640 x 480 logical on either display.
+    bounds = (100, 100, 900, 700)
+    window: dict[str, Any] = {"rect": MAIN if maximized else bounds, "normal": bounds,
+                              "maximized": maximized}
+    desk = win32({1: window}, 1)
+    client = service(desk)
+
+    def size() -> tuple[int, int]:
+        left, top, right, bottom = window["normal" if maximized else "rect"]
+        return right - left, bottom - top
+
+    out = await client.answer(WindowMoveMessage("out", "mock-tv"), lambda: True)
+    assert out.result == "ok" and size() == (1280, 960)  # 200%
+    # Keep recovery focus entirely inside the fake.
+    monkeypatch.setattr(desk, "bring_forward", lambda *args, **kwargs: True)
+    back = await client.answer(WindowMoveMessage("back", "mock-main", "mock-tv"), lambda: True)
+    assert back.result == "ok" and size() == (800, 600)
+    assert window["maximized"] is maximized
 
 
 def test_w4_a_maximized_window_keeps_its_place_beside_a_taskbar_on_the_left() -> None:

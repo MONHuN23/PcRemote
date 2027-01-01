@@ -1478,6 +1478,31 @@ class TransportTest {
     }
 
     @Test
+    fun briefPauseDoesNotSpendRestartGracePeriodOrBackoffEarly() = runTest {
+        val connector = RecordingConnector()
+        val link = connected(connector)
+        connector.latest.simulateClosed(ProtocolConstants.CLOSE_GOING_AWAY, ProtocolConstants.REASON_PC_RESTARTING)
+        advance(1_000)
+        link.pause()
+        advance(2_000)
+        link.resume()
+        assertEquals(ConnectionState.RestartWaiting, link.connectionState.value)
+        advance(11_999)
+        assertEquals(1, connector.connections.size)
+        advance(1)
+        assertEquals(ConnectionState.Connecting(1, RESTART_MAX_ATTEMPTS), link.connectionState.value)
+        connector.latest.simulateFailure()
+        link.pause()
+        advance(500)
+        link.resume()
+        link.retryNow() // registering the foreground Wi-Fi callback can report the same network
+        advance(9_499)
+        assertEquals(2, connector.connections.size)
+        advance(1)
+        assertEquals(ConnectionState.Connecting(2, RESTART_MAX_ATTEMPTS), link.connectionState.value)
+    }
+
+    @Test
     fun sleepTimerExecutingSuppressesReconnectAndBlockedDisarmsIt() = runTest {
         val connector = RecordingConnector()
         val transport = connected(connector)

@@ -29,7 +29,7 @@ flyout shows). Every app that plays media registers one: Chrome, Edge, Firefox, 
 
 ## 2. Which Session Gets the Command (`pick_target`)
 
-1. A session pinned in Media takes priority while it exists.
+1. A session pinned in Media takes priority while it exists. If an explicit playback ID disappears before dispatch, the command returns `no_session`. The refreshed snapshot can show another player without operating it.
 2. In automatic mode, prefer playing or paused sessions on the cursor’s monitor.
 3. If none match, consider all playing and paused sessions across displays.
 4. Within the chosen group, prefer playing sessions, breaking ties with Windows’ current session and then list order.
@@ -37,6 +37,8 @@ flyout shows). Every app that plays media registers one: Chrome, Edge, Firefox, 
 With multiple sources, Android includes `follow_cursor: true` in automatic commands so Windows checks the cursor again after the last poll. A single player remains controllable across displays. The app volume slider follows the same selection. System volume remains global.
 
 ### Jump to Media
+
+Jump uses an exact ID unless the phone requests cursor following. In that case a local eligible player wins, then the supplied ID. A missing fallback or timed-out lookup returns `jump_failed`. Each resolved Jump carries its own local window handle through the display lookup, even for two videos from the same browser. Only the result goes to the phone. The worker rechecks ownership and expiry before activation, tab changes and subsequent page focus. A Windows call already dispatched may finish.
 
 The crosshair button in the quick bar and Media jumps to the automatic target. The arrow beside it opens a list of players and browser tabs. For a player, Windows checks the selected session again, then centers the pointer on its display. Jump keeps a lock on that display and releases a lock elsewhere. It then restores the player's window if it is minimized, brings it to the front and, for a browser, can switch to the tab that plays. Playback and explicit session selection stay unchanged.
 

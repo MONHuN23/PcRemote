@@ -176,6 +176,8 @@ class AppLauncher:
                 return "multiple"
             if windows:
                 self._started.pop(entry.id, None)
+                if not self.desk.usable():
+                    return "locked"
                 if not valid():
                     return "disabled"
                 if self.desk.bring_forward(windows[0], entry):
@@ -210,7 +212,8 @@ class AppLauncher:
             if windows:
                 self._started.pop(entry.id, None)
             if windows and len(windows) == 1:
-                if not self.desk.bring_forward(windows[0], entry):
+                # The scan may have outlived the permission or an unlocked desktop.
+                if not self.desk.usable() or not valid() or not self.desk.bring_forward(windows[0], entry):
                     return "started"
                 shown.append(windows[0])
                 return "opened"

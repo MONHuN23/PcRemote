@@ -227,8 +227,13 @@ class WindowService:
 
                 if not guard():
                     return "busy"
-                if window.screen != there and not desk.move(window, there, guard=guard):
-                    return "failed"
+                if window.screen != there:
+                    # Match listed-window moves, including a maximized window's restore bounds.
+                    origin = _unique_display(displays, window.screen)
+                    if origin is None:
+                        return "failed"
+                    if not desk.move(window, there, guard=guard, scale=target.scale / origin.scale):
+                        return "failed"
                 if source is not None and guard():
                     desk.bring_forward(window, guard=guard)  # "ok" is about the place only
                 return "ok"
@@ -242,7 +247,12 @@ class WindowService:
         return result or "busy"
 
 
-def display_of(displays: Sequence[DisplayInfo], screen: Rect | None) -> str | None:
+def _unique_display(displays: Sequence[DisplayInfo], screen: Rect | None) -> DisplayInfo | None:
     """The one display with exactly this place. None: there is none, or more than one (mirrored)."""
-    found = [d.id for d in displays if display_rect(d) == screen]
+    found = [d for d in displays if display_rect(d) == screen]
     return found[0] if len(found) == 1 else None
+
+
+def display_of(displays: Sequence[DisplayInfo], screen: Rect | None) -> str | None:
+    display = _unique_display(displays, screen)
+    return display.id if display else None

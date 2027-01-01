@@ -26,9 +26,9 @@ What the phone needs to look like the approved prototype: the apps' own icons, t
 ## Moving a window
 
 1. The window in front, or with `from_display_id` the topmost one on that display (**Recover window from TV**). Desktop, taskbar, Start, hidden and tool windows don't count; a dialog stands for its program's window.
-2. It keeps its size and its relative place, inside the other display's work area. A maximized window is maximized there, a fullscreen one fills the display.
+2. The foreground and recovery commands use the same target/source DPI ratio as a listed window. The move preserves logical size and relative position within the destination work area, including the restore rectangle of a maximized window. A missing or ambiguous source cannot supply a reliable scale. The Windows provider declines fullscreen moves.
 3. All calls are asynchronous for the other program, and a window that doesn't respond is left alone. `ok` only after Windows says within 1.2 s that the window is on that display. Otherwise `failed`: for example a program that runs as administrator.
-4. `busy` while a display change is on trial. The session is checked before moving. A move already dispatched can finish after disconnect. Recovery currently attempts to bring the window forward without a second check. Its `ok` confirms location only. See [W1, W2 and W4](../../research/OPEN_QUESTIONS.md#r9-issues).
+4. `busy` while a display change is on trial. The session is checked before moving and before bringing the recovered window forward. A move already dispatched can finish after disconnect. Recovery's `ok` confirms location only. See [W1, W2 and W4](../../research/OPEN_QUESTIONS.md#r9-issues).
 
 `Show desktop` needs nothing new: it is the `key` message Win+D.
 

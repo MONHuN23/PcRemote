@@ -49,6 +49,18 @@ class UpdateCoreTest {
     }
 
     @Test
+    fun rejectsAmbiguousNumericVersions() {
+        assertNull(SemVer.parse("v01.5.0"))
+        assertNull(SemVer.parse("1.5.0-rc.01"))
+        assertNotNull(SemVer.parse("1.5.0-rc.0"))
+    }
+
+    @Test
+    fun inconsistentCachedTagCannotAdvertiseAnUpgrade() {
+        assertFalse(isNewerStableRelease(sampleRelease("v1.3.0", "1.5.0"), "1.4.0"))
+    }
+
+    @Test
     fun isNewerStableReleaseRejectsPrereleaseAndEqualVersions() {
         val stable150 = sampleRelease("v1.5.0", "1.5.0")
         val pre160 = sampleRelease("v1.6.0-rc1", "1.6.0-rc1")
@@ -152,6 +164,9 @@ class UpdateCoreTest {
         val ok = verifyCandidateApk(installed, release, validCandidate, apkSha, apkSha, "/cache/PcRemote-1.5.0.apk")
         assertTrue(ok is ApkVerificationResult.Verified)
         assertEquals(105009L, (ok as ApkVerificationResult.Verified).versionCode)
+        val stale = release.copy(tagName = "v1.3.0")
+        assertTrue(verifyCandidateApk(installed, stale, validCandidate, apkSha, apkSha, "/cache/a.apk")
+            is ApkVerificationResult.VersionIncompatible)
 
         // 2. Valid Android V3 rotated certificate whose lineage includes installed cert
         val rotated = validCandidate.copy(
@@ -436,6 +451,7 @@ class UpdateCoreTest {
             }
             assertTrue(started.await(5, TimeUnit.SECONDS))
             delay(50)
+            val cancelStart = System.nanoTime()
             job.cancel()
             var cancelled = false
             try {
@@ -444,6 +460,9 @@ class UpdateCoreTest {
                 cancelled = true
             }
             assertTrue(cancelled)
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cancelStart)
+            println("Stalled APK cancellation to job completion: $elapsedMs ms")
+            assertTrue("Cancellation waited $elapsedMs ms for a stalled body", elapsedMs < 2_000)
             assertFalse(dest.exists())
             assertFalse(File(dir, "${dest.name}.part").exists())
         } finally {

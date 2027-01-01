@@ -250,7 +250,8 @@ class _PageSteps:
         if phone.holding or (lock is not None and not contains(lock, x, y)):
             return False
         before = inp.cursor_position()
-        inp.warp_cursor(x, y)
+        if not inp.warp_cursor(x, y):
+            return False
         inp.move_cursor_pixels(4, 4)  # the pointer may have been there already
         if before is not None:
             self._pointer = before, inp.cursor_position()
@@ -1060,7 +1061,10 @@ class PcRemoteServer:
             return False
         if isinstance(msg, MouseButtonMessage) and msg.action == "up" and msg.button not in phone.holding:
             return False  # we let go of it already; it must not touch the other phone's button
-        return not is_action(msg) or self.turns.claim(phone)
+        if is_action(msg):
+            return self.turns.claim(phone)
+        # A zero delta needs no turn, but can reset the owner's speed and fractions.
+        return not isinstance(msg, MoveMessage) or self.turns.owner is phone
 
     def _serve(self, phone: Session, msg: ClientMessage, coro: Coroutine[Any, Any, None]) -> None:
         """Answer ``msg`` in the background. An action keeps the turn until it is done."""
@@ -1801,19 +1805,21 @@ class PcRemoteServer:
 
     def _focus_display(self, phone: Session, msg: FocusDisplayMessage, displays: list[DisplayInfo]) -> str:
         """Apply a jump/lock request on the event-loop thread; returns the wire result."""
-        if not msg.lock:
-            self._set_lock(phone, None, None)
         if msg.id is None:
+            self._set_lock(phone, None, None)
             return "ok"
         target = find_display(displays, msg.id)
         if target is None:
             return "not_found"
         cursor_on_target = display_at(displays, self.input.cursor_position()) is target
         if msg.jump or (msg.lock and not cursor_on_target):
-            self.input.warp_cursor(*display_center(target))
+            if not self.input.warp_cursor(*display_center(target)):
+                return "failed"
             self.ballistics.reset()  # no leftover velocity carried onto the new display
         if msg.lock:
             self._set_lock(phone, target.id, display_rect(target))
+        else:
+            self._set_lock(phone, None, None)
         log.info("display %s: %s%s", target.name, "jump " if msg.jump else "",
                  "locked" if msg.lock else "unlocked")
         return "ok"

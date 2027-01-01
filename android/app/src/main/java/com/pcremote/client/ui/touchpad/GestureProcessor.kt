@@ -81,6 +81,9 @@ class GestureProcessor(
     private var primaryId: Long = -1L
     private var primaryDownTimeMs: Long = 0L
     private var primaryLastTimeMs: Long = 0L
+    // A stationary frame sends nothing. Its hardware time still belongs to
+    // the next delta on this contact, just as if it arrived in history.
+    private var moveDtMs = 0
     private var primaryStartXpx: Float = 0f
     private var primaryStartYpx: Float = 0f
     private var primaryPrevXpx: Float = 0f
@@ -128,7 +131,6 @@ class GestureProcessor(
         val events = mutableListOf<GestureEvent>()
         var moveDxMm = 0f
         var moveDyMm = 0f
-        var moveDtMs = 0
         var scrollDx = 0f
         var scrollDy = 0f
 
@@ -668,6 +670,7 @@ class GestureProcessor(
 
     private fun startOneFingerDown(pointer: TouchPointer, uptimeMs: Long) {
         state = State.ONE_FINGER_DOWN
+        moveDtMs = 0
         primaryId = pointer.id
         primaryDownTimeMs = uptimeMs
         primaryLastTimeMs = uptimeMs

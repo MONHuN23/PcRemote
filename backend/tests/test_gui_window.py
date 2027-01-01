@@ -683,6 +683,48 @@ def test_layout_rects_keep_the_shape_inside_the_box() -> None:
     assert layout_rects([], 284, 88) == []
 
 
+def test_slow_icon_does_not_block_picker_search(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    import time
+    from pcremote import gui_picker
+
+    win = window(root)
+    items = [gui_picker.Candidate(AppEntry("draft", name, f"C:\\{name}.exe")) for name in ("One", "Two")]
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    reads = []
+
+    def stalled(item: gui_picker.Candidate) -> Any:
+        reads.append((item.entry.name, threading.current_thread() is threading.main_thread()))
+        if len(reads) == 1:
+            started.set()
+            release.wait(1)
+            finished.set()
+        return None
+
+    monkeypatch.setattr(gui_picker, "discover", lambda _: (items, True))
+    monkeypatch.setattr(gui_picker, "thumbnail", stalled)
+    root.deiconify()
+    win.apps.open()
+    win.apps.find.invoke()
+    picker = win.apps.picker
+    until = time.monotonic() + 4
+    try:
+        while not started.is_set() and time.monotonic() < until:
+            root.update()
+        assert started.is_set()
+        picker.search.insert(0, "two")
+        picker.filter()
+        assert len(picker.buttons) == 1
+        assert not finished.is_set(), f"Search waited for the icon reader: {reads}"
+    finally:
+        release.set()
+    while len(reads) < 2 and time.monotonic() < until:
+        root.update()
+    assert reads == [("One", False), ("Two", False)]
+    win.apps.close_picker()
+    root.update()
+
+
 def test_search_installed(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     import time
     from pcremote import gui_picker
