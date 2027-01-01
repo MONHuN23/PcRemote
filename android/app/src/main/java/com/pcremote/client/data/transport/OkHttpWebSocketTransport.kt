@@ -28,6 +28,7 @@ import com.pcremote.client.protocol.ProtocolJson
 import com.pcremote.client.protocol.ScrollMessage
 import com.pcremote.client.protocol.ServerMessage
 import com.pcremote.client.protocol.TimerAction
+import com.pcremote.client.protocol.TimerOutcome
 import com.pcremote.client.protocol.TimerStateMessage
 import com.pcremote.client.protocol.TurnAckMessage
 import com.pcremote.client.protocol.WindowListMessage
@@ -69,6 +70,8 @@ class OkHttpWebSocketTransport(
     private val clientName: String = defaultClientName(),
     private val backoffDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val backoffDelaysMs: List<Long> = DEFAULT_BACKOFF_DELAYS_MS,
+    private val restartInitialDelayMs: Long = DEFAULT_RESTART_INITIAL_DELAY_MS,
+    private val restartBackoffDelaysMs: List<Long> = DEFAULT_RESTART_BACKOFF_DELAYS_MS,
     private val connector: WebSocketConnector = defaultConnector(),
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val vpn: VpnAccess = VpnAccess { null },
@@ -101,13 +104,23 @@ class OkHttpWebSocketTransport(
     private var reconnectHalted: Boolean = false
     /** The attempt under way or waited for; 0 while connected. */
     private var attempt: Int = 0
+    /** Attempt budget for the active cycle ([MAX_ATTEMPTS] normally, [RESTART_MAX_ATTEMPTS] after restart). */
+    private var currentMaxAttempts: Int = MAX_ATTEMPTS
     /** The attempt [resume] goes on with; null = not paused. */
     private var pausedAttempt: Int? = null
+    private var pausedMaxAttempts: Int = MAX_ATTEMPTS
     private var reconnectJob: Job? = null
     /** Ends an attempt that the PC doesn't answer. */
     private var deadlineJob: Job? = null
     private var currentHostname: String? = null
     private var lastAuthErrorMessage: String? = null
+
+    /** Acknowledged power transition expected to drop the socket soon; cleared on failure/expiry. */
+    private var expectedPower: PowerTransition? = null
+    private var expectedPowerDeadlineMs: Long = 0L
+    /** Tracks sleep-timer changes on this session so old historical outcomes aren't treated as live. */
+    private var seenTimerState: Boolean = false
+    private var lastTimerOutcome: TimerOutcome? = null
 
     /** When the unanswered ping was sent; null = none outstanding. */
     private var pingSentAtMs: Long? = null
@@ -117,9 +130,16 @@ class OkHttpWebSocketTransport(
     private var lastTurn: Long = 0L
 
     override fun connect(host: String, port: Int, pin: String?, remote: RemoteTarget?) =
-        dial(host, port, pin, remote, firstAttempt = 1)
+        dial(host, port, pin, remote, firstAttempt = 1, maxAttempts = MAX_ATTEMPTS)
 
-    private fun dial(host: String, port: Int, pin: String?, remote: RemoteTarget?, firstAttempt: Int) {
+    private fun dial(
+        host: String,
+        port: Int,
+        pin: String?,
+        remote: RemoteTarget?,
+        firstAttempt: Int,
+        maxAttempts: Int = MAX_ATTEMPTS,
+    ) {
         val closeOld: () -> Unit
         val gen: Long
         synchronized(lock) {
@@ -138,10 +158,15 @@ class OkHttpWebSocketTransport(
             manualDisconnect = false
             reconnectHalted = false
             pausedAttempt = null
+            pausedMaxAttempts = MAX_ATTEMPTS
             attempt = firstAttempt
+            currentMaxAttempts = maxAttempts
             currentHostname = null
             lastAuthErrorMessage = null
-            _connectionState.value = ConnectionState.Connecting(attempt)
+            clearExpectedPowerLocked()
+            seenTimerState = false
+            lastTimerOutcome = null
+            _connectionState.value = ConnectionState.Connecting(attempt, currentMaxAttempts)
         }
         closeOld()
         open(host.trim(), port, gen)
@@ -163,7 +188,8 @@ class OkHttpWebSocketTransport(
             remote = targetRemote
             if (wsToUse != null) {
                 attempt = 1
-                _connectionState.value = ConnectionState.Authenticating(currentHostname, attempt)
+                currentMaxAttempts = MAX_ATTEMPTS
+                _connectionState.value = ConnectionState.Authenticating(currentHostname, attempt, currentMaxAttempts)
                 startDeadlineLocked(activeGen)
             }
             jsonPayload = ProtocolJson.encodeToString(
@@ -219,16 +245,20 @@ class OkHttpWebSocketTransport(
     override fun pause() {
         val close = synchronized(lock) {
             val state = _connectionState.value
-            val next = when {
-                state is ConnectionState.Connected -> 1
-                state is ConnectionState.Reconnecting -> attempt
+            val (next, max) = when {
+                state is ConnectionState.Connected -> 1 to MAX_ATTEMPTS
+                state is ConnectionState.RestartWaiting -> 1 to RESTART_MAX_ATTEMPTS
+                state is ConnectionState.Reconnecting -> attempt to currentMaxAttempts
                 // It was dialed, so it counts.
-                state.attempt != null -> attempt + 1
+                state.attempt != null -> (attempt + 1) to currentMaxAttempts
                 // The user may be on the way to the Tailscale app: try again when they come back.
-                state is ConnectionState.RouteFailed && state.problem.retryable -> attempt
+                state is ConnectionState.RouteFailed && state.problem.retryable -> attempt to currentMaxAttempts
                 else -> return
             }
-            stopLocked().also { pausedAttempt = next }
+            stopLocked().also {
+                pausedAttempt = next
+                pausedMaxAttempts = max
+            }
         }
         close()
     }
@@ -236,16 +266,23 @@ class OkHttpWebSocketTransport(
     override fun resume() {
         val host: String
         val next: Int
+        val max: Int
         synchronized(lock) {
             next = pausedAttempt ?: return
+            max = pausedMaxAttempts
             pausedAttempt = null
+            pausedMaxAttempts = MAX_ATTEMPTS
             host = targetHost ?: return
-            if (next > MAX_ATTEMPTS) {
+            if (next > max) {
                 _connectionState.value = ConnectionState.Unreachable
                 return
             }
         }
-        dial(host, targetPort, targetPin, targetRemote, next)
+        dial(host, targetPort, targetPin, targetRemote, next, max)
+    }
+
+    override fun clearExpectedPower() {
+        synchronized(lock) { clearExpectedPowerLocked() }
     }
 
     override fun disconnect(expectedSession: String?) = disconnect(expectedSession, forget = false)
@@ -284,7 +321,12 @@ class OkHttpWebSocketTransport(
         manualDisconnect = true
         reconnectHalted = true
         attempt = 0
+        currentMaxAttempts = MAX_ATTEMPTS
         pausedAttempt = null
+        pausedMaxAttempts = MAX_ATTEMPTS
+        clearExpectedPowerLocked()
+        seenTimerState = false
+        lastTimerOutcome = null
         reconnectJob?.cancel()
         reconnectJob = null
         deadlineJob?.cancel()
@@ -292,6 +334,63 @@ class OkHttpWebSocketTransport(
         activeGen += 1L
         _connectionState.value = ConnectionState.Disconnected
         return close
+    }
+
+    private fun armExpectedPowerLocked(transition: PowerTransition) {
+        expectedPower = transition
+        expectedPowerDeadlineMs = clockMs() + POWER_EXPECTATION_MS
+    }
+
+    private fun clearExpectedPowerLocked() {
+        expectedPower = null
+        expectedPowerDeadlineMs = 0L
+    }
+
+    private fun resolvePowerTransitionLocked(closeCode: Int?, closeReason: String?): PowerTransition? {
+        val expected = expectedPower?.takeIf { clockMs() <= expectedPowerDeadlineMs }
+        if (closeCode == ProtocolConstants.CLOSE_GOING_AWAY) {
+            when (closeReason) {
+                ProtocolConstants.REASON_PC_RESTARTING -> return PowerTransition.RESTART
+                ProtocolConstants.REASON_PC_SHUTTING_DOWN ->
+                    return if (expected == PowerTransition.RESTART) PowerTransition.RESTART else PowerTransition.SHUTDOWN
+                ProtocolConstants.REASON_PC_SLEEPING ->
+                    return if (expected == PowerTransition.HIBERNATE) PowerTransition.HIBERNATE else PowerTransition.SLEEP
+                ProtocolConstants.REASON_PC_HIBERNATING -> return PowerTransition.HIBERNATE
+            }
+        }
+        return expected
+    }
+
+    private fun handlePowerTransitionLocked(transition: PowerTransition) {
+        clearExpectedPowerLocked()
+        if (transition == PowerTransition.RESTART) {
+            scheduleRestartLocked()
+            return
+        }
+        reconnectHalted = true
+        reconnectJob?.cancel()
+        reconnectJob = null
+        deadlineJob?.cancel()
+        attempt = 0
+        currentMaxAttempts = MAX_ATTEMPTS
+        _connectionState.value = ConnectionState.PowerOffline(transition)
+    }
+
+    private fun scheduleRestartLocked() {
+        val host = targetHost ?: return
+        val port = targetPort
+        if (reconnectJob?.isActive == true) return
+        currentMaxAttempts = RESTART_MAX_ATTEMPTS
+        attempt = 1
+        val scheduledGen = activeGen
+        _connectionState.value = ConnectionState.RestartWaiting
+        reconnectJob = scope.launch(backoffDispatcher) {
+            delay(restartInitialDelayMs)
+            val nextGen = synchronized(lock) { beginAttemptLocked(scheduledGen) }
+            if (nextGen != null) {
+                open(host, port, nextGen)
+            }
+        }
     }
 
     override fun send(message: ClientMessage, expectedSession: String?): Boolean {
@@ -420,7 +519,7 @@ class OkHttpWebSocketTransport(
         if (activeGen != scheduledGen || manualDisconnect || reconnectHalted) return null
         reconnectJob = null
         activeGen += 1L
-        _connectionState.value = ConnectionState.Connecting(attempt)
+        _connectionState.value = ConnectionState.Connecting(attempt, currentMaxAttempts)
         return activeGen
     }
 
@@ -429,21 +528,23 @@ class OkHttpWebSocketTransport(
         val port = targetPort
         if (reconnectJob?.isActive == true) return
 
-        if (attempt >= MAX_ATTEMPTS) {
+        if (attempt >= currentMaxAttempts) {
             reconnectHalted = true
+            currentMaxAttempts = MAX_ATTEMPTS
             _connectionState.value = ConnectionState.Unreachable
             return
         }
         attempt += 1
         val scheduledGen = activeGen
-        val delayMs = if (backoffDelaysMs.isEmpty()) {
+        val delays = if (currentMaxAttempts == RESTART_MAX_ATTEMPTS) restartBackoffDelaysMs else backoffDelaysMs
+        val delayMs = if (delays.isEmpty()) {
             500L
         } else {
-            val index = (attempt - 1).coerceAtMost(backoffDelaysMs.lastIndex)
-            backoffDelaysMs[index]
+            val rawIndex = if (currentMaxAttempts == RESTART_MAX_ATTEMPTS) attempt - 2 else attempt - 1
+            delays[rawIndex.coerceIn(0, delays.lastIndex)]
         }
 
-        _connectionState.value = ConnectionState.Reconnecting(attempt)
+        _connectionState.value = ConnectionState.Reconnecting(attempt, currentMaxAttempts)
         reconnectJob = scope.launch(backoffDispatcher) {
             delay(delayMs)
             val nextGen = synchronized(lock) { beginAttemptLocked(scheduledGen) }
@@ -457,6 +558,8 @@ class OkHttpWebSocketTransport(
         private val gen: Long,
     ) : WebSocketListener() {
         private var requiresPin = false
+        private var peerCloseCode: Int? = null
+        private var peerCloseReason: String? = null
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
             synchronized(lock) {
@@ -500,11 +603,11 @@ class OkHttpWebSocketTransport(
                             socketToCloseForPin = webSocket
                         } else if (!msg.authRequired) {
                             targetPin = null
-                            _connectionState.value = ConnectionState.Authenticating(msg.hostname, attempt)
+                            _connectionState.value = ConnectionState.Authenticating(msg.hostname, attempt, currentMaxAttempts)
                         } else if (!targetPin.isNullOrBlank() &&
                             (remote?.hostname == null || remote.hostname == msg.hostname)
                         ) {
-                            _connectionState.value = ConnectionState.Authenticating(msg.hostname, attempt)
+                            _connectionState.value = ConnectionState.Authenticating(msg.hostname, attempt, currentMaxAttempts)
                             authPayloadToSend = ProtocolJson.encodeToString(
                                 ClientMessage.serializer(),
                                 AuthMessage(targetPin!!, clientName, shareId),
@@ -543,10 +646,14 @@ class OkHttpWebSocketTransport(
                     is AuthOkMessage -> {
                         if (_connectionState.value !is ConnectionState.Authenticating || msg.sessionId.isBlank()) return
                         attempt = 0
+                        currentMaxAttempts = MAX_ATTEMPTS
                         deadlineJob?.cancel()
                         lastAuthErrorMessage = null
                         reconnectHalted = false
                         wasConnected = true
+                        clearExpectedPowerLocked()
+                        seenTimerState = false
+                        lastTimerOutcome = null
                         targetRemote = targetRemote?.copy(hostname = currentHostname)
                         lastTurn = msg.turns?.turn ?: 0L
                         _connectionState.value = ConnectionState.Connected(
@@ -582,9 +689,43 @@ class OkHttpWebSocketTransport(
                         )
                     }
 
+                    is PowerResultMessage -> {
+                        val transition = when (PowerAction.of(msg.action)) {
+                            PowerAction.SHUTDOWN -> PowerTransition.SHUTDOWN
+                            PowerAction.RESTART -> PowerTransition.RESTART
+                            PowerAction.SLEEP -> PowerTransition.SLEEP
+                            PowerAction.LOCK, null -> null
+                        }
+                        if (transition != null) {
+                            if (msg.result == "ok") armExpectedPowerLocked(transition)
+                            else if (expectedPower == transition) clearExpectedPowerLocked()
+                        }
+                    }
+
+                    is TimerStateMessage -> {
+                        val executing = msg.timer?.takeIf { it.state != "running" }?.action
+                        val transition = when (executing?.let(TimerAction::of)) {
+                            TimerAction.SHUTDOWN -> PowerTransition.SHUTDOWN
+                            TimerAction.SLEEP -> PowerTransition.SLEEP
+                            TimerAction.HIBERNATE -> PowerTransition.HIBERNATE
+                            null -> null
+                        }
+                        if (transition != null) {
+                            armExpectedPowerLocked(transition)
+                        } else if (seenTimerState && msg.last != null && msg.last != lastTimerOutcome) {
+                            if (msg.last.result == "accepted" && TimerAction.of(msg.last.action) == TimerAction.SHUTDOWN) {
+                                armExpectedPowerLocked(PowerTransition.SHUTDOWN)
+                            } else {
+                                clearExpectedPowerLocked()
+                            }
+                        }
+                        seenTimerState = true
+                        lastTimerOutcome = msg.last
+                    }
+
                     is ClipboardResultMessage, is FocusMessage, is MediaStateMessage,
-                    is MediaTabsMessage, is DisplaysMessage, is PowerResultMessage, is LockStateMessage,
-                    is TimerStateMessage, is AppsStateMessage, is AppResultMessage, is DisplaySetupMessage,
+                    is MediaTabsMessage, is DisplaysMessage, is LockStateMessage,
+                    is AppsStateMessage, is AppResultMessage, is DisplaySetupMessage,
                     is IconMessage, is CursorMessage, is WindowsStateMessage, is WindowListMessage,
                     is WindowResultMessage,
                     is com.pcremote.client.protocol.DisplayChangePendingMessage -> Unit
@@ -598,6 +739,12 @@ class OkHttpWebSocketTransport(
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            synchronized(lock) {
+                if (gen == activeGen && closedGen != gen) {
+                    peerCloseCode = code
+                    peerCloseReason = reason
+                }
+            }
             val replyCode = if (
                 code in 1000..4999 &&
                 code != 1004 &&
@@ -613,6 +760,37 @@ class OkHttpWebSocketTransport(
             webSocket.close(replyCode, reason)
         }
 
+        private fun handleTerminalCloseCodeLocked(code: Int): Boolean {
+            return when (code) {
+                ProtocolConstants.CLOSE_AUTH_FAILED -> {
+                    clearExpectedPowerLocked()
+                    reconnectHalted = true
+                    reconnectJob?.cancel()
+                    reconnectJob = null
+                    currentMaxAttempts = MAX_ATTEMPTS
+                    _connectionState.value = ConnectionState.PinRequired(
+                        hostname = currentHostname,
+                        errorMessage = lastAuthErrorMessage ?: "Authentication failed",
+                        remoteIp = targetRemote?.ip,
+                    )
+                    true
+                }
+
+                ProtocolConstants.CLOSE_SESSION_REPLACED, ProtocolConstants.CLOSE_TWO_PHONES -> {
+                    clearExpectedPowerLocked()
+                    reconnectHalted = true
+                    reconnectJob?.cancel()
+                    reconnectJob = null
+                    currentMaxAttempts = MAX_ATTEMPTS
+                    _connectionState.value = if (code == ProtocolConstants.CLOSE_TWO_PHONES) ConnectionState.TwoPhones
+                        else ConnectionState.ReplacedElsewhere
+                    true
+                }
+
+                else -> false
+            }
+        }
+
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             synchronized(lock) {
                 if (gen != activeGen || closedGen == gen) return
@@ -623,31 +801,14 @@ class OkHttpWebSocketTransport(
                     _connectionState.value = ConnectionState.Disconnected
                     return
                 }
-                when (code) {
-                    ProtocolConstants.CLOSE_AUTH_FAILED -> {
-                        reconnectHalted = true
-                        reconnectJob?.cancel()
-                        reconnectJob = null
-                        _connectionState.value = ConnectionState.PinRequired(
-                            hostname = currentHostname,
-                            errorMessage = lastAuthErrorMessage ?: "Authentication failed",
-                            remoteIp = targetRemote?.ip,
-                        )
-                    }
-
-                    ProtocolConstants.CLOSE_SESSION_REPLACED, ProtocolConstants.CLOSE_TWO_PHONES -> {
-                        reconnectHalted = true
-                        reconnectJob?.cancel()
-                        reconnectJob = null
-                        _connectionState.value = if (code == ProtocolConstants.CLOSE_TWO_PHONES) ConnectionState.TwoPhones
-                            else ConnectionState.ReplacedElsewhere
-                    }
-
-                    else -> {
-                        if (!reconnectHalted) {
-                            scheduleReconnectLocked()
-                        }
-                    }
+                if (handleTerminalCloseCodeLocked(code)) return
+                val power = resolvePowerTransitionLocked(code, reason)
+                if (power != null) {
+                    handlePowerTransitionLocked(power)
+                    return
+                }
+                if (!reconnectHalted) {
+                    scheduleReconnectLocked()
                 }
             }
         }
@@ -659,10 +820,17 @@ class OkHttpWebSocketTransport(
                 activeSocket = null
                 stopPingLocked()
                 if (manualDisconnect || reconnectHalted) return
+                val savedCode = peerCloseCode
+                val savedReason = peerCloseReason
                 when {
                     targetRemote != null && response?.code == 403 -> failRouteLocked(RouteProblem.REFUSED)
                     t is SharedAddressException -> failRouteLocked(RouteProblem.FULL_NAME_NEEDED)
-                    else -> scheduleReconnectLocked()
+                    savedCode != null && handleTerminalCloseCodeLocked(savedCode) -> Unit
+                    else -> {
+                        val power = resolvePowerTransitionLocked(savedCode, savedReason)
+                        if (power != null) handlePowerTransitionLocked(power)
+                        else scheduleReconnectLocked()
+                    }
                 }
             }
         }
@@ -671,6 +839,15 @@ class OkHttpWebSocketTransport(
     companion object {
         /** Before attempt 1 after a lost link, before attempt 2 and before attempt 3. */
         val DEFAULT_BACKOFF_DELAYS_MS: List<Long> = listOf(500L, 2000L, 5000L)
+
+        /** Initial grace period while Windows shuts down and begins booting after Restart. */
+        const val DEFAULT_RESTART_INITIAL_DELAY_MS = 15_000L
+
+        /** Gentle intervals between bounded reconnection attempts after Restart. */
+        val DEFAULT_RESTART_BACKOFF_DELAYS_MS: List<Long> = listOf(10_000L, 10_000L, 15_000L, 15_000L, 20_000L)
+
+        /** Window in which a disconnect after an acknowledged power action is treated as expected. */
+        const val POWER_EXPECTATION_MS = 65_000L
 
         /** From dialing to the login, with room for a slow start of the VPN's route. */
         const val ATTEMPT_TIMEOUT_MS = 8000L

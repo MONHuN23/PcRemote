@@ -25,6 +25,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.ui.*
+import com.pcremote.client.ui.connection.SpinningLoader
+import com.pcremote.client.ui.connection.UpdateBadgeDot
 import com.pcremote.client.ui.power.PowerStage
 import com.pcremote.client.ui.theme.*
 
@@ -48,6 +50,7 @@ internal fun TopStatusBar(
     powerStage: PowerStage?,
     isPowerOpen: Boolean,
     onTogglePower: () -> Unit,
+    hasUpdate: Boolean = false,
 ) {
     val connected = connectionState is ConnectionState.Connected && powerStage == null
     Row(Modifier.height(height).fillMaxWidth().padding(start = 12.dp, end = 12.dp),
@@ -57,17 +60,17 @@ internal fun TopStatusBar(
         if (connected && (displays.hasList || displays.locked != null)) {
             DisplaysButton(displays, isDisplaysOpen, onToggleDisplays)
         }
-        HeaderButton("Media", Glyphs.Media, isMediaOpen, Modifier.testTag("btn_media"), onToggleMedia)
-        HeaderButton("Controls", Glyphs.Controls, isControlsOpen, Modifier.testTag("btn_controls"), onToggleControls)
+        HeaderButton("Media", Glyphs.Media, isMediaOpen, Modifier.testTag("btn_media"), onClick = onToggleMedia)
+        HeaderButton("Controls", Glyphs.Controls, isControlsOpen, Modifier.testTag("btn_controls"), badge = hasUpdate, onClick = onToggleControls)
         if (connected && connectionState.power.isNotEmpty()) {
-            HeaderButton("Power", Glyphs.Power, isPowerOpen, Modifier.testTag("btn_power"), onTogglePower)
+            HeaderButton("Power", Glyphs.Power, isPowerOpen, Modifier.testTag("btn_power"), onClick = onTogglePower)
         }
     }
 }
 
 /** Opens and closes a panel. Icons only, so that the PC's name fits. */
 @Composable
-private fun HeaderButton(name: String, icon: ImageVector, open: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun HeaderButton(name: String, icon: ImageVector, open: Boolean, modifier: Modifier, badge: Boolean = false, onClick: () -> Unit) {
     Box(
         modifier.size(48.dp).clip(CircleShape).background(if (open) Selected else Color.Transparent)
             .clickable(role = Role.Button, onClick = onClick)
@@ -75,6 +78,14 @@ private fun HeaderButton(name: String, icon: ImageVector, open: Boolean, modifie
         Alignment.Center,
     ) {
         Icon(icon, null, Modifier.size(24.dp), if (open) OnSelectedBlue else TextPrimary)
+        if (badge) {
+            UpdateBadgeDot(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 10.dp, end = 10.dp)
+                    .testTag("controls_update_badge"),
+            )
+        }
     }
 }
 
@@ -84,6 +95,11 @@ private fun PcStatus(
 ) {
     val measure = widths(Detail)
     val status = power?.status ?: routeStatus
+    val statusColor = when {
+        power == null -> null
+        power.isOffline && !state.isTrying -> TextSecondary
+        else -> StatusConnectingColor
+    }
     BoxWithConstraints(modifier.fillMaxHeight().testTag("connection_status_badge")
         .clickable(role = Role.Button, onClick = onClick)
         .semantics { contentDescription = listOfNotNull(status, host).joinToString(", ") }
@@ -94,13 +110,16 @@ private fun PcStatus(
             if (showHost) Text(host.orEmpty(), style = Action.copy(fontSize = nameSize,
                 lineHeight = Control.lineHeight, fontWeight = FontWeight.SemiBold),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            ConnectionStatus(state, status, singleLine = true, color = if (power != null) StatusConnectingColor else null)
+            ConnectionStatus(state, status, singleLine = true, color = statusColor)
+        } else if (state.isTrying) {
+            SpinningLoader(TextPrimary, size = 20.dp)
         } else Icon(if (power != null) Glyphs.Power else when (state) {
             is ConnectionState.Connected -> Icons.Default.CheckCircle
             is ConnectionState.PinRequired -> Icons.Default.Lock
             is ConnectionState.NoPinConfirmation -> Icons.Default.LockOpen
             ConnectionState.ReplacedElsewhere, ConnectionState.TwoPhones -> Icons.Default.DevicesOther
-            ConnectionState.Disconnected, ConnectionState.Unreachable, is ConnectionState.RouteFailed -> Icons.Default.LinkOff
+            ConnectionState.Disconnected, ConnectionState.Unreachable, is ConnectionState.PowerOffline,
+            is ConnectionState.RouteFailed -> Icons.Default.LinkOff
             else -> Icons.Default.Sync
         }, null, Modifier.size(20.dp), tint = TextPrimary)
     }

@@ -17,12 +17,12 @@
 ## 2. Transport Seam (`data/transport/`)
 
 ### `RemoteTransport` Interface
-* `val connectionState: StateFlow<ConnectionState>` (`Disconnected`, `Connecting`, `Authenticating`, `Connected`, `PinRequired`, `NoPinConfirmation`, `ReplacedElsewhere`, `TwoPhones`, `Reconnecting`, `Unreachable`, `RouteFailed`). `ConnectionState.attempt` is 1–3 while the phone is on its way by itself, else null
+* `val connectionState: StateFlow<ConnectionState>` (`Disconnected`, `Connecting`, `Authenticating`, `Connected`, `PinRequired`, `NoPinConfirmation`, `ReplacedElsewhere`, `TwoPhones`, `Reconnecting`, `RestartWaiting`, `PowerOffline`, `Unreachable`, `RouteFailed`). `ConnectionState.attempt` is `1..maxAttempts` (`3` normally, `6` after restart) while dialing/retrying, else null; `isTrying` also covers `RestartWaiting`
 * `fun connect(host: String, port: Int, pin: String?, remote: RemoteTarget? = null)`: with `remote` only the VPN may be used
 * `fun submitPin(pin: String)`, `fun acceptNoPin()` (answer to `NoPinConfirmation`)
-* `fun retryNow()`: ends a reconnect wait early, does nothing in other states. `fun retryRemote()`: the VPN came up; also leaves `RouteFailed` when the problem is `retryable`
-* `fun pause()`, `fun resume()`: the app leaves the screen and comes back
-* `fun disconnect(expectedSession: String? = null)`
+* `fun retryNow()`: ends a reconnect wait early, does nothing in other states (including `RestartWaiting` and `PowerOffline`). `fun retryRemote()`: the VPN came up; also leaves `RouteFailed` when the problem is `retryable`
+* `fun pause()`, `fun resume()`: the app leaves the screen and comes back (never auto-dials `PowerOffline` or manual `Disconnected`)
+* `fun disconnect(expectedSession: String? = null)`, `fun clearExpectedPower()`
 * `fun send(message: ClientMessage, expectedSession: String? = null): Boolean`
 
 ### `OkHttpWebSocketTransport`
@@ -36,7 +36,9 @@
   * `4001` (auth failed/timeout) → transition to `PinRequired`, **stop** auto-retry.
   * `4002` (session replaced) → transition to `ReplacedElsewhere`, **stop** auto-retry.
   * `4003` (two phones are connected) → transition to `TwoPhones`, **stop** auto-retry.
-  * Anything else → the next of [three attempts](#three-attempts-m97).
+  * `1001` with `PC_SHUTTING_DOWN` / `PC_SLEEPING` / `PC_HIBERNATING` (captured in both `onClosing` and `onClosed` so abrupt TCP resets after the close frame still work), or a socket drop after an acknowledged `power_result: "ok"` (`shutdown` / `sleep`) or executing/accepted sleep timer → transition to `PowerOffline`, **suppress** automatic reconnection and UDP moved-PC discovery.
+  * `1001` with `PC_RESTARTING`, or a socket drop after an acknowledged `power_result: "ok"` (`restart`) → transition to `RestartWaiting` (15 s initial grace wait, then up to `RESTART_MAX_ATTEMPTS = 6` gentle bounded attempts at 10–20 s intervals; pauses cleanly in background and cancels immediately).
+  * Anything else (unexpected network/server loss, unacknowledged power commands, failed/cancelled/expired power transitions, normal `1001`) → the next of [three attempts](#three-attempts-m97). Never assumes the PC powered off solely from connection loss.
 * On reconnect success, pushes saved `sensitivity` via `ConfigMessage`.
 
 ### Three attempts (M9.7)

@@ -4,9 +4,11 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
@@ -19,7 +21,7 @@ import com.pcremote.client.ui.media.icon
 import com.pcremote.client.ui.theme.*
 import java.util.Locale
 
-private enum class SettingsPage { ALL, SHORTCUTS, QUICK_BUTTONS, BROWSER }
+private enum class SettingsPage { ALL, SHORTCUTS, QUICK_BUTTONS, BROWSER, UPDATES }
 
 @Composable
 fun SettingsSheet(
@@ -44,6 +46,8 @@ fun SettingsSheet(
     onLivePreviewChange: (Boolean) -> Unit = {},
     /** Set when Settings was opened from Controls: Back and a swipe down return there. */
     onBack: (() -> Unit)? = null,
+    updateActions: UpdateActions = UpdateActions(),
+    startOnUpdates: Boolean = false,
 ) {
     ModalPanel(onBack ?: onDismiss) {
         SettingsSheetContent(uiState, onSensitivityChange, onScrollSpeedChange, onNaturalScrollChange,
@@ -54,7 +58,8 @@ fun SettingsSheet(
             onFocusVideoForFullscreenChange = onFocusVideoForFullscreenChange,
             onBrowserChange = onBrowserChange,
             onLastButtonChange = onLastButtonChange, onMediaVolumeChange = onMediaVolumeChange,
-            onAutoEnterChange = onAutoEnterChange, onLivePreviewChange = onLivePreviewChange, close = onDismiss, back = onBack)
+            onAutoEnterChange = onAutoEnterChange, onLivePreviewChange = onLivePreviewChange,
+            close = onDismiss, back = onBack, updateActions = updateActions, startOnUpdates = startOnUpdates)
     }
 }
 
@@ -81,19 +86,29 @@ fun SettingsSheetContent(
     onLivePreviewChange: (Boolean) -> Unit = {},
     close: () -> Unit = {},
     back: (() -> Unit)? = null,
+    updateActions: UpdateActions = UpdateActions(),
+    startOnUpdates: Boolean = false,
 ) {
-    var page by rememberSaveable { mutableStateOf(SettingsPage.ALL) }
+    var page by rememberSaveable(startOnUpdates) {
+        mutableStateOf(if (startOnUpdates) SettingsPage.UPDATES else SettingsPage.ALL)
+    }
     val scroll = rememberScrollState()
-    if (page != SettingsPage.ALL) BackHandler { page = SettingsPage.ALL }
+    val returnDirectToControls = page == SettingsPage.UPDATES && startOnUpdates && back != null
+    if (page != SettingsPage.ALL && !returnDirectToControls) BackHandler { page = SettingsPage.ALL }
     Column(modifier.testTag("settings_sheet")) {
         PanelHeader(52.dp) {
-            val up = if (page != SettingsPage.ALL) ({ page = SettingsPage.ALL }) else back
+            val up = when {
+                returnDirectToControls -> back
+                page != SettingsPage.ALL -> ({ page = SettingsPage.ALL })
+                else -> back
+            }
             if (up != null) ActionTile("Back", Modifier.testTag("settings_back"), Glyphs.ArrowLeft, flat = true, click = up)
             Text(when (page) {
                 SettingsPage.ALL -> "Settings"
                 SettingsPage.SHORTCUTS -> "Keyboard shortcuts"
                 SettingsPage.QUICK_BUTTONS -> "Quick buttons"
                 SettingsPage.BROWSER -> "Browser controls"
+                SettingsPage.UPDATES -> "App updates"
             }, Modifier.weight(1f).semantics { heading() }, style = Title)
             Close("close_settings", close)
         }
@@ -135,6 +150,12 @@ fun SettingsSheetContent(
             SettingsPage.QUICK_BUTTONS -> {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), spaced) {
                     QuickButtonSettings(uiState.lastButton, onLastButtonChange)
+                }
+                return
+            }
+            SettingsPage.UPDATES -> {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), spaced) {
+                    UpdateSettingsContent(uiState.update, updateActions)
                 }
                 return
             }
@@ -206,8 +227,23 @@ fun SettingsSheetContent(
             CategoryLabel("Connection")
             Entry("Connect to PC", listOfNotNull(uiState.status, uiState.hostname).joinToString(" · "), Glyphs.Wifi, "btn_connect",
                 // On the way there the sheet has the progress and Cancel.
-                click = if (connected || uiState.connectionState.attempt != null || uiState.currentHost == null) onSwitchPc else onReconnect)
+                click = if (connected || uiState.connectionState.isTrying || uiState.currentHost == null) onSwitchPc else onReconnect)
             if (uiState.currentHost != null) OutlineButton("Switch PC", Modifier.fillMaxWidth().testTag("btn_switch_pc"), click = onSwitchPc)
+
+            Rule()
+            CategoryLabel("Updates")
+            Entry(
+                name = "Check for updates",
+                detail = updateEntryDetail(uiState.update),
+                tag = "btn_check_updates",
+                icon = { Icon(Glyphs.Download, null, Modifier.size(24.dp), ItemIcon) },
+                end = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (uiState.update.hasUnseenUpdate) UpdateBadgeDot(Modifier.testTag("settings_update_badge"))
+                        Icon(Glyphs.ChevronRight, null, Modifier.size(19.dp), TextSecondary)
+                    }
+                },
+            ) { page = SettingsPage.UPDATES }
         }
     }
 }

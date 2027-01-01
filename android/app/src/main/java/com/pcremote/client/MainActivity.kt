@@ -40,7 +40,9 @@ import com.pcremote.client.ui.*
 import com.pcremote.client.ui.apps.LocalPictures
 import com.pcremote.client.ui.connection.ConnectionSheet
 import com.pcremote.client.ui.connection.SettingsSheet
+import com.pcremote.client.ui.connection.UpdateActions
 import com.pcremote.client.ui.controls.ControlsSheet
+import com.pcremote.client.ui.update.androidUpdateServices
 import com.pcremote.client.ui.display.DisplayPage
 import com.pcremote.client.ui.display.DisplaySheet
 import com.pcremote.client.ui.display.DisplayTrialDialog
@@ -69,6 +71,7 @@ class MainActivity : ComponentActivity() {
             transport = transport,
             settingsStore = settingsStore,
             discoveryClient = discoveryClient,
+            updateServices = androidUpdateServices(applicationContext),
         )
     }
 
@@ -293,6 +296,9 @@ class MainActivity : ComponentActivity() {
                                     onFocusWindow = viewModel::bringWindowForward,
                                     onMoveListed = viewModel::moveListedWindow,
                                     onManageWindow = viewModel::manageWindow,
+                                    hasUpdate = uiState.update.hasUnseenUpdate,
+                                    updateVersion = uiState.update.availableRelease?.versionName,
+                                    onOpenUpdates = viewModel::openUpdatesFromControls,
                                 )
                             }
                         }
@@ -364,6 +370,18 @@ class MainActivity : ComponentActivity() {
                             onSwitchPc = viewModel::openConnectionSheet,
                             onDismiss = viewModel::dismissSettingsSheet,
                             onBack = if (uiState.fromControls) viewModel::openControls else null,
+                            updateActions = UpdateActions(
+                                onAutoCheckChange = viewModel::setAutoCheckUpdates,
+                                onCheckNow = viewModel::checkForUpdates,
+                                onDownload = viewModel::downloadUpdate,
+                                onCancel = viewModel::cancelUpdateOperation,
+                                onInstall = viewModel::installUpdate,
+                                onOpenInstallSettings = viewModel::openInstallPermissionSettings,
+                                onOpenReleasePage = viewModel::openUpdateReleasePage,
+                                onDismissNotice = viewModel::dismissUpdateNotice,
+                                onDeleteDownload = viewModel::deleteDownloadedUpdate,
+                            ),
+                            startOnUpdates = uiState.settingsStartOnUpdates,
                         )
                     }
                 }

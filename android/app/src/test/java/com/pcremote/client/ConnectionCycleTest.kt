@@ -138,17 +138,54 @@ class ConnectionCycleTest {
     }
 
     @Test
-    fun aSleepingPcStaysSoThroughTheAttemptsAndCancel() {
+    fun aSleepingOrPoweredOffPcStaysOfflineWithoutRetriesOrScans() {
+        link.mockSilent = false
+        val vm = start()
+        vm.choosePower(PowerAction.SLEEP)
+        run()
+        link.simulateServerMessage(com.pcremote.client.protocol.PowerResultMessage("sleep", "ok"))
+        run()
+        link.simulatePowerOffline(PowerTransition.SLEEP)
+        run()
+        assertEquals(PowerStage.ASLEEP, vm.uiState.value.power.stage)
+        assertEquals(ConnectionState.PowerOffline(PowerTransition.SLEEP), vm.uiState.value.connectionState)
+        assertNull(vm.uiState.value.errorMessage)
+        assertEquals("no UDP discovery scan on intentional sleep", 0, scans)
+
+        // Background/foreground does not dial a sleeping PC.
+        val before = link.connectCount
+        vm.onAppBackground()
+        vm.onAppForeground()
+        run()
+        assertEquals(before, link.connectCount)
+        assertEquals(PowerStage.ASLEEP, vm.uiState.value.power.stage)
+
+        // Manual Reconnect starts a fresh connection and restores normal status.
+        link.mockSilent = true
+        vm.reconnect()
+        run()
+        assertNull("from here on the usual status counts", vm.uiState.value.power.stage)
+        assertEquals(ConnectionState.Connecting(1), vm.uiState.value.connectionState)
+    }
+
+    @Test
+    fun aRestartingPcStaysRestartingThroughWaitAttemptsAndCancel() {
         for (cancel in listOf(false, true)) {
             link.mockSilent = false
             val vm = start()
-            vm.choosePower(PowerAction.SLEEP)
+            vm.choosePower(PowerAction.RESTART)
+            vm.confirmPower(true)
             run()
-            state(ConnectionState.Reconnecting(1))
-            assertEquals(PowerStage.ASLEEP, vm.uiState.value.power.stage)
+            link.simulateServerMessage(com.pcremote.client.protocol.PowerResultMessage("restart", "ok"))
+            run()
+            link.simulatePowerOffline(PowerTransition.RESTART)
+            run()
+            assertEquals(PowerStage.RESTARTING, vm.uiState.value.power.stage)
+            assertEquals(ConnectionState.RestartWaiting, vm.uiState.value.connectionState)
             if (cancel) vm.disconnect() else link.simulateState(ConnectionState.Unreachable)
             run()
-            assertEquals("cancel=$cancel", PowerStage.ASLEEP, vm.uiState.value.power.stage)
+            assertEquals("cancel=$cancel", PowerStage.RESTARTING, vm.uiState.value.power.stage)
+            assertNull("restart unreachable should not show generic error", vm.uiState.value.errorMessage)
             link.mockSilent = true
             vm.reconnect()
             run()

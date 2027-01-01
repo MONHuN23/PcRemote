@@ -15,6 +15,7 @@ import math
 import secrets
 import socket
 import sys
+import threading
 import time
 from collections.abc import Callable, Coroutine, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -110,6 +111,7 @@ from .protocol import (
     PingMessage,
     PongMessage,
     PowerMessage,
+    PowerResultMessage,
     ProtocolError,
     RenameDisplayMessage,
     SetDisplayConfigMessage,
@@ -137,7 +139,14 @@ log = logging.getLogger("pcremote.server")
 
 WS_PATH = "/ws"
 HEALTH_PATH = "/health"
-CLOSE_GOING_AWAY = 1001  # the app reconnects by itself
+CLOSE_GOING_AWAY = 1001  # the app reconnects by itself unless a PC_* power reason says otherwise
+POWER_CLOSE_REASONS = {
+    "shutdown": "PC_SHUTTING_DOWN",
+    "restart": "PC_RESTARTING",
+    "sleep": "PC_SLEEPING",
+    "hibernate": "PC_HIBERNATING",
+}
+POWER_FLUSH_TIMEOUT_S = 0.4  # bounded flush so OS shutdown/sleep is never delayed
 CLOSE_TRY_LATER = 1013
 CLOSE_AUTH_FAILED = 4001
 CLOSE_REPLACED = 4002
@@ -285,6 +294,7 @@ class PcRemoteServer:
         launcher: AppLauncher | None = None,
         icons: IconStore | None = None,
         windows: WindowDesk | None = None,
+        power_watcher_factory: Callable[[Callable[[str], None]], Any] | None = None,
     ) -> None:
         if config.auth_enabled and not config.pin:
             raise ValueError("auth is enabled but no PIN is configured")
@@ -314,6 +324,8 @@ class PcRemoteServer:
         # No provider = multi-monitor control not offered ("available": false).
         self.displays = displays
         self.power = PowerControl(power)
+        self._power_watcher_factory = power_watcher_factory
+        self._power_watcher: Any | None = None
         self.timer = SleepTimer(
             self.power, config.config_path, clock=clock,
             allowed=lambda: self.config.timer_enabled and self.config.auth_enabled,
@@ -437,9 +449,15 @@ class PcRemoteServer:
                      "closed until a PIN, the phone's address and this PC's address are set")
         if self.focus is not None:
             self.focus.start()
+        if self._power_watcher_factory is not None:
+            self._power_watcher = self._power_watcher_factory(self._on_system_power_threadsafe)
+            self._power_watcher.start()
         self.media.warm_up()
 
     async def stop(self) -> None:
+        if self._power_watcher is not None:
+            watcher, self._power_watcher = self._power_watcher, None
+            await asyncio.to_thread(watcher.stop)
         for phone in self.sessions.values():
             phone.clipboard = False
         await self.timer.close()
@@ -654,6 +672,63 @@ class PcRemoteServer:
         self._end_session(phone)  # frames still buffered are dropped
         # Don't await: a dead old socket could stall the new client for close_timeout.
         self._spawn(phone.conn.close(code, reason))
+
+    def _on_system_power_threadsafe(self, event: str) -> None:
+        """Win32 power-watcher callback (watcher thread): notify phones and wait briefly to flush."""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        done = threading.Event()
+        try:
+            loop.call_soon_threadsafe(self.handle_system_power_event, event, done)
+        except RuntimeError:
+            return
+        if event in ("shutdown", "sleep"):
+            done.wait(timeout=POWER_FLUSH_TIMEOUT_S + 0.15)
+
+    def handle_system_power_event(self, event: str, done: threading.Event | None = None) -> None:
+        """Handle an OS shutdown, cancelled shutdown, or sleep broadcast (event-loop thread)."""
+        if event == "shutdown_canceled":
+            action = self.power.cancel_pending()
+            if action is not None:
+                log.info("Windows shutdown/restart canceled; notifying phone(s) (%s)", action)
+                msg = PowerResultMessage(action, "failed")
+                for conn, phone in list(self.sessions.items()):
+                    if not phone.remote:
+                        self._spawn(self._send_if_here(conn, msg))
+            if done is not None:
+                done.set()
+            return
+        if event not in ("shutdown", "sleep"):
+            if done is not None:
+                done.set()
+            return
+        resolved = self.power.resolve_system_event(event)
+        reason = POWER_CLOSE_REASONS.get(resolved, "PC_SHUTTING_DOWN")
+        log.info("system power transition (%s -> %s); notifying %d session(s)",
+                 event, reason, len(self.sessions))
+        self._spawn(self._close_for_power(reason, done))
+
+    async def _close_for_power(self, reason: str, done: threading.Event | None) -> None:
+        """Release input state and flush an explicit power close reason to every connected phone."""
+        try:
+            phones = list(self.sessions.values())
+            for phone in phones:
+                self._end_session(phone)
+            if phones:
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(
+                            *(phone.conn.close(CLOSE_GOING_AWAY, reason) for phone in phones),
+                            return_exceptions=True,
+                        ),
+                        timeout=POWER_FLUSH_TIMEOUT_S,
+                    )
+                except TimeoutError:
+                    log.debug("timed out waiting for close acknowledgement on %s", reason)
+        finally:
+            if done is not None:
+                done.set()
 
     async def _promote(self, conn: ServerConnection, client_name: str, verified: bool,
                        share_id: str | None = None) -> bool:

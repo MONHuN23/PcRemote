@@ -55,17 +55,19 @@ The sheet follows [the M9 prototype](../mockups/pcremote-m9-interactive.html). F
 
 ### On the way to a PC (M9.7)
 
-`ui/connection/ConnectionNotice.kt`. The same card stands on the pad and in **Connect to PC**: what the phone does, **Attempt n of 3**, a bar and **Cancel** (`AttemptCard`). The header says it too, for example "Reconnecting · 2/3".
+`ui/connection/ConnectionNotice.kt`. The same card stands on the pad and in **Connect to PC**: what the phone does, **Attempt n of 3** (or **Waiting for PC** / **Attempt n of 6** after restart), a continuously rotating spinner (`SpinningLoader`, graphics-layer rotation), a smooth indeterminate progress track (`IndeterminateProgressBar`, draw-phase Canvas), and **Cancel** (`AttemptCard`). Both animations read state outside composition so animation frames trigger zero recompositions and stay continuous across attempts. The header says it too, for example "Reconnecting · 2/3" or "PC restarting".
 
 | State | Pad | Connect to PC |
 |---|---|---|
-| Dialing, automatic login, waiting | card with **Cancel** | the card takes the place of the route choice and the buttons |
+| Dialing, automatic login, waiting | card with smooth spinner, indeterminate bar and **Cancel** | the card takes the place of the route choice and the buttons |
+| Known PC shutdown / sleep / hibernate | **PC powered off** / **PC sleeping** / **PC hibernating** with **Reconnect** (no auto-retry) | matching status label and **Reconnect**, no error text |
+| Known PC restart | **PC restarting** with waiting/reconnecting card and **Cancel** (then **Reconnect** if cancelled or timed out) | matching card with **Cancel**, then **Reconnect** |
 | Three attempts failed | **PC unavailable**, **Retry**, **Switch PC**, and **Connect to new address** when the PC was found | the same in the PC's card. **Switch PC** scans and scrolls to the other PCs |
 | Cancelled or disconnected | **Not connected**, **Reconnect**, **Switch PC** | **Reconnect** |
 
 * The X of the sheet only closes the sheet. While an open panel shortens the pad, the pad has one line of text instead.
-* After Sleep, Restart or Shut down the [power notice](#power-menu-m712) keeps its words. The card takes the place of its **Reconnect** button, and Cancel leaves the notice.
-* In Settings, **Connect to PC** opens the sheet while the phone tries, so that Cancel is there.
+* After an acknowledged Restart, the [power notice](#power-menu-m712) keeps its words while the card waits and tries bounded reconnection; Cancel leaves the notice with **Reconnect**. After an acknowledged Shut down, Sleep, Hibernate, or manual Windows shutdown/sleep notification, auto-reconnect is suppressed and the notice offers **Reconnect** directly.
+* In Settings, **Connect to PC** opens the sheet while the phone tries or waits for restart, so that Cancel is there.
 * A PIN that the user typed keeps its own Cancel beside the field.
 
 ![Prototype and app: an attempt on the pad and in the sheet](img/attempts-1.png)
@@ -92,7 +94,7 @@ The prototype has no screen for this, only "Connected elsewhere" for the old tak
 ![App: the other phone is in control, on the pad and with open panels](img/two-phones-1.png)
 ![App: landscape, small phone with large text, taken over, two others connected](img/two-phones-2.png)
 
-**Settings** (in [Controls](#controls-panel-m84)) applies touchpad, gesture, keyboard and fullscreen preferences immediately. Its parts are Touchpad, Gestures, Keyboard, Video and displays, Connection. **Keyboard shortcuts** and **Quick buttons** are pages of their own with a Back arrow. **Auto Enter**, **Live typing preview** and **Media volume** are the same choices as in the Keyboard and Media panels. The two sliders save once, on release. **Keyboard shortcuts** keeps a local draft until Save. Cancel and Back discard edits. **Displays** also works with a single monitor. **Switch PC** opens the connection sheet.
+**Settings** (in [Controls](#controls-panel-m84)) applies touchpad, gesture, keyboard and fullscreen preferences immediately. Its parts are Touchpad, Gestures, Keyboard, Video and displays, Connection, and Updates. **Keyboard shortcuts**, **Quick buttons**, **Browser controls**, and **App updates** are pages of their own with a Back arrow. **Auto Enter**, **Live typing preview** and **Media volume** are the same choices as in the Keyboard and Media panels. The two sliders save once, on release. **Keyboard shortcuts** keeps a local draft until Save. Cancel and Back discard edits. **Displays** also works with a single monitor. **Switch PC** opens the connection sheet. **Check for updates** opens **App updates** with installed/available versions, release notes, optional periodic checks, verified download, and native Android installation ([in-app-updates.md](in-app-updates.md)); when an unseen compatible update is available, a quiet dot appears on the top bar's **Controls** icon and an **Update available** row appears inside **Controls**.
 
 ---
 
@@ -227,9 +229,9 @@ While connected in the foreground, the app polls the PC for media state: every 1
 `ui/power/PowerMenu.kt`, `PowerUiState` in `RemoteViewModel.kt`. The header (`TopStatusBar.kt`) shows only icons, so the PC's name has room. **Power** is at the right end while the PC offers at least one action in `auth_ok`.
 
 * The menu lists what the PC offers: **Lock**, **Sleep**, **Restart**, **Shut down**. The last two ask first. A tap beside it, Back, or another panel closes it.
-* After a command a notice (`PowerStage`) takes the place of the touchpad's content, and the dock is off. "Shutting down" becomes "Off", and "Going to sleep" becomes "Asleep", only when the connection really ends. If the PC is still there after 60 s, the remote comes back with a message that an app may be waiting.
+* After an acknowledged command (or a manual Windows shutdown/sleep notification from the PC), a notice (`PowerStage`) takes the place of the touchpad's content, and the dock is off. "Shutting down" becomes "PC powered off", and "Going to sleep" becomes "PC sleeping", only after the PC acknowledges it and the connection ends. An unacknowledged drop reconnects normally instead of assuming the PC powered off. If the PC stays connected after 60 s (or Windows reports a cancelled shutdown), the remote comes back with a message.
 * **Locked** also appears when the PC gets locked in another way (`lock_state`), and goes away when someone signs in.
-* The app tries [three times](networking.md#three-attempts-m97) to connect, and a new connection clears the notice. A PC takes longer to restart, so after signing in to Windows **Reconnect** is needed: it clears the notice and starts three new attempts.
+* Shut down, Sleep and Hibernate suppress automatic reconnection; tap **Reconnect** once the PC is awake or powered back on. Restart enters a brief waiting state (`PC restarting`) followed by bounded gentle reconnection attempts (`1..6`) with immediate **Cancel**, falling back to manual **Reconnect** if Windows is still waiting for sign-in.
 
 ### Jump list (`ui/media/JumpList.kt`)
 

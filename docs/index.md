@@ -44,7 +44,7 @@
 | [backend/window-list.md](backend/window-list.md) | `window_list.py`, `win32_window_scan.py`, `app_match.py`, `gui_permissions.py` | M9.1 the read-only list of open windows: who may see it, titles, references, limits, measurements (`window_list_get` / `window_list`) |
 | [backend/window-actions.md](backend/window-actions.md) | `window_actions.py`, `win32_window_scan.py` (`look`) | M9.2 bring one listed window forward or move it: who may, one use per reference, the lock, checks before each step (`window_action` / `window_result`) |
 | [backend/testing.md](backend/testing.md) | `backend/tests/test_*.py` | Mock-first test strategy, required test files and coverage checklist per milestone |
-| [backend/release.md](backend/release.md) | `.github/workflows/backend.yml`, `backend/packaging/pcremote_exe.py`, `backend/packaging/make_icon.py` | CI tests, PyInstaller `PcRemote.exe` build (windowed), and how to cut a GitHub Release (`v*` tag) |
+| [backend/release.md](backend/release.md) | `.github/workflows/backend.yml`, `backend/packaging/pcremote_exe.py`, `backend/packaging/make_icon.py`, `backend/packaging/make_version_info.py` | CI tests, PyInstaller `PcRemote.exe` build with PE version metadata, Authenticode signing options, and how to cut a GitHub Release (`v*` tag) |
 
 ---
 
@@ -57,6 +57,8 @@
 | [frontend/touchpad.md](frontend/touchpad.md) | `GestureProcessor.kt`, `TouchpadScreen.kt`, `QuickControlsDock.kt` | `px -> mm` normalization, `historical` sampling, gesture state machine, drag cleanup, `systemGestureExclusion`, quick controls auto-repeat |
 | [frontend/keyboard-and-ui.md](frontend/keyboard-and-ui.md) | `KeyboardSheet.kt`, `ConnectionSheet.kt`, `RemoteViewModel.kt`, `Theme.kt` | Compose (Smart) vs Live typing modes, Enter-after-send switch, hold-repeat keys, shortcut strip, discovery/PIN sheet, status badges, minimal settings, dark TV-room theme |
 | [frontend/testing.md](frontend/testing.md) | `android/app/src/test/...` | JVM unit tests, Compose UI tests via `LoopbackMockTransport`, and link to Phase 4 TV validation |
+| [frontend/release-signing.md](frontend/release-signing.md) | `android/app/build.gradle.kts`, `android/keystore.properties.example`, `.github/workflows/android.yml` | Persistent Android release signing keystore, one-time migration from debug APKs, GitHub Actions secrets, local/CI parity, backup and recovery |
+| [frontend/in-app-updates.md](frontend/in-app-updates.md) | `data/update/*.kt`, `ui/update/AppUpdater.kt`, `ui/connection/UpdateSettings.kt`, `res/xml/update_file_paths.xml` | Lightweight GitHub Releases in-app updater: ETag caching, SHA-256 + package/version/certificate verification, scoped `FileProvider`, native Android installer flow |
 
 ---
 
@@ -81,6 +83,8 @@ PcRemote is intentionally a **stateless, single-user home utility with no databa
 | List open windows, or act on one of them | [backend/window-list.md](backend/window-list.md), [backend/window-actions.md](backend/window-actions.md) |
 | Change who may connect over Tailscale, or what they may do there | [backend/networking.md](backend/networking.md#remote-route-m83), [frontend/networking.md](frontend/networking.md#remote-route-m83) |
 | Build `PcRemote.exe` or publish a release | [backend/release.md](backend/release.md) |
+| Set up Android release signing, secrets, or keystore backup | [frontend/release-signing.md](frontend/release-signing.md) |
+| Understand or test Android in-app updates | [frontend/in-app-updates.md](frontend/in-app-updates.md) |
 | Build Android WebSocket client or mock transport | [frontend/networking.md](frontend/networking.md) |
 | Build touchpad gestures (`px -> mm`, tap, scroll, drag) | [frontend/touchpad.md](frontend/touchpad.md) |
 | Build Android IME keyboard overlay & shortcuts | [frontend/keyboard-and-ui.md](frontend/keyboard-and-ui.md) |

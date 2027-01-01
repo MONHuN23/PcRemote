@@ -33,7 +33,18 @@ android/local.properties
 .cxx/
 captures/
 
+# Signing keys & secrets (never commit)
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+android/keystore.properties
+android/signing.properties
+
 # PyInstaller (backend/packaging)
 backend/PcRemote.ico
+backend/version_info.txt
 *.spec
 *.exe

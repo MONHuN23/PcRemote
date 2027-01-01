@@ -88,13 +88,29 @@ jobs:
       - name: Build PcRemote.exe
         run: |
           python packaging/make_icon.py PcRemote.ico
+          python packaging/make_version_info.py version_info.txt
           pyinstaller --noconfirm --clean --onefile --windowed `
             --name PcRemote --icon PcRemote.ico `
+            --version-file version_info.txt `
             --paths src `
             --hidden-import pystray._win32 `
             --collect-data customtkinter `
             --add-data "src/pcremote/icon.png;pcremote" `
             packaging/pcremote_exe.py
+
+      - name: Verify PE version metadata
+        run: |
+          $exe = (Resolve-Path dist\PcRemote.exe).Path
+          $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+          Write-Host "CompanyName=$($info.CompanyName) ProductName=$($info.ProductName) FileDescription=$($info.FileDescription) OriginalFilename=$($info.OriginalFilename) FileVersion=$($info.FileVersion) ProductVersion=$($info.ProductVersion)"
+          if ($info.CompanyName -ne "PcRemote" -or
+              $info.ProductName -ne "PcRemote" -or
+              $info.FileDescription -ne "PcRemote Windows Remote Server" -or
+              $info.OriginalFilename -ne "PcRemote.exe" -or
+              [string]::IsNullOrWhiteSpace($info.FileVersion) -or
+              [string]::IsNullOrWhiteSpace($info.ProductVersion)) {
+            throw "Unexpected PE version metadata on dist\PcRemote.exe"
+          }
 
       - name: Smoke test (window app, single instance, console mode; /health must answer)
         run: |

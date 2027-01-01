@@ -272,6 +272,7 @@ fun TouchpadScreen(
                 powerStage = stage,
                 isPowerOpen = uiState.power.menuOpen,
                 onTogglePower = onTogglePower,
+                hasUpdate = uiState.update.hasUnseenUpdate,
             )
             // The pad ends above an open panel, but always keeps a strip to touch. On its side the panel leaves room beside it.
             val under = with(LocalDensity.current) { covered().toDp() }
@@ -380,7 +381,7 @@ fun TouchpadScreen(
                     else if (panelOpen && cards.open == null && stage == null && !busy) Text("Touchpad", Modifier.align(Alignment.Center)
                         .clearAndSetSemantics {}, color = PadLabel, style = Body)
 
-                    if (stage != null) PowerNotice(stage, if (uiState.connectionState.attempt == null) null else ({
+                    if (stage != null) PowerNotice(stage, if (!uiState.connectionState.isTrying) null else ({
                         AttemptCard(uiState.connectionState, uiState.onRemote, onDisconnect)
                     }), onReconnect)
                     else if (noticed) ConnectionNotice(uiState, onReconnect, onDisconnect, onOpenConnectionSheet, onConnectToHost)

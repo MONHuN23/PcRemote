@@ -11,9 +11,14 @@ object ProtocolConstants {
     const val PROTOCOL_VERSION = 1
     const val DEFAULT_WS_PORT = 9876
     const val DEFAULT_DISCOVERY_PORT = 9877
+    const val CLOSE_GOING_AWAY = 1001
     const val CLOSE_AUTH_FAILED = 4001
     const val CLOSE_SESSION_REPLACED = 4002
     const val CLOSE_TWO_PHONES = 4003
+    const val REASON_PC_SHUTTING_DOWN = "PC_SHUTTING_DOWN"
+    const val REASON_PC_RESTARTING = "PC_RESTARTING"
+    const val REASON_PC_SLEEPING = "PC_SLEEPING"
+    const val REASON_PC_HIBERNATING = "PC_HIBERNATING"
     const val MAX_TEXT_LENGTH = 1024
     const val MAX_DISPLAY_NICKNAME_LENGTH = 32
     const val MIN_SENSITIVITY = 0.25f

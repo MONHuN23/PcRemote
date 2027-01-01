@@ -1,6 +1,11 @@
 package com.pcremote.client.ui.power
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -24,16 +29,19 @@ import com.pcremote.client.ui.theme.*
 
 private const val WAKE = "Wake it with its keyboard, mouse or power button."
 
-/** What the pad shows while the PC can't be controlled because of a power command. */
+/** What the pad shows while the PC can't be controlled because of a known power state. */
 enum class PowerStage(internal val status: String, internal val title: String, internal val text: String) {
     LOCKED("Locked", "The PC is locked", "Sign in at the PC to use the remote again."),
     GOING_TO_SLEEP("Going to sleep", "The PC is going to sleep", WAKE),
-    ASLEEP("Asleep", "The PC is asleep", WAKE),
-    HIBERNATING("Hibernating", "The PC is hibernating", "Turn it on with its power button."),
-    RESTARTING("Restarting", "The PC is restarting", "Sign in to Windows, then reconnect."),
+    ASLEEP("PC sleeping", "PC sleeping", WAKE),
+    HIBERNATING("PC hibernating", "PC hibernating", "Turn it on with its power button."),
+    RESTARTING("PC restarting", "PC restarting", "Sign in to Windows, then reconnect."),
     SHUTTING_DOWN("Shutting down", "The PC is shutting down", "If it doesn’t turn off, an app may be waiting for you at the PC."),
-    OFF("Off", "The PC is off", "Turn it on with its own power button and sign in, then reconnect."),
+    OFF("PC powered off", "PC powered off", "Turn it on with its own power button and sign in, then reconnect."),
     ;
+
+    /** Calm offline states where the PC is known to be off or asleep (no active reconnection). */
+    internal val isOffline: Boolean get() = this == OFF || this == ASLEEP || this == HIBERNATING
 
     /** The connection ended: the PC did what it was asked to. A locked PC only lost the network. */
     internal fun afterConnectionLost(): PowerStage? = when (this) {
@@ -109,9 +117,16 @@ internal fun PowerDialog(action: PowerAction, onCancel: () -> Unit, onConfirm: (
         onCancel = onCancel, onConfirm = onConfirm)
 }
 
-/** [attempts] takes the button's place while the phone tries to get back by itself. */
+/** [attempts] takes the button's place while the phone waits or tries to reconnect automatically. */
 @Composable
 internal fun PowerNotice(stage: PowerStage, attempts: (@Composable () -> Unit)?, onReconnect: () -> Unit) =
     PadNotice(stage.title, stage.text, "power_notice") {
-        if (attempts != null) attempts() else NoticeButton("Reconnect", "power_reconnect", onReconnect)
+        AnimatedContent(
+            targetState = attempts != null,
+            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+            label = "power_notice_action",
+        ) { trying ->
+            if (trying) attempts?.invoke()
+            else NoticeButton("Reconnect", "power_reconnect", onReconnect)
+        }
     }

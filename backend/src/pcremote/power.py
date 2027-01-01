@@ -15,6 +15,7 @@ log = logging.getLogger("pcremote.power")
 LOCK_POLL_S = 1.0
 LOCK_CONFIRM_S = 3.0  # Windows locks a moment after the call returns
 SLEEP_DELAY_S = 0.5  # lets the answer reach the phone before the network goes down
+PENDING_ACTION_TTL_S = 65.0  # matches the phone's wait for Windows to finish shutting down or sleeping
 
 TIMED_ACTIONS = ("sleep", "shutdown")  # hibernate comes on top where the PC has it
 TIMER_BLOCKS = ("sleep", "restart", "shutdown")  # refused while the sleep timer runs
@@ -87,9 +88,11 @@ class MockPower:
 class PowerControl:
     """Runs one power action at a time, for the connected phone or for the sleep timer."""
 
-    def __init__(self, provider: PowerProvider | None) -> None:
+    def __init__(self, provider: PowerProvider | None, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._provider = provider
+        self._clock = clock
         self._busy = False
+        self._pending: tuple[str, float] | None = None
         self.actions: tuple[str, ...] = ()
         self.timed_actions: tuple[str, ...] = ()
         self.timer_active: Callable[[], bool] = lambda: False
@@ -122,7 +125,11 @@ class PowerControl:
             if action == "sleep":
                 await self._sleep(self._provider, send)
                 return
+            if action in ("restart", "shutdown"):
+                self._remember(action)
             result = await self._do(self._provider, action)
+            if action in ("restart", "shutdown") and result != "ok":
+                self._clear_pending(action)
             await send(PowerResultMessage(action, "failed" if result == "locked" else result))
         finally:
             self._busy = False
@@ -139,9 +146,48 @@ class PowerControl:
         self._busy = True
         try:
             log.info("the sleep timer starts: %s", action)
-            return await self._do(self._provider, action)
+            if action in ("sleep", "hibernate", "shutdown"):
+                self._remember(action)
+            result = await self._do(self._provider, action)
+            if result != "ok" or action in ("sleep", "hibernate"):
+                self._clear_pending(action)
+            return result
         finally:
             self._busy = False
+
+    def resolve_system_event(self, event: str) -> str:
+        """Refine a raw Windows event (``shutdown`` or ``sleep``) using a fresh PcRemote command."""
+        pending = self._current_pending()
+        self._pending = None
+        if event == "shutdown":
+            return "restart" if pending == "restart" else "shutdown"
+        if event == "sleep":
+            return "hibernate" if pending == "hibernate" else "sleep"
+        return event
+
+    def cancel_pending(self) -> str | None:
+        """Clear and return a fresh PcRemote shutdown/restart when Windows reports cancellation."""
+        pending = self._current_pending()
+        if pending in ("shutdown", "restart"):
+            self._pending = None
+            return pending
+        return None
+
+    def _remember(self, action: str) -> None:
+        self._pending = (action, self._clock() + PENDING_ACTION_TTL_S)
+
+    def _clear_pending(self, action: str) -> None:
+        if self._pending is not None and self._pending[0] == action:
+            self._pending = None
+
+    def _current_pending(self) -> str | None:
+        if self._pending is None:
+            return None
+        action, deadline = self._pending
+        if self._clock() > deadline:
+            self._pending = None
+            return None
+        return action
 
     async def _do(self, provider: PowerProvider, action: str) -> str:
         """Every action has its own line: one that is missing here does nothing."""
@@ -181,10 +227,14 @@ class PowerControl:
         return True
 
     async def _sleep(self, provider: PowerProvider, send: Send) -> None:
-        await send(PowerResultMessage("sleep", "ok"))
-        await asyncio.sleep(SLEEP_DELAY_S)
-        if await self._do(provider, "sleep") != "ok":
-            await send(PowerResultMessage("sleep", "failed"))
+        self._remember("sleep")
+        try:
+            await send(PowerResultMessage("sleep", "ok"))
+            await asyncio.sleep(SLEEP_DELAY_S)
+            if await self._do(provider, "sleep") != "ok":
+                await send(PowerResultMessage("sleep", "failed"))
+        finally:
+            self._clear_pending("sleep")
 
     async def watch(self, alive: Callable[[], bool], send: Send) -> None:
         """Tell the phone when the PC is locked and unlocked, however that happened."""

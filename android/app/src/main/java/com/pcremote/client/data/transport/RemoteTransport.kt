@@ -10,6 +10,17 @@ import kotlinx.coroutines.flow.StateFlow
 /** A PC that doesn't answer is dialed this often, then only the user starts again. */
 const val MAX_ATTEMPTS = 3
 
+/** Bounded reconnection attempts after an acknowledged PC restart. */
+const val RESTART_MAX_ATTEMPTS = 6
+
+/** Reliably known OS power transition, from an acknowledged command or the PC itself. */
+enum class PowerTransition {
+    SHUTDOWN,
+    RESTART,
+    SLEEP,
+    HIBERNATE,
+}
+
 /** Two phones share one PC: only one of them controls it at a time, and waiting is not a lost connection. */
 data class Turns(
     /** The other phone is in control. What this one sends to the PC now is refused. */
@@ -19,12 +30,25 @@ data class Turns(
 )
 
 sealed interface ConnectionState {
-    /** On the way to the PC by itself: the attempt under way or waited for, 1..[MAX_ATTEMPTS]. Null in all other states. */
+    /** On the way to the PC by itself: the attempt under way or waited for, 1..[maxAttempts]. Null in all other states. */
     val attempt: Int? get() = null
 
+    /** Total attempts in the current connection cycle ([MAX_ATTEMPTS] normally, [RESTART_MAX_ATTEMPTS] after restart). */
+    val maxAttempts: Int get() = MAX_ATTEMPTS
+
+    /** True while dialing, authenticating, waiting for retry, or waiting for a restarting PC. */
+    val isTrying: Boolean get() = attempt != null || this is RestartWaiting
+
     data object Disconnected : ConnectionState
-    data class Connecting(override val attempt: Int = 1) : ConnectionState
-    data class Authenticating(val hostname: String? = null, override val attempt: Int = 1) : ConnectionState
+    data class Connecting(
+        override val attempt: Int = 1,
+        override val maxAttempts: Int = MAX_ATTEMPTS,
+    ) : ConnectionState
+    data class Authenticating(
+        val hostname: String? = null,
+        override val attempt: Int = 1,
+        override val maxAttempts: Int = MAX_ATTEMPTS,
+    ) : ConnectionState
     data class Connected(
         val hostname: String? = null,
         val sessionId: String,
@@ -62,7 +86,14 @@ sealed interface ConnectionState {
     /** Two other phones share the PC already. Nothing goes on by itself. */
     data object TwoPhones : ConnectionState
     /** Waits before [attempt]. */
-    data class Reconnecting(override val attempt: Int) : ConnectionState
+    data class Reconnecting(
+        override val attempt: Int,
+        override val maxAttempts: Int = MAX_ATTEMPTS,
+    ) : ConnectionState
+    /** PC is intentionally powered off, sleeping, or hibernating: automatic reconnection is suppressed. */
+    data class PowerOffline(val transition: PowerTransition) : ConnectionState
+    /** PC is restarting: waiting briefly before gentle bounded reconnection attempts begin. */
+    data object RestartWaiting : ConnectionState
     /** All attempts failed. Nothing goes on by itself. */
     data object Unreachable : ConnectionState
     data class RouteFailed(val problem: RouteProblem) : ConnectionState
@@ -89,6 +120,8 @@ interface RemoteTransport {
     /** The app is back: goes on after a [pause], unless something else was asked for since. */
     fun resume()
     fun disconnect(expectedSession: String? = null)
+    /** Clears any armed power-transition expectation (e.g. when a shutdown stayed blocked on the PC). */
+    fun clearExpectedPower() {}
     /** Disconnects and drops the address and its PIN: nothing can dial it again but a new [connect]. */
     fun forget()
     /** False if it wasn't sent, such as an action while the other phone is in control. */

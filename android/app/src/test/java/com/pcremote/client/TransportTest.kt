@@ -28,6 +28,8 @@ import com.pcremote.client.protocol.MouseButton
 import com.pcremote.client.protocol.MouseAction
 import com.pcremote.client.data.transport.NoDelaySocketFactory
 import com.pcremote.client.data.transport.ConnectionState
+import com.pcremote.client.data.transport.PowerTransition
+import com.pcremote.client.data.transport.RESTART_MAX_ATTEMPTS
 import com.pcremote.client.data.transport.Turns
 import com.pcremote.client.data.transport.LoopbackMockTransport
 import com.pcremote.client.data.transport.OkHttpWebSocketTransport
@@ -44,9 +46,13 @@ import com.pcremote.client.protocol.HelloMessage
 import com.pcremote.client.protocol.MoveMessage
 import com.pcremote.client.protocol.PingMessage
 import com.pcremote.client.protocol.PongMessage
+import com.pcremote.client.protocol.PowerResultMessage
 import com.pcremote.client.protocol.ProtocolConstants
 import com.pcremote.client.protocol.ProtocolJson
 import com.pcremote.client.protocol.ServerMessage
+import com.pcremote.client.protocol.TimerInfo
+import com.pcremote.client.protocol.TimerOutcome
+import com.pcremote.client.protocol.TimerStateMessage
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -106,6 +112,11 @@ class TransportTest {
         fun simulateClosed(code: Int, reason: String = "") {
             isClosed = true
             listener.onClosed(this, code, reason)
+        }
+
+        fun simulateClosingThenFailure(code: Int, reason: String = "") {
+            listener.onClosing(this, code, reason)
+            simulateFailure(IOException("Reset after close frame"))
         }
 
         fun simulateFailure(t: Throwable = IOException("Connection reset"), httpCode: Int? = null) {
@@ -1284,5 +1295,214 @@ class TransportTest {
         old.receiveServer(ControlMessage("busy", 10))
         assertEquals(Turns(), transport.turns)
         assertTrue(old.sentTexts.isEmpty())
+    }
+
+    // -- intentional power transitions vs unexpected connection losses ---------------------
+
+    @Test
+    fun acknowledgedShutdownSuppressesAutoReconnectEvenOnAbruptTcpFailure() = runTest {
+        val connector = RecordingConnector()
+        val transport = connected(connector)
+        val ws = connector.latest
+
+        ws.receiveServer(PowerResultMessage("shutdown", "ok"))
+        ws.simulateFailure()
+
+        assertEquals(ConnectionState.PowerOffline(PowerTransition.SHUTDOWN), transport.connectionState.value)
+        repeat(5) {
+            advance(60_000)
+            transport.retryNow()
+            transport.retryRemote()
+            transport.pause()
+            transport.resume()
+        }
+        assertEquals(ConnectionState.PowerOffline(PowerTransition.SHUTDOWN), transport.connectionState.value)
+        assertEquals("zero reconnect attempts after acknowledged shutdown", 1, connector.connections.size)
+
+        // Manual reconnect starts a fresh normal cycle.
+        transport.connect("192.168.1.50", 9876, null)
+        assertEquals(ConnectionState.Connecting(1), transport.connectionState.value)
+        assertEquals(2, connector.connections.size)
+    }
+
+    @Test
+    fun failedOrExpiredOrCanceledPowerCommandStillReconnectsOnUnexpectedDrop() = runTest {
+        val connector = RecordingConnector()
+        val transport = connected(connector)
+
+        // 1. Failed shutdown -> unexpected drop reconnects normally.
+        connector.latest.receiveServer(PowerResultMessage("shutdown", "failed"))
+        connector.latest.simulateFailure()
+        assertEquals(ConnectionState.Reconnecting(1), transport.connectionState.value)
+        advance(500)
+        connector.latest.receiveServer(HelloMessage(1, "TV-PC", false))
+        connector.latest.receiveServer(AuthOkMessage("s2"))
+
+        // 2. Sleep ok followed by sleep failed -> disarmed -> unexpected drop reconnects.
+        connector.latest.receiveServer(PowerResultMessage("sleep", "ok"))
+        connector.latest.receiveServer(PowerResultMessage("sleep", "failed"))
+        connector.latest.simulateFailure()
+        assertEquals(ConnectionState.Reconnecting(1), transport.connectionState.value)
+        advance(500)
+        connector.latest.receiveServer(HelloMessage(1, "TV-PC", false))
+        connector.latest.receiveServer(AuthOkMessage("s3"))
+
+        // 3. Shutdown ok, then explicitly cleared (e.g. blocked by an app past 60 s) -> reconnects.
+        connector.latest.receiveServer(PowerResultMessage("shutdown", "ok"))
+        transport.clearExpectedPower()
+        connector.latest.simulateFailure()
+        assertEquals(ConnectionState.Reconnecting(1), transport.connectionState.value)
+        advance(500)
+        connector.latest.receiveServer(HelloMessage(1, "TV-PC", false))
+        connector.latest.receiveServer(AuthOkMessage("s4"))
+
+        // 4. Shutdown ok, then expectation TTL expires while still connected -> reconnects.
+        connector.latest.receiveServer(PowerResultMessage("shutdown", "ok"))
+        repeat(70) {
+            advance(1000)
+            connector.latest.receiveServer(PongMessage(it.toLong()))
+        }
+        connector.latest.simulateFailure()
+        assertEquals(ConnectionState.Reconnecting(1), transport.connectionState.value)
+    }
+
+    @Test
+    fun manualWindowsShutdownAndSleepCloseReasonsSuppressReconnect() = runTest {
+        val cases = listOf(
+            ProtocolConstants.REASON_PC_SHUTTING_DOWN to PowerTransition.SHUTDOWN,
+            ProtocolConstants.REASON_PC_SLEEPING to PowerTransition.SLEEP,
+            ProtocolConstants.REASON_PC_HIBERNATING to PowerTransition.HIBERNATE,
+        )
+        for ((reason, expected) in cases) {
+            // Normal WebSocket close handshake (onClosed)
+            val c1 = RecordingConnector()
+            val t1 = connected(c1)
+            c1.latest.simulateClosed(ProtocolConstants.CLOSE_GOING_AWAY, reason)
+            assertEquals(reason, ConnectionState.PowerOffline(expected), t1.connectionState.value)
+            advance(60_000)
+            assertEquals(reason, 1, c1.connections.size)
+
+            // Close frame received in onClosing followed by abrupt TCP reset (onFailure)
+            val c2 = RecordingConnector()
+            val t2 = connected(c2)
+            c2.latest.simulateClosingThenFailure(ProtocolConstants.CLOSE_GOING_AWAY, reason)
+            assertEquals("$reason via onClosing", ConnectionState.PowerOffline(expected), t2.connectionState.value)
+            advance(60_000)
+            assertEquals("$reason via onClosing", 1, c2.connections.size)
+        }
+
+        // Ordinary 1001 (server restart / settings changed) still auto-reconnects.
+        val c3 = RecordingConnector()
+        val t3 = connected(c3)
+        c3.latest.simulateClosed(ProtocolConstants.CLOSE_GOING_AWAY, "SETTINGS_CHANGED")
+        assertEquals(ConnectionState.Reconnecting(1), t3.connectionState.value)
+    }
+
+    @Test
+    fun restartEntersWaitingStateThenBoundedGentleReconnectAndSupportsCancelAndPause() = runTest {
+        val connector = RecordingConnector()
+        val transport = connected(connector)
+
+        // Server notifies PC_RESTARTING -> enters RestartWaiting (15 s grace wait, 0 dials).
+        connector.latest.simulateClosed(ProtocolConstants.CLOSE_GOING_AWAY, ProtocolConstants.REASON_PC_RESTARTING)
+        assertEquals(ConnectionState.RestartWaiting, transport.connectionState.value)
+        assertTrue(transport.connectionState.value.isTrying)
+
+        // Wi-Fi callback does not skip the reboot grace period.
+        transport.retryNow()
+        advance(OkHttpWebSocketTransport.DEFAULT_RESTART_INITIAL_DELAY_MS - 1)
+        assertEquals(ConnectionState.RestartWaiting, transport.connectionState.value)
+        assertEquals(1, connector.connections.size)
+
+        // Grace period ends -> attempt 1 of RESTART_MAX_ATTEMPTS.
+        advance(1)
+        assertEquals(ConnectionState.Connecting(1, RESTART_MAX_ATTEMPTS), transport.connectionState.value)
+        assertEquals(2, connector.connections.size)
+
+        // Fail all remaining restart attempts -> bounded stop at Unreachable (no 7th dial).
+        val restartDelays = OkHttpWebSocketTransport.DEFAULT_RESTART_BACKOFF_DELAYS_MS
+        for (i in 1 until RESTART_MAX_ATTEMPTS) {
+            connector.latest.simulateFailure()
+            assertEquals(ConnectionState.Reconnecting(i + 1, RESTART_MAX_ATTEMPTS), transport.connectionState.value)
+            val wait = restartDelays[(i - 1).coerceAtMost(restartDelays.lastIndex)]
+            advance(wait - 1)
+            assertEquals(ConnectionState.Reconnecting(i + 1, RESTART_MAX_ATTEMPTS), transport.connectionState.value)
+            advance(1)
+            assertEquals(ConnectionState.Connecting(i + 1, RESTART_MAX_ATTEMPTS), transport.connectionState.value)
+        }
+        connector.latest.simulateFailure()
+        assertEquals(ConnectionState.Unreachable, transport.connectionState.value)
+        val totalDials = connector.connections.size
+        assertEquals(1 + RESTART_MAX_ATTEMPTS, totalDials)
+        advance(120_000)
+        assertEquals(totalDials, connector.connections.size)
+
+        // Successful reconnect on attempt 2 after restart resets normal 3-attempt budget.
+        val c2 = RecordingConnector()
+        val t2 = connected(c2)
+        c2.latest.receiveServer(PowerResultMessage("restart", "ok"))
+        c2.latest.simulateFailure()
+        assertEquals(ConnectionState.RestartWaiting, t2.connectionState.value)
+        advance(OkHttpWebSocketTransport.DEFAULT_RESTART_INITIAL_DELAY_MS)
+        c2.latest.simulateFailure()
+        assertEquals(ConnectionState.Reconnecting(2, RESTART_MAX_ATTEMPTS), t2.connectionState.value)
+        advance(10_000)
+        c2.latest.receiveServer(HelloMessage(1, "TV-PC", false))
+        assertEquals(ConnectionState.Authenticating("TV-PC", 2, RESTART_MAX_ATTEMPTS), t2.connectionState.value)
+        c2.latest.receiveServer(AuthOkMessage("after-reboot"))
+        assertTrue(t2.connectionState.value is ConnectionState.Connected)
+        c2.latest.simulateFailure()
+        assertEquals("normal 3-attempt budget restored", ConnectionState.Reconnecting(1, 3), t2.connectionState.value)
+
+        // Cancel during RestartWaiting stops immediately and never dials again.
+        val c3 = RecordingConnector()
+        val t3 = connected(c3)
+        c3.latest.simulateClosed(ProtocolConstants.CLOSE_GOING_AWAY, ProtocolConstants.REASON_PC_RESTARTING)
+        assertEquals(ConnectionState.RestartWaiting, t3.connectionState.value)
+        t3.disconnect()
+        assertEquals(ConnectionState.Disconnected, t3.connectionState.value)
+        advance(120_000)
+        assertEquals(1, c3.connections.size)
+
+        // Background pause during RestartWaiting stops timers; foreground resume dials attempt 1 of 6.
+        val c4 = RecordingConnector()
+        val t4 = connected(c4)
+        c4.latest.simulateClosed(ProtocolConstants.CLOSE_GOING_AWAY, ProtocolConstants.REASON_PC_RESTARTING)
+        t4.pause()
+        assertEquals(ConnectionState.Disconnected, t4.connectionState.value)
+        advance(60_000)
+        assertEquals("no background activity", 1, c4.connections.size)
+        t4.resume()
+        assertEquals(ConnectionState.Connecting(1, RESTART_MAX_ATTEMPTS), t4.connectionState.value)
+        assertEquals(2, c4.connections.size)
+    }
+
+    @Test
+    fun sleepTimerExecutingSuppressesReconnectAndBlockedDisarmsIt() = runTest {
+        val connector = RecordingConnector()
+        val transport = connected(connector)
+        connector.latest.receiveServer(TimerStateMessage(
+            actions = listOf("sleep", "shutdown", "hibernate"),
+            timer = TimerInfo("t1", 1, "executing", "hibernate", 60, 0),
+        ))
+        connector.latest.simulateFailure()
+        assertEquals(ConnectionState.PowerOffline(PowerTransition.HIBERNATE), transport.connectionState.value)
+        advance(60_000)
+        assertEquals(1, connector.connections.size)
+
+        // Timer shutdown blocked -> disarms expectation -> later unexpected drop reconnects.
+        val c2 = RecordingConnector()
+        val t2 = connected(c2)
+        c2.latest.receiveServer(TimerStateMessage(
+            actions = listOf("shutdown"),
+            timer = TimerInfo("t2", 1, "executing", "shutdown", 60, 0),
+        ))
+        c2.latest.receiveServer(TimerStateMessage(
+            actions = listOf("shutdown"),
+            timer = null,
+            last = TimerOutcome("shutdown", "blocked", 100L),
+        ))
+        c2.latest.simulateFailure()
+        assertEquals(ConnectionState.Reconnecting(1), t2.connectionState.value)
     }
 }

@@ -294,7 +294,7 @@ class TimerScreenTest {
     fun hibernatingShowsItsOwnScreen() {
         report(1000, "hibernate")
         report(0, "hibernate", "executing")
-        rule.onNodeWithText("Hibernating").assertIsDisplayed()
+        rule.onNode(hasText("PC hibernating") and hasAnyAncestor(hasTestTag("power_notice"))).assertIsDisplayed()
         shoot("timer-hibernating")
     }
 

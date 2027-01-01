@@ -2,9 +2,11 @@ package com.pcremote.client.ui.controls
 
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
@@ -17,6 +19,7 @@ import com.pcremote.client.protocol.PowerAction
 import com.pcremote.client.protocol.TimerAction
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.apps.*
+import com.pcremote.client.ui.connection.UpdateBadgeDot
 import com.pcremote.client.ui.power.PowerRows
 import com.pcremote.client.ui.theme.*
 import com.pcremote.client.ui.timer.*
@@ -85,6 +88,9 @@ internal fun ControlsSheet(
     onManageWindow: (String, String) -> Unit = { _, _ -> },
     browserRef: String? = null,
     onBrowser: (com.pcremote.client.protocol.BrowserActionMessage) -> Unit = {},
+    hasUpdate: Boolean = false,
+    updateVersion: String? = null,
+    onOpenUpdates: () -> Unit = {},
 ) {
     // A page that the PC no longer offers falls back to the list.
     val shown = when (page) {
@@ -134,7 +140,7 @@ internal fun ControlsSheet(
                     TimerCard(timer, timerClock, onEdit = { openTimer(true) }, onCancelTimer)
                 }
                 Home(connected, status, displays, power, timer, apps, { onOpenApp(it, null, true) }, onPage, onOpenDisplays, onDesktop, onCinema,
-                    night, onOpenSettings, onConnect)
+                    night, onOpenSettings, onConnect, hasUpdate, updateVersion, onOpenUpdates)
             }
             ControlsPage.APPS -> AppsPanel(apps, displays, onOpenApp, { onPage(ControlsPage.FAVORITES) }, onRefreshApps, windows, onAppWindows,
                 destination) { destination = it }
@@ -179,6 +185,9 @@ private fun Home(
     onGoodNight: (() -> Unit)?,
     onOpenSettings: () -> Unit,
     onConnect: () -> Unit,
+    hasUpdate: Boolean = false,
+    updateVersion: String? = null,
+    onOpenUpdates: () -> Unit = {},
 ) {
     if (connected && apps.allowed == true) {
         if (apps.favorites.isNotEmpty()) FavoriteTiles(apps, onOpenApp)
@@ -214,6 +223,21 @@ private fun Home(
         } else {
             Hint("Controls for the PC return when you can control it again.", "controls_offline")
             Entry("Connect to PC", status, Glyphs.Wifi, "controls_connect", click = onConnect)
+        }
+        if (hasUpdate) {
+            Entry(
+                name = "Update available",
+                detail = updateVersion?.let { "v$it · View release notes" } ?: "View release notes",
+                tag = "controls_update",
+                icon = { Icon(Glyphs.Download, null, Modifier.size(24.dp), AccentBlue) },
+                end = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        UpdateBadgeDot()
+                        Icon(Glyphs.ChevronRight, null, Modifier.size(19.dp), TextSecondary)
+                    }
+                },
+                click = onOpenUpdates,
+            )
         }
         Entry("Settings", "", Glyphs.Settings, "controls_settings", flat = true, click = onOpenSettings)
     }

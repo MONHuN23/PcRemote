@@ -63,7 +63,7 @@ fun ConnectionSheetContent(
     // By its address: it closes by itself when that isn't saved any more.
     var asking by rememberSaveable { mutableStateOf<String?>(null) }
     val state = uiState.connectionState
-    val busy = state.attempt != null
+    val busy = state.isTrying
     val others = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
     if (remotePage) BackHandler { remotePage = false }
@@ -122,9 +122,10 @@ private fun CurrentPc(
         }
     }
     if (uiState.remoteIp != null && uiState.remoteIp != uiState.currentHost) Hint("Address ${uiState.remoteIp}", "remote_ip")
-    Text(uiState.status + if (connected && !uiState.onRemote) " · Local" else "",
+    val activeSession = connected && uiState.power.stage == null
+    Text(uiState.status + if (activeSession && !uiState.onRemote) " · Local" else "",
         Modifier.testTag("connection_state").semantics { liveRegion = LiveRegionMode.Polite },
-        if (connected) StatusConnectedColor else StatusNoteBlue, style = Detail)
+        if (activeSession) StatusConnectedColor else StatusNoteBlue, style = Detail)
     if (state == ConnectionState.ReplacedElsewhere || state == ConnectionState.TwoPhones) {
         Text(if (state == ConnectionState.TwoPhones) TWO_PHONES else TAKEN_OVER, color = StatusErrorColor, style = Detail)
     } else if (state !is ConnectionState.PinRequired) uiState.errorMessage?.let {
@@ -133,7 +134,7 @@ private fun CurrentPc(
     val target = uiState.currentHost to uiState.currentPort
     var pin by remember(target) { mutableStateOf(TextFieldValue()) }
     val asksPin = state is ConnectionState.PinRequired ||
-        busy && state !is ConnectionState.Reconnecting && pin.text.isNotEmpty()
+        busy && state !is ConnectionState.Reconnecting && state != ConnectionState.RestartWaiting && pin.text.isNotEmpty()
     if (asksPin) PinEntry(state, pin, { pin = it }, onDisconnect, onSubmitPin)
     else LaunchedEffect(state, target) { pin = TextFieldValue() }
     if (state is ConnectionState.NoPinConfirmation) Column(Modifier.testTag("no_pin_section"),

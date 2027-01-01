@@ -79,8 +79,15 @@ class PowerScreenTest {
             rule.onNodeWithTag("power_reconnect").performScrollTo().assertIsDisplayed()
             rule.runOnIdle { rule.activity.saveScreenshot("power-${stage.name.lowercase()}$size") }
         }
+        set(PowerUiState(stage = PowerStage.RESTARTING), ConnectionState.RestartWaiting)
+        rule.onNode(hasText("PC restarting") and hasAnyAncestor(hasTestTag("power_notice")))
+            .performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Waiting for PC").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("btn_cancel_connect").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("power_reconnect").assertDoesNotExist()
         set(PowerUiState(stage = PowerStage.RESTARTING), ConnectionState.Reconnecting(2))
-        rule.onNodeWithText("The PC is restarting").performScrollTo().assertIsDisplayed()
+        rule.onNode(hasText("PC restarting") and hasAnyAncestor(hasTestTag("power_notice")))
+            .performScrollTo().assertIsDisplayed()
         rule.onNodeWithTag("btn_cancel_connect").performScrollTo().assertIsDisplayed()
         rule.onNodeWithTag("power_reconnect").assertDoesNotExist()
         rule.runOnIdle { rule.activity.saveScreenshot("power-trying$size") }

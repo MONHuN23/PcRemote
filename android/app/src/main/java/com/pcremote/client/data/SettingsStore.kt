@@ -84,6 +84,8 @@ data class AppSettings(
     val autoEnter: Boolean = true,
     /** Live typing shows on the phone what was typed. */
     val livePreview: Boolean = true,
+    /** Periodically checks GitHub Releases for stable Android app updates. */
+    val autoCheckUpdates: Boolean = true,
     /** The IDs of the favorite apps on each PC, by its name. The one changed last comes last. */
     val favorites: Map<String, List<String>> = emptyMap(),
 )
@@ -115,6 +117,7 @@ interface SettingsStore {
     suspend fun saveLastButton(button: LastButton)
     suspend fun saveAutoEnter(enabled: Boolean)
     suspend fun saveLivePreview(enabled: Boolean)
+    suspend fun saveAutoCheckUpdates(enabled: Boolean) = Unit
     suspend fun saveFavorites(pc: String, ids: List<String>)
 }
 
@@ -162,6 +165,7 @@ class DataStoreSettingsStore(
         val LAST_BUTTON = stringPreferencesKey("last_button")
         val AUTO_ENTER = booleanPreferencesKey("auto_enter")
         val LIVE_PREVIEW = booleanPreferencesKey("live_preview")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val FAVORITES = stringPreferencesKey("favorite_apps")
     }
 
@@ -193,6 +197,7 @@ class DataStoreSettingsStore(
             lastButton = LastButton.entries.find { it.name == prefs[Keys.LAST_BUTTON] } ?: LastButton.DOUBLE_CLICK,
             autoEnter = prefs[Keys.AUTO_ENTER] ?: true,
             livePreview = prefs[Keys.LIVE_PREVIEW] ?: true,
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             favorites = parseFavorites(prefs[Keys.FAVORITES]),
         )
 
@@ -328,6 +333,10 @@ class DataStoreSettingsStore(
         context.pcRemoteDataStore.edit { it[Keys.LIVE_PREVIEW] = enabled }
     }
 
+    override suspend fun saveAutoCheckUpdates(enabled: Boolean) {
+        context.pcRemoteDataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
     override suspend fun saveFavorites(pc: String, ids: List<String>) {
         context.pcRemoteDataStore.edit {
             it[Keys.FAVORITES] = Json.encodeToString(parseFavorites(it[Keys.FAVORITES]).with(pc, ids))
@@ -428,6 +437,10 @@ class InMemorySettingsStore(
 
     override suspend fun saveLivePreview(enabled: Boolean) {
         state.update { it.copy(livePreview = enabled) }
+    }
+
+    override suspend fun saveAutoCheckUpdates(enabled: Boolean) {
+        state.update { it.copy(autoCheckUpdates = enabled) }
     }
 
     override suspend fun saveFavorites(pc: String, ids: List<String>) {

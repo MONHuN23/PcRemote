@@ -1,9 +1,12 @@
 name: Android
 
-# Unit tests + debug APK for the phone app on every push / PR that touches android/.
-# The APK is uploaded as a downloadable artifact ("PcRemote-android"). Pushing a
-# tag like v0.1.1 (or creating a release on GitHub, which creates the tag) also
-# attaches it to that release as PcRemote.apk.
+# Unit tests + APK build for the phone app on every push / PR that touches android/.
+# - PRs and branch pushes build a debug APK (no signing secrets required) and upload it
+#   as the downloadable artifact "PcRemote-android".
+# - Pushing a version tag vX.Y.Z (or manual workflow_dispatch with release_signing=true)
+#   builds a release APK signed with the persistent repository keystore secrets, verifies
+#   its signature with apksigner, and on v* tags attaches PcRemote.apk + PcRemote.apk.sha256
+#   to the GitHub Release so future updates install in-place without uninstalling.
 
 on:
   push:
@@ -13,6 +16,11 @@ on:
   pull_request:
     paths: ["android/**", "backend/src/**", ".github/workflows/android.yml"]
   workflow_dispatch:
+    inputs:
+      release_signing:
+        description: "Build a release-signed APK using repository signing secrets"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,6 +40,51 @@ jobs:
       # GitHub's Ubuntu runners ship the Android SDK (ANDROID_HOME); AGP downloads
       # any missing platform (compileSdk 37) itself.
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+
+      - name: Determine build mode and version
+        id: mode
+        env:
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_RELEASE: ${{ inputs.release_signing || false }}
+        run: |
+          if [[ "$REF" == refs/tags/v* ]]; then
+            if [[ ! "$REF_NAME" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-([0-9A-Za-z.-]+))?$ ]]; then
+              echo "Unexpected tag name: $REF_NAME" >&2
+              exit 1
+            fi
+            MAJOR="${BASH_REMATCH[1]}"
+            MINOR="${BASH_REMATCH[2]}"
+            PATCH="${BASH_REMATCH[3]}"
+            PRE="${BASH_REMATCH[5]}"
+            if (( MINOR >= 100 || PATCH >= 100 )); then
+              echo "Minor and patch versions must be < 100 for monotonic versionCode" >&2
+              exit 1
+            fi
+            SUFFIX=9
+            if [[ -n "$PRE" ]]; then
+              if [[ "$PRE" =~ ([0-9]+)$ ]]; then
+                PRE_NUM=$(( 10#${BASH_REMATCH[1]} ))
+                SUFFIX=$(( PRE_NUM < 1 ? 1 : (PRE_NUM > 8 ? 8 : PRE_NUM) ))
+              else
+                SUFFIX=1
+              fi
+            fi
+            VERSION_CODE=$(( MAJOR * 100000 + MINOR * 1000 + PATCH * 10 + SUFFIX ))
+            VERSION_NAME="${REF_NAME#v}"
+            echo "is_release=true" >> "$GITHUB_OUTPUT"
+            echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+            echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" && "$DISPATCH_RELEASE" == "true" ]]; then
+            echo "is_release=true" >> "$GITHUB_OUTPUT"
+            echo "version_name=" >> "$GITHUB_OUTPUT"
+            echo "version_code=" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_release=false" >> "$GITHUB_OUTPUT"
+            echo "version_name=" >> "$GITHUB_OUTPUT"
+            echo "version_code=" >> "$GITHUB_OUTPUT"
+          fi
 
       # The live test talks to the real Python backend in --dry-run mode (logged input,
       # demo media session), so the Kotlin and Python sides of the wire contract meet.
@@ -54,8 +107,74 @@ jobs:
         if: always()
         run: cat "$RUNNER_TEMP/backend.log" || true
 
-      - name: Build debug APK
-        run: ./gradlew --no-daemon assembleDebug
+      - name: Decode release signing keystore
+        if: steps.mode.outputs.is_release == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=()
+          [[ -n "$ANDROID_KEYSTORE_BASE64" ]] || missing+=(ANDROID_KEYSTORE_BASE64)
+          [[ -n "$ANDROID_KEYSTORE_PASSWORD" ]] || missing+=(ANDROID_KEYSTORE_PASSWORD)
+          [[ -n "$ANDROID_KEY_ALIAS" ]] || missing+=(ANDROID_KEY_ALIAS)
+          [[ -n "$ANDROID_KEY_PASSWORD" ]] || missing+=(ANDROID_KEY_PASSWORD)
+          if (( ${#missing[@]} > 0 )); then
+            echo "Missing required Android release signing secret(s): ${missing[*]}" >&2
+            echo "Configure these repository secrets before publishing a release. See docs/frontend/release-signing.md." >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$RUNNER_TEMP/pcremote-release.jks"
+          chmod 600 "$RUNNER_TEMP/pcremote-release.jks"
+          test -s "$RUNNER_TEMP/pcremote-release.jks"
+
+      - name: Build release-signed APK
+        if: steps.mode.outputs.is_release == 'true'
+        env:
+          PCREMOTE_KEYSTORE_PATH: ${{ runner.temp }}/pcremote-release.jks
+          PCREMOTE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          PCREMOTE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          PCREMOTE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_NAME: ${{ steps.mode.outputs.version_name }}
+          VERSION_CODE: ${{ steps.mode.outputs.version_code }}
+        run: |
+          ARGS=(--no-daemon assembleRelease -Ppcremote.requireReleaseSigning=true)
+          if [[ -n "$VERSION_NAME" ]]; then
+            ARGS+=("-Ppcremote.versionName=$VERSION_NAME")
+          fi
+          if [[ -n "$VERSION_CODE" ]]; then
+            ARGS+=("-Ppcremote.versionCode=$VERSION_CODE")
+          fi
+          ./gradlew "${ARGS[@]}"
+          cp app/build/outputs/apk/release/app-release.apk PcRemote.apk
+
+      - name: Verify release APK signature
+        if: steps.mode.outputs.is_release == 'true'
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -n 1)"
+          if [[ -z "$APKSIGNER" ]]; then
+            echo "apksigner not found under ANDROID_HOME/build-tools" >&2
+            exit 1
+          fi
+          CERT_OUT="$("$APKSIGNER" verify --verbose --print-certs PcRemote.apk)"
+          echo "$CERT_OUT"
+          if echo "$CERT_OUT" | grep -qi "CN=Android Debug"; then
+            echo "Refusing to publish an APK signed with an Android Debug certificate." >&2
+            exit 1
+          fi
+
+      - name: Remove temporary release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/pcremote-release.jks"
+
+      - name: Build debug APK (non-release build)
+        if: steps.mode.outputs.is_release != 'true'
+        run: |
+          ./gradlew --no-daemon assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk PcRemote.apk
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
@@ -63,9 +182,6 @@ jobs:
           name: android-test-reports
           path: android/app/build/reports/tests/
           if-no-files-found: ignore
-
-      - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk PcRemote.apk
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

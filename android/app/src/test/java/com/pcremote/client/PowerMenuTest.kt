@@ -6,6 +6,7 @@ import com.pcremote.client.data.AppSettings
 import com.pcremote.client.data.InMemorySettingsStore
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.LoopbackMockTransport
+import com.pcremote.client.data.transport.PowerTransition
 import com.pcremote.client.protocol.*
 import com.pcremote.client.ui.PowerUiState
 import com.pcremote.client.ui.RemoteViewModel
@@ -122,6 +123,34 @@ class PowerMenuTest {
         scheduler.advanceTimeBy(RemoteViewModel.POWER_WAIT_MS + 1)
         assertNull(state.power.stage)
         assertEquals(listOf("The PC is still on. An app may be waiting for you there."), feedback)
+        assertTrue("clears transport power expectation when shutdown stays blocked", link.clearExpectedPowerCount > 0)
+    }
+
+    @Test
+    fun unacknowledgedPowerCommandDoesNotAssumePcIsOffOnUnexpectedDrop() {
+        start()
+        shutDown()
+        assertEquals(PowerStage.SHUTTING_DOWN, state.power.stage)
+        // Drop BEFORE PowerResultMessage("shutdown", "ok") arrives -> never claim PC powered off!
+        lose()
+        assertNull(state.power.stage)
+        assertEquals(ConnectionState.Reconnecting(1), state.connectionState)
+    }
+
+    @Test
+    fun manualWindowsShutdownAndSleepUpdatePowerStageWithoutError() {
+        start()
+        link.simulatePowerOffline(PowerTransition.SHUTDOWN)
+        scheduler.runCurrent()
+        assertEquals(PowerStage.OFF, state.power.stage)
+        assertEquals("LIVINGROOM-PC", state.hostname)
+        assertNull(state.errorMessage)
+
+        comeBack()
+        link.simulatePowerOffline(PowerTransition.SLEEP)
+        scheduler.runCurrent()
+        assertEquals(PowerStage.ASLEEP, state.power.stage)
+        assertNull(state.errorMessage)
     }
 
     @Test
@@ -177,15 +206,20 @@ class PowerMenuTest {
         start()
         vm.choosePower(PowerAction.SLEEP)
         scheduler.runCurrent()
+        receive(PowerResultMessage("sleep", "ok"))
         assertEquals(PowerStage.GOING_TO_SLEEP, state.power.stage)
-        lose()
+        link.simulatePowerOffline(PowerTransition.SLEEP)
+        scheduler.runCurrent()
         assertEquals(PowerStage.ASLEEP, state.power.stage)
         comeBack()
         vm.choosePower(PowerAction.RESTART)
         vm.confirmPower(true)
         scheduler.runCurrent()
-        lose()
+        receive(PowerResultMessage("restart", "ok"))
+        link.simulatePowerOffline(PowerTransition.RESTART)
+        scheduler.runCurrent()
         assertEquals(PowerStage.RESTARTING, state.power.stage)
+        assertEquals(ConnectionState.RestartWaiting, state.connectionState)
         vm.onAppBackground()
         vm.onAppForeground()
         scheduler.runCurrent()
@@ -197,8 +231,8 @@ class PowerMenuTest {
         start()
         for (leave in listOf({ vm.reconnect() }, { vm.disconnect() }, { vm.connectToHost("192.0.2.9") })) {
             shutDown()
-            lose()
-            link.simulateState(ConnectionState.Unreachable)
+            receive(PowerResultMessage("shutdown", "ok"))
+            link.simulatePowerOffline(PowerTransition.SHUTDOWN)
             scheduler.runCurrent()
             assertEquals(PowerStage.OFF, state.power.stage)
             leave()

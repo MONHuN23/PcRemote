@@ -19,6 +19,7 @@ import com.pcremote.client.data.UdpDiscoveryClient
 import com.pcremote.client.data.savedPcs
 import com.pcremote.client.data.without
 import com.pcremote.client.data.transport.ConnectionState
+import com.pcremote.client.data.transport.PowerTransition
 import com.pcremote.client.data.transport.RemoteTransport
 import com.pcremote.client.data.transport.RemoteTarget
 import com.pcremote.client.data.transport.Turns
@@ -86,6 +87,9 @@ import com.pcremote.client.ui.power.PowerStage
 import com.pcremote.client.ui.apps.AppsLink
 import com.pcremote.client.ui.apps.AppsUiState
 import com.pcremote.client.ui.apps.PictureLink
+import com.pcremote.client.data.update.UpdateUiState
+import com.pcremote.client.ui.update.AppUpdater
+import com.pcremote.client.ui.update.UpdateServices
 import com.pcremote.client.ui.windows.DeskLink
 import com.pcremote.client.ui.windows.DeskUiState
 import com.pcremote.client.ui.windows.WindowListLink
@@ -251,6 +255,9 @@ data class UiState(
     val zoomed: Boolean = false,
     val isConnectionSheetOpen: Boolean = false,
     val isSettingsSheetOpen: Boolean = false,
+    /** Open Settings directly on the App updates sub-page (e.g. from Controls update notice). */
+    val settingsStartOnUpdates: Boolean = false,
+    val update: UpdateUiState = UpdateUiState(),
     val isKeyboardSheetOpen: Boolean = false,
     val isMediaSheetOpen: Boolean = false,
     val media: MediaUiState = MediaUiState(),
@@ -288,6 +295,7 @@ data class UiState(
 class RemoteViewModel(
     private val transport: RemoteTransport,
     private val settingsStore: SettingsStore,
+    private val updateServices: UpdateServices?,
     private val discoverHostsFn: suspend () -> List<DiscoveredHost>,
 ) : ViewModel() {
 
@@ -297,10 +305,23 @@ class RemoteViewModel(
     constructor(
         transport: RemoteTransport,
         settingsStore: SettingsStore,
-        discoveryClient: UdpDiscoveryClient,
+        discoverHostsFn: suspend () -> List<DiscoveredHost>,
     ) : this(
         transport = transport,
         settingsStore = settingsStore,
+        updateServices = null,
+        discoverHostsFn = discoverHostsFn,
+    )
+
+    constructor(
+        transport: RemoteTransport,
+        settingsStore: SettingsStore,
+        discoveryClient: UdpDiscoveryClient,
+        updateServices: UpdateServices? = null,
+    ) : this(
+        transport = transport,
+        settingsStore = settingsStore,
+        updateServices = updateServices,
         discoverHostsFn = { discoveryClient.discover() },
     )
 
@@ -378,6 +399,15 @@ class RemoteViewModel(
         update = { setup -> _uiState.update { it.copy(displaySetup = setup) } },
         notify = { _videoFeedback.tryEmit(it) },
     )
+
+    private val appUpdater: AppUpdater? = updateServices?.let { services ->
+        AppUpdater(
+            scope = viewModelScope,
+            services = services,
+            currentState = { _uiState.value.update },
+            updateState = { next -> _uiState.update { it.copy(update = next) } },
+        )
+    }
 
     fun dragLockChanged(active: Boolean) {
         if (locked && !active) droppedAt = clockMs()
@@ -497,6 +527,9 @@ class RemoteViewModel(
     /** A power command that the PC hasn't answered yet. */
     private var powerAsked: PowerAction? = null
 
+    /** True once the PC explicitly acknowledged a pending power or sleep-timer transition. */
+    private var powerAcknowledged = false
+
     /** The PC's last word, kept while another power command is under way. */
     private var pcLocked = false
 
@@ -553,6 +586,7 @@ class RemoteViewModel(
                         lastButton = settings.lastButton,
                         autoEnter = settings.autoEnter,
                         livePreview = settings.livePreview,
+                        update = state.update.copy(autoCheckEnabled = settings.autoCheckUpdates),
                     ).withSaved(settings)
                 }
                 showPins()
@@ -560,6 +594,7 @@ class RemoteViewModel(
                     // DataStore can finish its first read after onStop. Don't dial or scan off screen.
                     foreground.first { it }
                     initialSettingsHandled = true
+                    appUpdater?.initialize(settings.autoCheckUpdates)
                     val remote = settings.remote
                     if (remote != null && (settings.useRemote || settings.lastHost.isNullOrBlank())) {
                         _uiState.update { it.copy(isConnectionSheetOpen = false) }
@@ -571,6 +606,8 @@ class RemoteViewModel(
                         _uiState.update { it.copy(isConnectionSheetOpen = true, isSettingsSheetOpen = false) }
                         discoverHosts()
                     }
+                } else {
+                    appUpdater?.onSettingsChanged(settings.autoCheckUpdates)
                 }
             }
         }
@@ -641,11 +678,21 @@ class RemoteViewModel(
                     switchTimeout?.cancel()
                     lateAnswer = false
                     powerWait?.cancel()
+                    val wasPowerAcknowledged = powerAcknowledged
+                    val hadUnackedPower = powerAsked != null && !wasPowerAcknowledged
                     powerAsked = null
+                    powerAcknowledged = false
                     pcLocked = false
                     _uiState.update {
-                        val stage = it.power.stage?.afterConnectionLost().takeIf { connected == null }
-                        it.copy(power = PowerUiState(stage = stage, hostname = it.power.hostname.takeIf { stage != null }))
+                        val nextStage = when {
+                            connected != null -> null
+                            newState is ConnectionState.PowerOffline -> newState.transition.stage
+                            newState is ConnectionState.RestartWaiting -> PowerStage.RESTARTING
+                            hadUnackedPower -> null
+                            else -> it.power.stage?.afterConnectionLost()
+                        }
+                        val hostLabel = old?.hostname ?: it.power.hostname ?: it.hostname
+                        it.copy(power = PowerUiState(stage = nextStage, hostname = hostLabel.takeIf { nextStage != null }))
                     }
                 }
                 if (newState is ConnectionState.PinRequired) {
@@ -697,9 +744,31 @@ class RemoteViewModel(
                         // Stays where the user is: the pad and the sheet both offer the way on.
                         is ConnectionState.Unreachable -> state.copy(
                             connectionState = newState,
-                            errorMessage = UNREACHABLE,
+                            errorMessage = if (state.power.stage == PowerStage.RESTARTING) null else UNREACHABLE,
                             pcTextFieldFocused = false,
                             displays = state.displays.copy(locked = null, displays = reportedDisplays),
+                        )
+
+                        is ConnectionState.PowerOffline -> state.copy(
+                            connectionState = newState,
+                            errorMessage = null,
+                            pcTextFieldFocused = false,
+                            displays = state.displays.copy(locked = null, displays = reportedDisplays),
+                            power = PowerUiState(
+                                stage = newState.transition.stage,
+                                hostname = state.power.hostname ?: state.hostname,
+                            ),
+                        )
+
+                        is ConnectionState.RestartWaiting -> state.copy(
+                            connectionState = newState,
+                            errorMessage = null,
+                            pcTextFieldFocused = false,
+                            displays = state.displays.copy(locked = null, displays = reportedDisplays),
+                            power = PowerUiState(
+                                stage = PowerStage.RESTARTING,
+                                hostname = state.power.hostname ?: state.hostname,
+                            ),
                         )
 
                         is ConnectionState.ReplacedElsewhere,
@@ -982,11 +1051,13 @@ class RemoteViewModel(
         transport.resume()
         foreground.value = true
         windowListLink.background(false)
+        appUpdater?.onForeground()
     }
 
     override fun onCleared() {
         // The socket and its timers run outside viewModelScope.
         transport.disconnect()
+        appUpdater?.clear()
     }
 
     /** Wi-Fi is back: don't sit out the rest of the reconnect wait. */
@@ -1157,15 +1228,15 @@ class RemoteViewModel(
         leaveContext()
         findMovedJob?.cancel()
         _uiState.update {
-            // Cancelled: the PC is still asleep or off.
-            it.copy(movedHost = null, power = if (it.connectionState.attempt != null) it.power else PowerUiState())
+            // Cancelled: the PC is still asleep, restarting, or off.
+            it.copy(movedHost = null, power = if (it.connectionState.isTrying) it.power else PowerUiState())
         }
         transport.disconnect()
     }
 
     /** The user's own wish: a new cycle, and the usual connection status counts again. */
     fun reconnect() {
-        if (transport.connectionState.value.attempt != null) return // a second tap: it is on its way
+        if (transport.connectionState.value.isTrying) return // a second tap: it is on its way
         findMovedJob?.cancel()
         _uiState.update { it.copy(movedHost = null, power = PowerUiState()) }
         leaveContext()
@@ -1191,17 +1262,65 @@ class RemoteViewModel(
         _uiState.update { it.copy(isConnectionSheetOpen = false) }
     }
 
-    fun openSettingsSheet() {
+    fun openSettingsSheet(startOnUpdates: Boolean = false) {
         if (_uiState.value.displays.pendingRevertSeconds != null) return // it would cover Keep / Revert
         leaveContext()
         _uiState.update {
-            it.copy(isSettingsSheetOpen = true, isConnectionSheetOpen = false, isControlsSheetOpen = false,
-                fromControls = false, power = it.power.closed())
+            it.copy(
+                isSettingsSheetOpen = true,
+                settingsStartOnUpdates = startOnUpdates,
+                isConnectionSheetOpen = false,
+                isControlsSheetOpen = false,
+                fromControls = false,
+                power = it.power.closed(),
+            )
         }
     }
 
     fun dismissSettingsSheet() {
-        _uiState.update { it.copy(isSettingsSheetOpen = false, fromControls = false) }
+        _uiState.update {
+            it.copy(isSettingsSheetOpen = false, settingsStartOnUpdates = false, fromControls = false)
+        }
+    }
+
+    // -- in-app updates ------------------------------------------------------------------
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        _uiState.update { it.copy(update = it.update.copy(autoCheckEnabled = enabled)) }
+        appUpdater?.onSettingsChanged(enabled)
+        viewModelScope.launch { settingsStore.saveAutoCheckUpdates(enabled) }
+    }
+
+    fun checkForUpdates() {
+        appUpdater?.checkForUpdates(manual = true)
+    }
+
+    fun downloadUpdate() {
+        appUpdater?.downloadUpdate()
+    }
+
+    fun cancelUpdateOperation() {
+        appUpdater?.cancelOperation()
+    }
+
+    fun installUpdate() {
+        appUpdater?.installVerifiedUpdate()
+    }
+
+    fun openInstallPermissionSettings() {
+        appUpdater?.openInstallPermissionSettings()
+    }
+
+    fun openUpdateReleasePage() {
+        appUpdater?.openReleasePage()
+    }
+
+    fun dismissUpdateNotice() {
+        appUpdater?.dismissUpdateNotice()
+    }
+
+    fun deleteDownloadedUpdate() {
+        appUpdater?.deleteDownloadedUpdate()
     }
 
     // -- controls: one place for displays, windows, power and settings -------------------
@@ -1376,6 +1495,7 @@ class RemoteViewModel(
             null -> return
         }
         closePanels()
+        powerAcknowledged = true
         _uiState.update { it.copy(power = PowerUiState(stage = stage, hostname = it.hostname)) }
         waitForPower(POWER_WAIT_MS) {
             if (action == TimerAction.SHUTDOWN) STILL_ON else "The PC didn’t go to sleep."
@@ -1412,7 +1532,12 @@ class RemoteViewModel(
     }
 
     fun openSettingsFromControls() {
-        openSettingsSheet()
+        openSettingsSheet(startOnUpdates = false)
+        _uiState.update { it.copy(fromControls = it.isSettingsSheetOpen) }
+    }
+
+    fun openUpdatesFromControls() {
+        openSettingsSheet(startOnUpdates = true)
         _uiState.update { it.copy(fromControls = it.isSettingsSheetOpen) }
     }
 
@@ -2130,6 +2255,7 @@ class RemoteViewModel(
         if (!sendTransportMessage(PowerMessage(action))) return
         _uiState.update { it.copy(power = PowerUiState(stage = action.stage, hostname = it.hostname)) }
         powerAsked = action
+        powerAcknowledged = false
         waitForPower(if (action == PowerAction.LOCK) LOCK_WAIT_MS else POWER_WAIT_MS) {
             when (action) {
                 PowerAction.LOCK, PowerAction.SLEEP -> action.failure
@@ -2152,7 +2278,10 @@ class RemoteViewModel(
         powerAsked = null
         when (msg.result) {
             // A locked PC stays connected; the others are done when the connection ends.
-            "ok" -> if (action == PowerAction.LOCK) powerWait?.cancel()
+            "ok" -> {
+                powerAcknowledged = true
+                if (action == PowerAction.LOCK) powerWait?.cancel()
+            }
             "other_users" -> endPower("Someone else is signed in too, so the PC has to be " +
                 "${if (action == PowerAction.RESTART) "restarted" else "turned off"} there.")
             "timer_active" -> {
@@ -2180,6 +2309,15 @@ class RemoteViewModel(
         if (message != null) _videoFeedback.tryEmit(message)
         powerWait?.cancel()
         powerAsked = null
+        powerAcknowledged = false
+        transport.clearExpectedPower()
+    }
+
+    private val PowerTransition.stage: PowerStage get() = when (this) {
+        PowerTransition.SHUTDOWN -> PowerStage.OFF
+        PowerTransition.RESTART -> PowerStage.RESTARTING
+        PowerTransition.SLEEP -> PowerStage.ASLEEP
+        PowerTransition.HIBERNATE -> PowerStage.HIBERNATING
     }
 
     private val PowerAction.stage: PowerStage get() = when (this) {
@@ -2371,13 +2509,14 @@ class RemoteViewModel(
             transport: RemoteTransport,
             settingsStore: SettingsStore,
             discoveryClient: UdpDiscoveryClient,
+            updateServices: UpdateServices? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 require(modelClass.isAssignableFrom(RemoteViewModel::class.java)) {
                     "Unknown ViewModel class: ${modelClass.name}"
                 }
-                return RemoteViewModel(transport, settingsStore, discoveryClient) as T
+                return RemoteViewModel(transport, settingsStore, discoveryClient, updateServices) as T
             }
         }
     }

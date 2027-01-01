@@ -152,9 +152,16 @@ class LoopbackMockTransport(
         _connectionState.value = ConnectionState.Disconnected
     }
 
+    var clearExpectedPowerCount: Int = 0
+        private set
+
+    override fun clearExpectedPower() {
+        clearExpectedPowerCount++
+    }
+
     override fun pause() {
         val state = _connectionState.value
-        if (state !is ConnectionState.Connected && state.attempt == null &&
+        if (state !is ConnectionState.Connected && !state.isTrying &&
             (state as? ConnectionState.RouteFailed)?.problem?.retryable != true
         ) return
         disconnect()
@@ -217,6 +224,11 @@ class LoopbackMockTransport(
 
     fun simulateNetworkDrop(attempt: Int = 1) {
         _connectionState.value = ConnectionState.Reconnecting(attempt)
+    }
+
+    fun simulatePowerOffline(transition: PowerTransition) {
+        _connectionState.value = if (transition == PowerTransition.RESTART) ConnectionState.RestartWaiting
+            else ConnectionState.PowerOffline(transition)
     }
 
     fun simulateServerMessage(msg: ServerMessage) {

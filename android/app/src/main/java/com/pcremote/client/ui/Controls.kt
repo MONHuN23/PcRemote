@@ -23,7 +23,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.pcremote.client.data.transport.ConnectionState
-import com.pcremote.client.data.transport.MAX_ATTEMPTS
+import com.pcremote.client.data.transport.PowerTransition
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.theme.*
 
@@ -102,9 +102,16 @@ internal fun ChoiceRow(name: String, checked: Boolean, modifier: Modifier = Modi
 
 internal val ConnectionState.status get() = when (this) {
     is ConnectionState.Connected -> "Connected"
-    is ConnectionState.Connecting -> "Connecting · $attempt/$MAX_ATTEMPTS"
-    is ConnectionState.Authenticating -> "Authenticating · $attempt/$MAX_ATTEMPTS"
-    is ConnectionState.Reconnecting -> "Reconnecting · $attempt/$MAX_ATTEMPTS"
+    is ConnectionState.Connecting -> "Connecting · $attempt/$maxAttempts"
+    is ConnectionState.Authenticating -> "Authenticating · $attempt/$maxAttempts"
+    is ConnectionState.Reconnecting -> "Reconnecting · $attempt/$maxAttempts"
+    ConnectionState.RestartWaiting -> "PC restarting"
+    is ConnectionState.PowerOffline -> when (transition) {
+        PowerTransition.SHUTDOWN -> "PC powered off"
+        PowerTransition.SLEEP -> "PC sleeping"
+        PowerTransition.HIBERNATE -> "PC hibernating"
+        PowerTransition.RESTART -> "PC restarting"
+    }
     ConnectionState.Unreachable -> "PC unavailable"
     is ConnectionState.PinRequired -> "PIN required"
     is ConnectionState.NoPinConfirmation -> "PIN is off"
@@ -115,9 +122,12 @@ internal val ConnectionState.status get() = when (this) {
 }
 
 /** With the route, unless it is the home network. */
-internal val UiState.status get() = when (connectionState) {
-    is ConnectionState.Connected, is ConnectionState.Authenticating, is ConnectionState.Reconnecting,
-    is ConnectionState.Connecting -> connectionState.status + if (onRemote) " · Tailscale" else ""
+internal val UiState.status get() = when {
+    power.stage != null && !connectionState.isTrying -> power.stage.status
+    connectionState is ConnectionState.Connected || connectionState is ConnectionState.Authenticating ||
+        connectionState is ConnectionState.Reconnecting || connectionState is ConnectionState.Connecting ||
+        connectionState == ConnectionState.RestartWaiting ->
+        connectionState.status + if (onRemote) " · Tailscale" else ""
     else -> connectionState.status
 }
 
@@ -135,7 +145,7 @@ internal fun ConnectionStatus(state: ConnectionState, label: String = state.stat
     val ink = color ?: when (state) {
         is ConnectionState.Connected -> StatusConnectedColor
         ConnectionState.ReplacedElsewhere, ConnectionState.TwoPhones, is ConnectionState.RouteFailed -> StatusErrorColor
-        ConnectionState.Disconnected, ConnectionState.Unreachable -> TextSecondary
+        ConnectionState.Disconnected, ConnectionState.Unreachable, is ConnectionState.PowerOffline -> TextSecondary
         else -> StatusConnectingColor
     }
     Row(verticalAlignment = Alignment.CenterVertically) {

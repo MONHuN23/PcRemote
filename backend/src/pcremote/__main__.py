@@ -131,6 +131,15 @@ def build_power_provider(cfg: ServerConfig) -> PowerProvider | None:
         return None
 
 
+def build_power_watcher_factory(cfg: ServerConfig) -> Callable[[Callable[[str], None]], object] | None:
+    """OS shutdown and sleep notifications: Windows only, disabled in ``--dry-run``."""
+    if cfg.dry_run or sys.platform != "win32":
+        return None
+    from .win32_power_events import Win32PowerEventWatcher
+
+    return Win32PowerEventWatcher
+
+
 def build_launcher(cfg: ServerConfig, power: PowerProvider | None,
                    windows: WindowDesk | None = None) -> AppLauncher | None:
     """Opens the approved apps: only logged for ``--dry-run``, else Win32."""
@@ -195,7 +204,8 @@ async def run(
                             clipboard=clipboard, media=build_media_controller(cfg),
                             displays=build_display_provider(cfg),
                             power=power, throttle=AUTH_THROTTLE,
-                            launcher=build_launcher(cfg, power, windows), icons=icons, windows=windows)
+                            launcher=build_launcher(cfg, power, windows), icons=icons, windows=windows,
+                            power_watcher_factory=build_power_watcher_factory(cfg))
     await server.start()
     discovery = None
     tray = None
