@@ -17,6 +17,10 @@ class GestureSettingsTest {
     fun preferencesSurviveStoreRecreationAndResetOnlyGestures() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val store = DataStoreSettingsStore(context)
+        val browser = BrowserSettings(automatic = false, placement = BrowserPlacement.OVERLAY)
+            .choose(0, BrowserAction.REFRESH)
+        store.saveBrowser(browser)
+        assertEquals(browser, DataStoreSettingsStore(context).settings.first().browser)
         store.saveDragLock(false)
         store.saveSensitivity(2f)
         val pins = listOf(KeyboardShortcut.ENTER, KeyboardShortcut.RIGHT, KeyboardShortcut.COPY)

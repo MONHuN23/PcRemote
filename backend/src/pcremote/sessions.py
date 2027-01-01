@@ -34,6 +34,10 @@ class Session:
     timer_told: bool = False  # knows the timer messages
     apps_told: bool = False  # heard about the apps in auth_ok
     apps_listens: bool = False  # knows the app messages
+    browser_ref: str = ""
+    browser_window: tuple[int, int, int, int] | None = None
+    browser_until: float = 0
+    closing_tab: bool = False
     listing_tabs: bool = False
     listing_windows: bool = False
     list_rights: Rights | None = None  # on the window list, as last told; None: never asked

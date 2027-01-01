@@ -87,6 +87,7 @@ def test_all_active_browser_processes(monkeypatch: pytest.MonkeyPatch) -> None:
     names = ["chrome.exe", "brave.exe", "chrome.exe", "chrome.exe"]
     levels = [20, 45, 80, 95]
     muted = [0, 0, 0, 0]
+    scans = 0
 
     @contextmanager
     def interface(parent: Any, slot: int, *args: Any) -> Iterator[Any]:
@@ -95,7 +96,9 @@ def test_all_active_browser_processes(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
     def call(obj: Any, slot: int, *args: Any) -> None:
+        nonlocal scans
         if obj == "sessions":
+            scans += 1
             args[0].contents.value = len(names)
         elif slot == 14:
             args[0].contents.value = obj + 1
@@ -116,21 +119,37 @@ def test_all_active_browser_processes(monkeypatch: pytest.MonkeyPatch) -> None:
         "executable": staticmethod(lambda pid: names[pid - 1]),
     }))
     target = MediaSession("chrome.exe#2", "Chrome")
+    assert audio.app_levels(target) == (80, False)
+    assert scans == 1
     assert audio.app_volume(target) == 80
     assert audio.app_volume(target, 10) == 10
     assert levels == [10, 45, 10, 95]
     # One muted process: the others are still heard, and their level counts.
     levels[0], muted[0] = 90, 1
+    assert audio.app_levels(target) == (10, False)
     assert audio.app_volume(target) == 10
     assert audio.app_muted(target) is False
     # Muting the app covers its active processes only, and its level stays readable.
     assert audio.app_muted(target, True) is True
     assert muted == [1, 0, 1, 0]
+    assert audio.app_levels(target) == (90, True)
     assert audio.app_muted(target) is True
     assert audio.app_volume(target) == 90
     assert audio.app_muted(target, False) is False
     assert muted == [0, 0, 0, 0]
     assert audio.app_muted(MediaSession("vlc.exe", "VLC")) is None
+    assert audio.app_levels(MediaSession("vlc.exe", "VLC")) == (None, None)
+
+
+def test_missing_level_still_reports_mute(monkeypatch: pytest.MonkeyPatch) -> None:
+    def call(obj: Any, slot: int, *args: Any) -> None:
+        if slot == 4:
+            raise OSError("level unavailable")
+        args[0].contents.value = 1
+
+    monkeypatch.setattr(audio, "_call", call)
+    monkeypatch.setattr(audio, "_on_app", lambda session, use: [use(None)])
+    assert audio.app_levels(MediaSession("vlc.exe", "VLC")) == (None, True)
 
 
 def test_system_mute(monkeypatch: pytest.MonkeyPatch) -> None:

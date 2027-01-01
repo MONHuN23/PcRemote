@@ -24,7 +24,7 @@ import com.pcremote.client.ui.windows.*
 
 /** Where the Controls panel is. Displays and Settings are panels of their own. */
 enum class ControlsPage(val title: String) {
-    HOME("Controls"), POWER("Power"), WINDOWS("Windows"), TIMER("Sleep timer"), APPS("Apps"),
+    BROWSER("Browser shortcuts"), HOME("Controls"), POWER("Power"), WINDOWS("Windows"), TIMER("Sleep timer"), APPS("Apps"),
     FAVORITES("Favorites"),
     APP_WINDOWS("App windows"), WINDOW("Window details")
 }
@@ -83,6 +83,8 @@ internal fun ControlsSheet(
     onFocusWindow: () -> Unit = {},
     onMoveListed: (DisplayInfo) -> Unit = {},
     onManageWindow: (String, String) -> Unit = { _, _ -> },
+    browserRef: String? = null,
+    onBrowser: (com.pcremote.client.protocol.BrowserActionMessage) -> Unit = {},
 ) {
     // A page that the PC no longer offers falls back to the list.
     val shown = when (page) {
@@ -93,6 +95,7 @@ internal fun ControlsSheet(
         ControlsPage.FAVORITES -> page.takeIf { connected && apps.allowed == true }
         ControlsPage.APP_WINDOWS -> page.takeIf { connected && windows.allowed == true && windows.app != null }
         ControlsPage.WINDOW -> page.takeIf { connected && windows.picked != null }
+        ControlsPage.BROWSER -> page.takeIf { connected && browserRef != null }
         ControlsPage.HOME -> page
     } ?: ControlsPage.HOME
 
@@ -121,7 +124,11 @@ internal fun ControlsSheet(
         Close("controls_close", onClose)
     }) {
         when (shown) {
+            ControlsPage.BROWSER -> BrowserPanel(browserRef.orEmpty(), onBrowser)
             ControlsPage.HOME -> {
+                if (connected && !browserRef.isNullOrEmpty()) {
+                    Entry("Browser shortcuts", "Active window", Glyphs.Browser, "controls_browser") { onPage(ControlsPage.BROWSER) }
+                }
                 // Offline it is what was known last. While the PC is being asked, nothing.
                 if (timer.running != null && timer.stale != timerReachable) {
                     TimerCard(timer, timerClock, onEdit = { openTimer(true) }, onCancelTimer)

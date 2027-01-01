@@ -6,6 +6,32 @@
 
 The [M8 work and remaining device checks](#m8) include the Controls, Apps and Windows panels. [M9](#m9) has the [window list](#m91), proposes individual window actions, a separate TCL input trial and [connection controls for one or two phones](#m96). Keep experiments separate from release checks.
 
+## Browser controls and installed apps · 1 January 2027
+
+Base is the optimized working tree on 47d59cd. Keep the existing media cadence and LAN-only foreground references. Use the existing navigation row by default and keep the playback row intact. Verify the tab strip only on Close. Discover apps only in the PC picker and revalidate every selection before saving.
+
+- [x] Guard browser actions, extend v1 and add phone placement and shortcuts. Three Chrome-family browsers. Exercised M9 Controls → Apps/Windows and Back, focus refusal, connection failure, TCL direct, Home-only and unverified, timer and playback at 393/320 dp. Initial tests caught outdated query expectations. Verified live non-destructive tab-strip checks (`can_close_tab`): Chrome (`TabContainer`), Brave (`BraveTabContainer`) and Edge (`EdgeTabContainerImpl`) all return `False` with 1 tab and `True` with 2 tabs without sending a close key.
+- [x] Search local installed targets and add several with launch permissions off (`installed_apps.py`, `gui_picker.py`, `test_picker_filters_and_commits_together`, `test_search_installed`).
+- [x] Run §E automation, review artifacts, build APK and Windows exe, tag `v1.4.0` and verify both workflows. Combined gate: Windows 1,713 passed, 18 skipped (1 transient Tk skip passed in isolated 39/39 `test_gui_window.py` rerun → 1,714 passed, 17 skipped; HKCU passed); Android 555 tests (552 passed, 3 skipped, 0 failed), lint 0 errors / 21 warnings / 1 hint; PIN (2/2), two-phone turns (2/2), and v1.3.0 cross-version loopbacks (2/2 both directions) all passed.
+
+## Performance and reliability audit · 1 January 2027
+
+- [x] Synced `codex/performance-reliability` to `origin/main` at `47d59cd` (v1.3.0). Verified the 11 pre-existing Android edits already match that tree. Read project constraints, v1, roadmap and CI. Preserve UI, wire format, authentication and input semantics.
+- [x] Review touch → socket → injection, lifecycle and retry, polling, UI, native workers, startup and cleanup. Measure selected bottlenecks before code changes, reproduce defects with fakes, then repeat against the same workload.
+- [x] Run §E automation, lint, packaging and cross-version loopbacks. See [measurements, test procedures and hardware follow-up](docs/performance.md).
+
+**Review** — Covered gesture sampling, Compose pad and cursor, ViewModel, keyboard, discovery, retry, PIN and turns, dispatch, input, desktop, persistence, timers, apps, windows, display, media, startup and cleanup. M9 reference `f784060` matches the local HTML. Exercised Controls → Apps/Windows and Back, TCL direct, Home-only and unverified, timer and Back, focus refusal, connection failure, connected and Drag Lock at 393/320 dp. Compared normal and compact pad and Windows renders. No UI redesign.
+
+**Android done** — 87 focused tests passed. `TouchpadScreen` derives contact separately from draw positions. `TouchpadLockTest` counted 30 → 0 Compose changes for 30 sent moves at 393 and 320 dp. `PcDesk` starts polling only on an offered, visible page. `DeskLinkTest` first request 2000 → 0 ms virtual. `RemoteViewModel` defers startup and disconnects on clear. Its test recorded 1 → 0 connections and 8 → 0 sends over 30 virtual seconds when settings arrived after backgrounding. `OkHttpWebSocketTransport` cancels unfinished sockets and closes established ones gracefully. `TransportTest` silent upgrade exceeded 2010 ms before and closed in 0.138 ms after on loopback.
+
+**Windows measurements** — `backend/benchmarks/performance.py --mixer` measured 420 → 210 Core Audio scans over 210 snapshots, median batch mean 5.924 → 3.708 ms per snapshot. Eight concurrent cold label requests took 76.856 → 25.839 ms with eight → one 25 ms fake reads on three threads. `media.py`, `win32_media.py`, `win32_audio.py` now read both app levels together. `server.py` shares a label refresh, including across caller cancellation, without blocking explicit display work. 190 focused tests passed including new cases in `test_display.py`, `test_levels.py` and updated `test_media_robustness.py`.
+
+**Reliability** — In `test_media.py`, an old +15 s seek merged with the replacement's −5 s, and the old volume write ran. `test_media_robustness.py` also reproduced a pause after timeout. Owner changes now invalidate pending playback, seek merging and volume targets in `server.py` and `media.py`. Timeout invalidates the worker's permission to send after lookup. Both reproductions passed in 168 focused tests. Cache isolation passed in the full suite.
+
+**Validation** — Windows 1,703 passed, 18 skipped. One Tk file-read skip passed on isolated repeat, leaving 17 skips. HKCU passed. Android 550 passed, 3 conditional skips with no PIN. PIN, two phones and each direction with v1.3.0 passed 2 tests apiece. Only the live remote route remains skipped on Android. Lint 0 errors, 21 warnings and 1 hint. Local debug APK and Windows executable in `dist/performance-reliability/`. Packaged dry-run passed health, PIN, media and display checks. Updated §10 and the platform guides.
+
+**Resume on hardware** — Start with §E Pair and recover and Point and drag. Compare latency, power, CPU and retained memory on the same hardware, then check editing, actual playback, display drivers and the VPN route. Keep browser automation during handover and isolation of stuck native calls for a separate fault-injection pass.
+
 ## Completed baseline
 
 - [x] Windows input, DPI-aware movement, fractional scrolling, atomic shortcuts, discovery, optional PIN, tray, desktop settings and dry-run mode.

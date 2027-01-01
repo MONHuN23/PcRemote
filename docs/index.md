@@ -13,6 +13,7 @@
 | [AGENTS.md](../AGENTS.md) | Shared multi-agent rules, tech choices, coding conventions, anti-complexity constraints | Both |
 | [CONTEXT.md](../CONTEXT.md) | Technical rationale, competitor findings, architecture diagram, and **authoritative wire contract (§6)** | Both |
 | [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md) | Current roadmap, completed improvements and release checks | Both |
+| [Performance and reliability audit](performance.md) | Before and after measurements, regression tests, reproduction steps and pending device checks | Both |
 | [M9 interactive prototype](mockups/pcremote-m9-interactive.html) · [Hungarian task prompts](m9-prompts.md) | [UI workflow](../IMPLEMENTATION_PLAN.md#m9) and one prompt per bundle. Open the HTML in a browser to exercise the prototype. | Both |
 | [R8 · Convenience and UX](../research/CONVENIENCE_AND_REMOTE_ACCESS_RESEARCH.md) | Windows favorites, displays, sleep timer, optional TV actions and navigation alternatives (Hungarian) | Both |
 | [R8 · Remote access](../research/REMOTE_ACCESS_RESEARCH.md) | Tailscale, local and remote wake, sign-in limits and development sessions (Hungarian) | Both |

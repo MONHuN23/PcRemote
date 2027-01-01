@@ -781,3 +781,60 @@ async def test_old_display_names_are_looked_up_again(make_server: ServerFactory,
     assert await name() == tv.name and desk.lists == 1
     monkeypatch.setattr(server_mod, "DISPLAY_LABEL_MAX_AGE_S", 0.0)
     assert await name() == "Projector"
+
+
+async def test_media_label_read_is_shared_and_cannot_replace_newer_listing(make_server: ServerFactory) -> None:
+    started, release = threading.Event(), threading.Event()
+
+    class SlowDesk(ChangingDesk):
+        def list_displays(self, *, refresh_brightness: bool = True) -> list[DisplayInfo]:
+            assert not refresh_brightness
+            result = super().list_displays(refresh_brightness=False)
+            started.set()
+            release.wait(5)
+            return result
+
+    desk = SlowDesk()
+    srv = await make_server(desk)
+    item = MediaSession("vlc", "VLC", monitor_rect=display_rect(TV))
+    reads = [asyncio.create_task(srv._with_display_names((item,))) for _ in range(8)]
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        reads[0].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reads[0]
+        srv._update_display_label_cache([replace(TV, name="New screen")])
+    finally:
+        release.set()
+    replies = await asyncio.gather(*reads[1:])
+    assert desk.lists == 1
+    assert all(items[0].display_name == "New screen" for items in replies)
+
+
+async def test_timed_out_label_read_holds_only_one_worker(make_server: ServerFactory,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    release = threading.Event()
+
+    class HungDesk(ChangingDesk):
+        def list_displays(self, *, refresh_brightness: bool = True) -> list[DisplayInfo]:
+            result = super().list_displays(refresh_brightness=refresh_brightness)
+            if not refresh_brightness:
+                release.wait(5)
+            return result
+
+    desk = HungDesk()
+    srv = await make_server(desk)
+    monkeypatch.setattr(server_mod, "DISPLAY_QUERY_TIMEOUT_S", 0.1)
+    item = MediaSession("vlc", "VLC", monitor_rect=display_rect(TV))
+    try:
+        for _ in range(5):
+            assert await srv._with_display_names((item,)) == (item,)
+        assert desk.lists == 1
+        # An explicit display request still gets a worker.
+        assert await srv._display_call(desk.list_displays) == desk.desk
+    finally:
+        release.set()
+    assert srv._label_refresh is not None
+    await srv._label_refresh
+    desk.desk[2] = replace(TV, name="After timeout")
+    assert (await srv._with_display_names((item,)))[0].display_name == "After timeout"

@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.pcremote.client.data.BrowserSettings
 import com.pcremote.client.protocol.ClientMessage
 import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.MediaMessage
@@ -37,6 +38,10 @@ fun QuickControlsDock(
     keyboardHint: Boolean = false,
     muted: Boolean = false,
     keyboardEnabled: Boolean = true,
+    browser: BrowserSettings? = null,
+    browserRef: String = "",
+    onBrowser: () -> Unit = {},
+    overlay: Boolean = false,
 ) {
     val haptic = LocalHapticFeedback.current
     fun send(message: ClientMessage): Boolean {
@@ -53,11 +58,15 @@ fun QuickControlsDock(
     val height = if (single) 48.dp else 52.dp
     val move: @Composable (Modifier) -> Unit = { group ->
         ButtonGroup(group, height) {
-            GroupButton("Back", Glyphs.ArrowLeft, Modifier.weight(1f).testTag("btn_back"), live) {
-                send(KeyMessage("browser_back"))
-            }
-            GroupButton("Forward", Glyphs.ArrowRight, Modifier.weight(1f).testTag("btn_forward"), live) {
-                send(KeyMessage("browser_forward"))
+            if (browser != null && !overlay && live) {
+                BrowserButtons(browser, browserRef, onBrowser) { send(it) }
+            } else if (!overlay) {
+                GroupButton("Back", Glyphs.ArrowLeft, Modifier.weight(1f).testTag("btn_back"), live) {
+                    send(KeyMessage("browser_back"))
+                }
+                GroupButton("Forward", Glyphs.ArrowRight, Modifier.weight(1f).testTag("btn_forward"), live) {
+                    send(KeyMessage("browser_forward"))
+                }
             }
             GroupButton("Scroll up", Glyphs.ArrowUp, Modifier.weight(1f).testTag("btn_scroll_up"), live, repeat = true) {
                 send(ScrollMessage(0f, 1f))
@@ -91,7 +100,7 @@ fun QuickControlsDock(
                     Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                     Arrangement.spacedBy(8.dp),
                 ) {
-                    move(Modifier.weight(4f))
+                    move(Modifier.weight(if (browser != null && !overlay) 6f else 4f))
                     volume(Modifier.weight(3f))
                     keyboard(Modifier.weight(1f))
                 } else Column(

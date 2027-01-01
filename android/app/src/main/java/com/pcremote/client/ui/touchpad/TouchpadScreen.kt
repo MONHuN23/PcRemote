@@ -24,6 +24,8 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.pcremote.client.data.BrowserPlacement
+import com.pcremote.client.ui.controls.BrowserButtons
 import com.pcremote.client.data.LastButton
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.protocol.ClickMessage
@@ -88,6 +90,7 @@ fun TouchpadScreen(
     registerReset: (((Boolean) -> Unit)?) -> Unit = {},
     onDragLockChange: (Boolean) -> Unit = {},
     onReleaseFailure: () -> Unit = {},
+    onBrowser: () -> Unit = {},
     feedback: (String) -> Unit = {},
     uptimeMs: () -> Long = SystemClock::uptimeMillis,
     /** Takes the place of the buttons under the pad while the Media panel is open. */
@@ -99,6 +102,11 @@ fun TouchpadScreen(
     val stage = uiState.power.stage
     // A PC that is locked or going off counts as gone, even if the connection still lives.
     val session = (uiState.connectionState as? ConnectionState.Connected)?.sessionId.takeIf { stage == null }
+    val browser = uiState.browser.takeIf {
+        session != null && !uiState.onRemote && it.enabled && it.placement != BrowserPlacement.PANEL &&
+            (!it.automatic || uiState.browserRef.isNotEmpty())
+    }
+    val overlay = browser?.placement == BrowserPlacement.OVERLAY
     val turns = LocalTurns.current
     val overlays = listOf(
         uiState.isKeyboardSheetOpen, uiState.isSettingsSheetOpen, uiState.isConnectionSheetOpen,
@@ -183,7 +191,9 @@ fun TouchpadScreen(
         return dispatchEvents(gestureProcessor.onCancel(flushPending))
     }
 
-    val touching = activePointers.isNotEmpty() && session != null
+    // Positions invalidate the Canvas. Only first contact and final lift affect the screen.
+    val hasFingers by remember(gestureProcessor) { derivedStateOf { activePointers.isNotEmpty() } }
+    val touching = session != null && hasFingers
     val currentTouching by rememberUpdatedState(onTouching)
     LaunchedEffect(touching) { currentTouching(touching) }
 
@@ -381,6 +391,13 @@ fun TouchpadScreen(
                         if (single && playback != null) quickRow(inPad.widthIn(max = 560.dp))
                         else if (playback == null && !isDraggingVisual) lastButton(Modifier.align(Alignment.BottomEnd).padding(8.dp))
                     }
+                    if (overlay && !panelOpen && !isDraggingVisual && !busy && cards.open == null) {
+                        ButtonGroup(Modifier.align(Alignment.TopCenter).padding(8.dp).width(208.dp), 48.dp) {
+                            BrowserButtons(browser, uiState.browserRef, { if (reset(true)) onBrowser() }) {
+                                (reset(true) && send(it)).also { sent -> tap(sent) }
+                            }
+                        }
+                    }
                     PadNotes(media.jumpedTo.takeIf { cards.open == null },
                         zoomed = uiState.zoomed && uiState.lastButton == LastButton.ZOOM && !panelOpen,
                         bottom = if (single && playback != null && !panelOpen) 80.dp else 16.dp)
@@ -416,6 +433,10 @@ fun TouchpadScreen(
                     .padding(horizontal = 12.dp).padding(top = 8.dp))
                 key(gestureProcessor) {
                     QuickControlsDock(
+                        browser = browser,
+                        browserRef = uiState.browserRef,
+                        overlay = overlay,
+                        onBrowser = { if (reset(true)) onBrowser() },
                         connected = session != null,
                         single = single,
                         hapticsEnabled = uiState.hapticsEnabled,

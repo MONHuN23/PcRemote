@@ -14,6 +14,7 @@ import logging
 import math
 import secrets
 import socket
+import sys
 import time
 from collections.abc import Callable, Coroutine, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -33,6 +34,7 @@ from .auth_throttle import AuthThrottle
 from .browser_tabs import TabJump
 from .ballistics import PointerBallistics
 from .config import ConfigError, ServerConfig, update_display_name
+from . import browser_controls
 from .cursor_watch import CursorWatch
 from .display_setup import Change, DisplaySetup
 from .display_switch import DisplayChangeGuard
@@ -72,6 +74,7 @@ from .protocol import (
     AppsGetMessage,
     AuthMessage,
     AuthOkMessage,
+    BrowserActionMessage,
     BrowserTab,
     ClickMessage,
     ClientMessage,
@@ -189,7 +192,7 @@ def local_ip(connection: ServerConnection) -> str:
 
 # Answered by a background task, because Windows may take seconds. (Keep / Revert is never
 # refused for a full queue, so ConfirmDisplayChangeMessage isn't here.)
-BACKGROUND_MESSAGES = (ClipboardGetMessage, ClipboardSetMessage, MediaSessionMessage,
+BACKGROUND_MESSAGES = (BrowserActionMessage, ClipboardGetMessage, ClipboardSetMessage, MediaSessionMessage,
                        GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage,
                        SetDisplayConfigMessage, DisplaySetupGetMessage, DisplayProfileSaveMessage,
                        DisplayProfileDeleteMessage, PowerMessage,
@@ -307,6 +310,7 @@ class PcRemoteServer:
         self.clipboard = ClipboardWorker(clipboard) if clipboard is not None else None
         # No controller = media control not offered: requests answer "available": false.
         self.media = media or MediaController(None)
+        self.browser_probe = browser_controls.foreground if sys.platform == "win32" and not config.dry_run else None
         # No provider = multi-monitor control not offered ("available": false).
         self.displays = displays
         self.power = PowerControl(power)
@@ -341,6 +345,8 @@ class PcRemoteServer:
         self._display_busy = asyncio.Lock()  # requests apply in arrival order (lock, unlock...)
         self._display_label_cache: dict[tuple[int, int, int, int], tuple[str, str]] = {}
         self._display_labels_at = 0.0
+        self._label_refresh: asyncio.Task[None] | None = None
+        self._label_deadline = 0.0
         # Own threads: a call stuck in a driver must not use up asyncio's shared ones.
         self._display_pool = ThreadPoolExecutor(3, thread_name_prefix="pcremote-display")
         self._panel_call: Future[list[DisplayInfo]] | None = None  # latest brightness access
@@ -716,6 +722,7 @@ class PcRemoteServer:
         before, self._current = self._current, phone
         if before is phone:
             return
+        self.media.change_owner()
         self.ballistics.reset()
         if self.focus is not None:
             self.focus.reset()
@@ -856,6 +863,7 @@ class PcRemoteServer:
     async def _lock_news(self, phone: Session, msg: ServerMessage) -> None:
         if isinstance(msg, LockStateMessage) and msg.locked:
             self.window_list.forget(phone)
+            browser_controls.snapshot(phone, None)
         await self._send_if_here(phone.conn, msg)
 
     async def _list_displays(self) -> list[DisplayInfo]:
@@ -908,6 +916,9 @@ class PcRemoteServer:
                     continue
                 if isinstance(msg, (SetBrightnessMessage, SetAppVolumeMessage)):
                     self._queue_level(phone, msg)
+                    continue
+                if isinstance(msg, BrowserActionMessage):
+                    self._serve(phone, msg, self._browser_action(phone, msg))
                     continue
                 if isinstance(msg, MediaSessionMessage):
                     # Cross-process calls (up to seconds for a hung app): never block input.
@@ -1162,6 +1173,20 @@ class PcRemoteServer:
 
     # -- media sessions (browser video etc.) -------------------------------------
 
+    async def _browser_action(self, phone: Session, msg: BrowserActionMessage) -> None:
+        def current() -> bool:
+            return (self.sessions.get(phone.conn) is phone and not self._in_the_way()
+                    and (not phone.takes_turns or self.turns.owner is phone))
+
+        def send(key: str, mods: list[str]) -> None:
+            self.input.send_key(key, mods)
+            self._focus_trigger(phone, shortcut=is_popup_shortcut(key, tuple(mods)))
+
+        error = (await browser_controls.shortcut(phone, msg, current, send, self.browser_probe)
+                 if self.browser_probe else browser_controls.STALE)
+        if error:
+            await self._send_if_here(phone.conn, ErrorMessage("BROWSER_UNAVAILABLE", error))
+
     async def _media_request(self, conn: ServerConnection, msg: MediaSessionMessage) -> None:
         phone = self.sessions.get(conn)
         if phone is None:
@@ -1217,6 +1242,12 @@ class PcRemoteServer:
             if state.sessions:
                 state = replace(state, sessions=await self._with_display_names(state.sessions))
             if self.connected(conn):
+                if msg.browser and not phone.remote and self.browser_probe:
+                    try:
+                        window = self.browser_probe()
+                    except OSError:
+                        window = None
+                    state = replace(state, browser_ref=browser_controls.snapshot(phone, window))
                 await self._send_quietly(conn, state)
 
     async def _bring_forward(self, conn: ServerConnection, window: VideoWindow) -> bool:
@@ -1373,6 +1404,19 @@ class PcRemoteServer:
                     return info
         return None
 
+    async def _refresh_labels(self, previous: dict[Rect, tuple[str, str]]) -> None:
+        """One metadata-only read. A stuck driver keeps its slot until the native call finishes."""
+        assert self.displays is not None
+        try:
+            displays = await asyncio.get_running_loop().run_in_executor(
+                self._display_pool, partial(self.displays.list_displays, refresh_brightness=False))
+        except Exception:
+            log.debug("Could not refresh display label cache", exc_info=True)
+            return
+        # A newer explicit listing or rename takes precedence over this background read.
+        if previous is self._display_label_cache and time.monotonic() <= self._label_deadline:
+            self._update_display_label_cache(displays)
+
     async def _with_display_names(self, items: tuple[_Located, ...]) -> tuple[_Located, ...]:
         """Fill in ``display_id`` / ``display_name`` of media sessions or browser tabs."""
         if self.displays is None:
@@ -1380,16 +1424,18 @@ class PcRemoteServer:
         located = [s for s in items
                    if s.monitor_rect is not None or s.monitor_center is not None]
         # A new monitor can take over a known rectangle, so known names get old too.
-        old = time.monotonic() - self._display_labels_at >= DISPLAY_LABEL_MAX_AGE_S
+        now = time.monotonic()
+        old = now - self._display_labels_at >= DISPLAY_LABEL_MAX_AGE_S
         if located and (old or any(
                 self._lookup_display_label(s.monitor_rect, s.monitor_center) is None
                 for s in located)):
-            self._display_labels_at = time.monotonic()  # even if it fails: one try per interval
-            try:
-                self._update_display_label_cache(await self._display_call(
-                    self.displays.list_displays, refresh_brightness=False))
-            except Exception:
-                log.debug("Could not refresh display label cache", exc_info=True)
+            if self._label_refresh is None or self._label_refresh.done():
+                self._display_labels_at = now
+                self._label_deadline = now + DISPLAY_QUERY_TIMEOUT_S
+                self._label_refresh = self._spawn(self._refresh_labels(self._display_label_cache))
+            # A timeout or cancelled phone must not cancel the shared read or queue more.
+            if now < self._label_deadline:
+                await asyncio.wait({self._label_refresh}, timeout=self._label_deadline - now)
         updated = []
         for s in items:
             info = self._lookup_display_label(s.monitor_rect, s.monitor_center)
@@ -1675,7 +1721,7 @@ class PcRemoteServer:
             log.warning("Could not save display nickname: %s", exc)
             return "failed"
         self.config.display_names = names
-        self._display_label_cache.clear()
+        self._display_label_cache = {}
         return "ok"
 
     def _focus_display(self, phone: Session, msg: FocusDisplayMessage, displays: list[DisplayInfo]) -> str:

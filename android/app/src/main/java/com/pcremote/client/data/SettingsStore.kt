@@ -78,6 +78,7 @@ data class AppSettings(
     val keyboardPopupMode: KeyboardPopupMode = KeyboardPopupMode.SMART,
     val focusVideoForFullscreen: Boolean = false,
     val mediaVolumeTarget: MediaVolumeTarget = MediaVolumeTarget.SYSTEM,
+    val browser: BrowserSettings = BrowserSettings(),
     val lastButton: LastButton = LastButton.DOUBLE_CLICK,
     /** Smart typing sends Enter after the text. */
     val autoEnter: Boolean = true,
@@ -110,6 +111,7 @@ interface SettingsStore {
     suspend fun saveKeyboardPopupMode(mode: KeyboardPopupMode)
     suspend fun saveFocusVideoForFullscreen(enabled: Boolean)
     suspend fun saveMediaVolumeTarget(target: MediaVolumeTarget)
+    suspend fun saveBrowser(browser: BrowserSettings)
     suspend fun saveLastButton(button: LastButton)
     suspend fun saveAutoEnter(enabled: Boolean)
     suspend fun saveLivePreview(enabled: Boolean)
@@ -156,6 +158,7 @@ class DataStoreSettingsStore(
         val KEYBOARD_POPUP_MODE = stringPreferencesKey("keyboard_popup_mode")
         val FOCUS_VIDEO_FOR_FULLSCREEN = booleanPreferencesKey("focus_video_for_fullscreen")
         val MEDIA_VOLUME_TARGET = stringPreferencesKey("media_volume_target")
+        val BROWSER = stringPreferencesKey("browser_controls")
         val LAST_BUTTON = stringPreferencesKey("last_button")
         val AUTO_ENTER = booleanPreferencesKey("auto_enter")
         val LIVE_PREVIEW = booleanPreferencesKey("live_preview")
@@ -186,6 +189,7 @@ class DataStoreSettingsStore(
             keyboardPopupMode = parseKeyboardPopupMode(prefs[Keys.KEYBOARD_POPUP_MODE]),
             focusVideoForFullscreen = prefs[Keys.FOCUS_VIDEO_FOR_FULLSCREEN] ?: false,
             mediaVolumeTarget = parseMediaVolumeTarget(prefs[Keys.MEDIA_VOLUME_TARGET]),
+            browser = BrowserSettings.decode(prefs[Keys.BROWSER]),
             lastButton = LastButton.entries.find { it.name == prefs[Keys.LAST_BUTTON] } ?: LastButton.DOUBLE_CLICK,
             autoEnter = prefs[Keys.AUTO_ENTER] ?: true,
             livePreview = prefs[Keys.LIVE_PREVIEW] ?: true,
@@ -308,6 +312,10 @@ class DataStoreSettingsStore(
         context.pcRemoteDataStore.edit { it[Keys.MEDIA_VOLUME_TARGET] = target.name }
     }
 
+    override suspend fun saveBrowser(browser: BrowserSettings) {
+        context.pcRemoteDataStore.edit { it[Keys.BROWSER] = browser.encode() }
+    }
+
     override suspend fun saveLastButton(button: LastButton) {
         context.pcRemoteDataStore.edit { it[Keys.LAST_BUTTON] = button.name }
     }
@@ -404,6 +412,10 @@ class InMemorySettingsStore(
 
     override suspend fun saveMediaVolumeTarget(target: MediaVolumeTarget) {
         state.update { it.copy(mediaVolumeTarget = target) }
+    }
+
+    override suspend fun saveBrowser(browser: BrowserSettings) {
+        state.update { it.copy(browser = browser) }
     }
 
     override suspend fun saveLastButton(button: LastButton) {

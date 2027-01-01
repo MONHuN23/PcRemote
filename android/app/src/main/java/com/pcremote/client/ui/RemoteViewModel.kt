@@ -8,6 +8,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.pcremote.client.data.AppSettings
 import com.pcremote.client.data.DiscoveredHost
+import com.pcremote.client.data.BrowserSettings
+import com.pcremote.client.protocol.BrowserActionMessage
 import com.pcremote.client.data.LastButton
 import com.pcremote.client.data.MediaVolumeTarget
 import com.pcremote.client.data.RemoteEndpoint
@@ -104,6 +106,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -239,6 +242,8 @@ data class UiState(
     val transferFeedback: String? = null,
     val hapticsEnabled: Boolean = true,
     val focusVideoForFullscreen: Boolean = false,
+    val browser: BrowserSettings = BrowserSettings(),
+    val browserRef: String = "",
     val lastButton: LastButton = LastButton.DOUBLE_CLICK,
     val autoEnter: Boolean = true,
     val livePreview: Boolean = true,
@@ -407,6 +412,7 @@ class RemoteViewModel(
     }
 
     private var initialSettingsHandled = false
+    private val foreground = MutableStateFlow(true)
     private var previousConnectionState: ConnectionState = ConnectionState.Disconnected
     private var discoverJob: Job? = null
     private var findMovedJob: Job? = null
@@ -445,6 +451,18 @@ class RemoteViewModel(
             state.isControlsSheetOpen
         ) return false
         return state.media.sessions.any { it.id == sessionId && it.isEligibleForJump }
+    }
+
+    fun setBrowser(browser: BrowserSettings) {
+        _uiState.update { it.copy(browser = browser, browserRef = if (browser.enabled) it.browserRef else "") }
+        viewModelScope.launch { settingsStore.saveBrowser(browser) }
+    }
+
+    fun openBrowser() {
+        if (_uiState.value.displays.pendingRevertSeconds != null) return
+        closePanels()
+        _uiState.update { it.copy(isControlsSheetOpen = true, controlsPage = ControlsPage.BROWSER,
+            controlsTrail = emptyList()) }
     }
 
     fun setLastButton(button: LastButton) {
@@ -531,6 +549,7 @@ class RemoteViewModel(
                         focusVideoForFullscreen = settings.focusVideoForFullscreen,
                         dragLockEnabled = settings.dragLockEnabled,
                         mediaVolumeTarget = settings.mediaVolumeTarget,
+                        browser = settings.browser,
                         lastButton = settings.lastButton,
                         autoEnter = settings.autoEnter,
                         livePreview = settings.livePreview,
@@ -538,6 +557,8 @@ class RemoteViewModel(
                 }
                 showPins()
                 if (!initialSettingsHandled) {
+                    // DataStore can finish its first read after onStop. Don't dial or scan off screen.
+                    foreground.first { it }
                     initialSettingsHandled = true
                     val remote = settings.remote
                     if (remote != null && (settings.useRemote || settings.lastHost.isNullOrBlank())) {
@@ -609,6 +630,7 @@ class RemoteViewModel(
                             zoomed = false,
                             pcTextFieldFocused = false,
                             clipboardAvailable = connected?.clipboardText == true,
+                            browserRef = "",
                             media = MediaUiState(pinnedSession = it.media.pinnedSession),
                             displays = it.displays.copy(locked = null, displays = reportedDisplays,
                                 switching = null).withoutTrial(),
@@ -822,6 +844,9 @@ class RemoteViewModel(
                     renameUnsupported = true
                     reportedDisplays = reportedDisplays.map { it.copy(canRename = false) }
                     _uiState.update { it.copy(displays = it.displays.copy(displays = reportedDisplays)) }
+                } else if (msg is ErrorMessage && msg.code == "BROWSER_UNAVAILABLE") {
+                    _uiState.update { it.copy(browserRef = "") }
+                    _videoFeedback.tryEmit(msg.message)
                 } else if (msg is ErrorMessage && msg.code != "AUTH_FAILED") {
                     _uiState.update { it.copy(errorMessage = msg.message) }
                 }
@@ -946,6 +971,7 @@ class RemoteViewModel(
     }
 
     fun onAppBackground() {
+        foreground.value = false
         leaveContext()
         windowListLink.background(true)
         transport.pause()
@@ -954,7 +980,13 @@ class RemoteViewModel(
     /** Goes on with the attempts that were left. A PC that was given up stays so. */
     fun onAppForeground() {
         transport.resume()
+        foreground.value = true
         windowListLink.background(false)
+    }
+
+    override fun onCleared() {
+        // The socket and its timers run outside viewModelScope.
+        transport.disconnect()
     }
 
     /** Wi-Fi is back: don't sit out the rest of the reconnect wait. */
@@ -1098,7 +1130,7 @@ class RemoteViewModel(
     }
 
     /** Another PC is chosen: nothing of the last one stays on screen. */
-    private fun UiState.withoutPc() = copy(media = MediaUiState(), displays = DisplayUiState(),
+    private fun UiState.withoutPc() = copy(browserRef = "", media = MediaUiState(), displays = DisplayUiState(),
         displaySetup = DisplaySetupState(), power = PowerUiState(), timer = TimerUiState(), apps = AppsUiState(),
         isKeyboardSheetOpen = false, isMediaSheetOpen = false, isDisplaySheetOpen = false, isControlsSheetOpen = false,
         fromControls = false, clipboardAvailable = false)
@@ -1656,6 +1688,12 @@ class RemoteViewModel(
     }
 
     private fun onMediaState(msg: MediaStateMessage) {
+        msg.browserRef?.let { ref ->
+            _uiState.update { state ->
+                if (!state.browser.enabled || state.onRemote || state.power.stage != null) state
+                else state.copy(browserRef = ref.takeIf { it.length == 16 && it.all { c -> c in "0123456789abcdef" } }.orEmpty())
+            }
+        }
         if (msg.result == "jump_failed") {
             _videoFeedback.tryEmit(
                 if (tabJumpPending) TAB_GONE
@@ -2197,7 +2235,8 @@ class RemoteViewModel(
         mediaPollJob = viewModelScope.launch {
             while (true) {
                 sendTransportMessage(
-                    MediaSessionMessage(MediaSessionAction.QUERY, session = _uiState.value.media.pinnedSession),
+                    MediaSessionMessage(MediaSessionAction.QUERY, session = _uiState.value.media.pinnedSession,
+                        browser = _uiState.value.browser.enabled && !_uiState.value.onRemote),
                     session,
                 )
                 delay(MEDIA_POLL_INTERVAL_MS)
@@ -2278,12 +2317,17 @@ class RemoteViewModel(
     ): Boolean {
         if (session != (_uiState.value.connectionState as? ConnectionState.Connected)?.sessionId) return false
         if (message.isAction && lost != turns.lost) return false
+        if (message is BrowserActionMessage) {
+            val state = _uiState.value
+            if (!state.browser.enabled || state.power.stage != null || state.onRemote ||
+                message.browserRef.isEmpty() || message.browserRef != state.browserRef) return false
+        }
         if (session == null || !transport.send(message, session)) {
             // Waiting for one's turn is no error, and the pad says it.
             if (!turns.busy) _uiState.update { it.copy(errorMessage = "Disconnected · tap connection status") }
             return false
         }
-        if (message is ClickMessage || message is KeyMessage) droppedAt = null
+        if (message is ClickMessage || message is KeyMessage || message is BrowserActionMessage) droppedAt = null
         if (message == ZOOM_IN || message == ZOOM_OFF) _uiState.update { it.copy(zoomed = message == ZOOM_IN) }
         if (message is MediaMessage) onVolumeKey(message.action)
         return true

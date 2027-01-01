@@ -44,6 +44,33 @@ class MediaControlTest {
     private val stores = mutableListOf<ViewModelStore>()
     private var nowMs = 1_000L
 
+    @Test
+    fun browserRefStaysWithTheWindowAndSettingsSwapSlots() {
+        val transport = LoopbackMockTransport()
+        val vm = connectedViewModel(transport)
+        val ref = "0123456789abcdef"
+        val back = com.pcremote.client.protocol.BrowserActionMessage("back", ref)
+        assertFalse(vm.sendTransportMessage(back))
+        transport.simulateServerMessage(MediaStateMessage(false, browserRef = ref))
+        runPending()
+        assertTrue(vm.sendTransportMessage(back))
+        vm.openBrowser()
+        assertTrue(vm.uiState.value.isControlsSheetOpen)
+        vm.controlsBack()
+        assertEquals(com.pcremote.client.ui.controls.ControlsPage.HOME, vm.uiState.value.controlsPage)
+        transport.simulateServerMessage(MediaStateMessage(false, browserRef = "a".repeat(16)))
+        runPending()
+        assertFalse(vm.sendTransportMessage(back))
+        val defaults = vm.uiState.value.browser
+        val changed = defaults.choose(0, defaults.quick.last())
+        assertEquals(defaults.quick.reversed(), changed.quick)
+        assertEquals(changed, com.pcremote.client.data.BrowserSettings.decode(changed.encode()))
+        vm.setBrowser(changed.copy(enabled = false))
+        runPending()
+        assertEquals("", vm.uiState.value.browserRef)
+        assertFalse(vm.uiState.value.browser.enabled)
+    }
+
     private val chrome = MediaSessionInfo(
         id = "chrome.exe", app = "Chrome", title = "Cat video", status = "playing",
         position = 10.0, duration = 100.0, canPlayPause = true, canSeek = true,
@@ -189,7 +216,7 @@ class MediaControlTest {
         val vm = connectedViewModel(transport)
         assertFalse(vm.uiState.value.isMediaSheetOpen)
         assertTrue(vm.uiState.value.media.loading)
-        assertEquals(listOf(MediaSessionMessage(MediaSessionAction.QUERY)), mediaSent(transport))
+        assertEquals(listOf(MediaSessionMessage(MediaSessionAction.QUERY, browser = true)), mediaSent(transport))
 
         transport.simulateServerMessage(MediaStateMessage(available = true, sessions = listOf(chrome), target = chrome.id))
         runPending()
@@ -436,7 +463,7 @@ class MediaControlTest {
         transport.connect("192.168.1.100", 9876, null)
         runPending()
         assertFalse(vm.sendMediaCommand(MediaSessionAction.PLAY_PAUSE, expectedSession = oldSession))
-        assertEquals(listOf(MediaSessionMessage(MediaSessionAction.QUERY)), mediaSent(transport))
+        assertEquals(listOf(MediaSessionMessage(MediaSessionAction.QUERY, browser = true)), mediaSent(transport))
     }
 
     @Test

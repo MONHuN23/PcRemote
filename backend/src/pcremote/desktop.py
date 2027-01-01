@@ -401,6 +401,20 @@ class SettingsActions:
 
         return suggested_apps(self.files) if self.files is not None else []
 
+    def add_installed(self, chosen: list[AppEntry]) -> None:
+        """Save the whole local selection once. Permissions are a separate step in Edit."""
+        if self.files is None or not chosen or len(chosen) + len(self.cfg.apps) > MAX_APPS:
+            raise AppError("Check the number of selected apps.")
+        apps = list(self.cfg.apps)
+        seen = {app.target.casefold() for app in apps}
+        for item in chosen:
+            entry = approve(AppEntry("", item.name, item.target), self.files)
+            if entry.target.casefold() in seen or entry.target.casefold() != item.target.casefold():
+                raise AppError("An app is already listed or has moved. Refresh the list.")
+            seen.add(entry.target.casefold())
+            apps.append(entry)
+        self._save_apps(apps)
+
     def save_app(self, draft: AppEntry, before: AppEntry | None = None) -> AppEntry:
         """Approve ``draft``, as a new entry or instead of ``before``. AppError says what is wrong."""
         if self.files is None:

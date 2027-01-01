@@ -649,6 +649,16 @@ def started(entry: AppEntry, error: OSError | None = None, **kwargs: Any) -> tup
     return win32(popen=popen, **kwargs).start(entry), calls
 
 
+def test_package_activation_has_no_command_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pcremote import win32_launcher
+
+    calls: list[str] = []
+    package = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+    monkeypatch.setattr(win32_launcher, "activate_package", lambda target: calls.append(target) or "ok")
+    assert started(replace(SOUND, target=package)) == ("ok", [])
+    assert calls == [package]
+
+
 def test_start_is_exactly_the_approved_program() -> None:
     result, [(argv, options)] = started(CODE)
     assert result == "ok" and argv == [CODE.target, r"D:\Két szó\proj"]

@@ -42,6 +42,7 @@ internal class DeskLink(
     private var asked: String? = null
     private var timeout: Job? = null
     private var polling: Job? = null
+    private var visible = false
 
     private var tellsCursor = false
     private var watching = false
@@ -62,23 +63,30 @@ internal class DeskLink(
         fingers = false
         _cursor.value = null
         watch()
-        refresh()
+        updatePolling()
     }
 
     // -- the window in front --------------------------------------------------------------
 
     /** Whether the page with the window in front is open. */
     fun shown(page: Boolean) {
+        visible = page
+        if (page) update(state().copy(problem = null))
+        updatePolling()
+    }
+
+    private fun updatePolling() {
         polling?.cancel()
         polling = null
-        if (!page) return
-        update(state().copy(problem = null))
+        if (!visible || !state().offered) return
         polling = scope.launch {
             while (true) {
-                refresh()
                 delay(LOOK_EVERY_MS)
+                refresh()
             }
         }
+        // Main.immediate runs launch before its Job is assigned. refresh checks that Job.
+        refresh()
     }
 
     fun refresh() {

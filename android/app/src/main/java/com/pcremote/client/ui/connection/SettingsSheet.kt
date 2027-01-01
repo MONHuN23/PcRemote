@@ -19,7 +19,7 @@ import com.pcremote.client.ui.media.icon
 import com.pcremote.client.ui.theme.*
 import java.util.Locale
 
-private enum class SettingsPage { ALL, SHORTCUTS, QUICK_BUTTONS }
+private enum class SettingsPage { ALL, SHORTCUTS, QUICK_BUTTONS, BROWSER }
 
 @Composable
 fun SettingsSheet(
@@ -38,6 +38,7 @@ fun SettingsSheet(
     onDragLockChange: (Boolean) -> Unit = {},
     onFocusVideoForFullscreenChange: (Boolean) -> Unit = {},
     onLastButtonChange: (LastButton) -> Unit = {},
+    onBrowserChange: (BrowserSettings) -> Unit = {},
     onMediaVolumeChange: (MediaVolumeTarget) -> Unit = {},
     onAutoEnterChange: (Boolean) -> Unit = {},
     onLivePreviewChange: (Boolean) -> Unit = {},
@@ -51,6 +52,7 @@ fun SettingsSheet(
             onOpenDisplays = { onDismiss(); onOpenDisplays() }, onShortcutsChange = onShortcutsChange,
             onGesturesChange = onGesturesChange, onDragLockChange = onDragLockChange,
             onFocusVideoForFullscreenChange = onFocusVideoForFullscreenChange,
+            onBrowserChange = onBrowserChange,
             onLastButtonChange = onLastButtonChange, onMediaVolumeChange = onMediaVolumeChange,
             onAutoEnterChange = onAutoEnterChange, onLivePreviewChange = onLivePreviewChange, close = onDismiss, back = onBack)
     }
@@ -73,6 +75,7 @@ fun SettingsSheetContent(
     onDragLockChange: (Boolean) -> Unit = {},
     onFocusVideoForFullscreenChange: (Boolean) -> Unit = {},
     onLastButtonChange: (LastButton) -> Unit = {},
+    onBrowserChange: (BrowserSettings) -> Unit = {},
     onMediaVolumeChange: (MediaVolumeTarget) -> Unit = {},
     onAutoEnterChange: (Boolean) -> Unit = {},
     onLivePreviewChange: (Boolean) -> Unit = {},
@@ -90,6 +93,7 @@ fun SettingsSheetContent(
                 SettingsPage.ALL -> "Settings"
                 SettingsPage.SHORTCUTS -> "Keyboard shortcuts"
                 SettingsPage.QUICK_BUTTONS -> "Quick buttons"
+                SettingsPage.BROWSER -> "Browser controls"
             }, Modifier.weight(1f).semantics { heading() }, style = Title)
             Close("close_settings", close)
         }
@@ -99,6 +103,32 @@ fun SettingsSheetContent(
             SettingsPage.SHORTCUTS -> {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), spaced) {
                     ShortcutSettings(uiState.shortcuts, { onShortcutsChange(it); page = SettingsPage.ALL }) { page = SettingsPage.ALL }
+                }
+                return
+            }
+            SettingsPage.BROWSER -> {
+                val settings = uiState.browser
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), spaced) {
+                    SwitchRow("Browser controls", "Chrome, Edge and Brave on home Wi-Fi", "browser_enabled", settings.enabled) {
+                        onBrowserChange(settings.copy(enabled = it))
+                    }
+                    if (settings.enabled) {
+                        SelectField("Placement", settings.placement, BrowserPlacement.entries, { it.label }, "browser_place") {
+                            onBrowserChange(settings.copy(placement = it))
+                        }
+                        if (settings.placement != BrowserPlacement.PANEL) {
+                            SwitchRow("Show automatically", "Off keeps the buttons visible but inactive outside the browser.",
+                                "browser_auto", settings.automatic) { onBrowserChange(settings.copy(automatic = it)) }
+                            CategoryLabel("Quick shortcuts")
+                            Text("Choose an existing shortcut to swap positions. More always comes last.", style = Detail)
+                            settings.quick.forEachIndexed { index, action ->
+                                SelectField("Button " + (index + 1), action, BrowserAction.entries, { it.label }, "browser_slot_$index") {
+                                    onBrowserChange(settings.choose(index, it))
+                                }
+                            }
+                        }
+                    }
+                    LinkButton("Restore defaults") { onBrowserChange(BrowserSettings()) }
                 }
                 return
             }
@@ -169,6 +199,9 @@ fun SettingsSheetContent(
                     Glyphs.Displays, "btn_open_displays", click = onOpenDisplays)
             }
             Entry("Quick buttons", uiState.lastButton.title, uiState.lastButton.icon, "btn_quick_buttons") { page = SettingsPage.QUICK_BUTTONS }
+
+            Entry("Browser controls", if (uiState.browser.enabled) uiState.browser.placement.label else "Off",
+                Glyphs.Browser, "browser_settings") { page = SettingsPage.BROWSER }
 
             CategoryLabel("Connection")
             Entry("Connect to PC", listOfNotNull(uiState.status, uiState.hostname).joinToString(" · "), Glyphs.Wifi, "btn_connect",

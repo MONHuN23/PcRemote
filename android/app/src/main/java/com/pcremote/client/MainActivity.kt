@@ -166,6 +166,7 @@ class MainActivity : ComponentActivity() {
                                 uiState = uiState,
                                 onOpenConnectionSheet = viewModel::openConnectionSheet,
                                 onToggleControls = viewModel::toggleControls,
+                                onBrowser = viewModel::openBrowser,
                                 onMediaCommand = { action, offset -> viewModel.sendMediaCommand(action, offset, session) },
                                 onToggleKeyboard = viewModel::toggleKeyboardSheet,
                                 onSendMessage = { viewModel.sendTransportMessage(it, session, turns.lost) },
@@ -256,6 +257,11 @@ class MainActivity : ComponentActivity() {
                                     power = (uiState.connectionState as? ConnectionState.Connected)?.power.orEmpty(),
                                     hapticsEnabled = uiState.hapticsEnabled,
                                     onPage = viewModel::showControlsPage,
+                                    browserRef = uiState.browserRef.takeIf { uiState.browser.enabled && !uiState.onRemote },
+                                    onBrowser = {
+                                        viewModel.resetPad?.invoke(true)
+                                        if (viewModel.sendTransportMessage(it, session, turns.lost)) viewModel.closeControls()
+                                    },
                                     onBack = viewModel::controlsBack,
                                     onOpenDisplays = viewModel::openDisplaysFromControls,
                                     onOpenSettings = viewModel::openSettingsFromControls,
@@ -343,6 +349,7 @@ class MainActivity : ComponentActivity() {
                             onGesturesChange = viewModel::setGestures,
                             onFocusVideoForFullscreenChange = viewModel::setFocusVideoForFullscreen,
                             onLastButtonChange = viewModel::setLastButton,
+                            onBrowserChange = viewModel::setBrowser,
                             onMediaVolumeChange = viewModel::setMediaVolumeTarget,
                             onAutoEnterChange = viewModel::setAutoEnter,
                             onLivePreviewChange = viewModel::setLivePreview,

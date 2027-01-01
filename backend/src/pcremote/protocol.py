@@ -194,6 +194,17 @@ class MediaSessionMessage:
     follow_cursor: bool = False
     tab: str | None = None  # jump_tab only: an id from the last media_tabs
     fullscreen: bool = False  # jump_tab only: also make the video fullscreen
+    browser: bool = False
+
+
+BROWSER_ACTIONS = frozenset({"back", "forward", "close_tab", "new_tab", "reopen", "previous_tab",
+                             "next_tab", "refresh", "address", "find", "downloads", "history", "menu"})
+
+
+@dataclass(frozen=True)
+class BrowserActionMessage:
+    action: str
+    browser_ref: str
 
 
 @dataclass(frozen=True)
@@ -410,7 +421,7 @@ ClientMessage = Union[
     ClipboardGetMessage, ClipboardSetMessage,
     AuthMessage, MoveMessage, ClickMessage, MouseButtonMessage, ScrollMessage,
     TextMessage, KeyMessage, MediaMessage, ConfigMessage, PingMessage,
-    MediaSessionMessage, GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage,
+    MediaSessionMessage, BrowserActionMessage, GetDisplaysMessage, FocusDisplayMessage, RenameDisplayMessage,
     SetBrightnessMessage, SetAppVolumeMessage, SetDisplayConfigMessage,
     ConfirmDisplayChangeMessage, PowerMessage,
     TimerGetMessage, TimerSetMessage, TimerCancelMessage, AppsGetMessage, AppLaunchMessage,
@@ -511,6 +522,7 @@ class MediaStateMessage:
     video_fullscreen: bool | None = None  # state of this snapshot's target, if observed
     system_muted: bool | None = None  # the PC's main volume; None = unknown
     can_list_tabs: bool = False  # list_tabs / jump_tab are offered now
+    browser_ref: str | None = None
 
 
 @dataclass(frozen=True)
@@ -969,8 +981,16 @@ def _p_media_session(d: dict[str, Any]) -> MediaSessionMessage:
         if not 1 <= len(tab) <= MAX_TAB_ID_LEN:
             raise _invalid(f"Field 'tab' must be 1..{MAX_TAB_ID_LEN} characters")
     return MediaSessionMessage(action=action, session=session, offset=offset,
+                               browser=action == "query" and _bool(d, "browser", False),
                                follow_cursor=_bool(d, "follow_cursor", False), tab=tab,
                                fullscreen=action in ("jump", "jump_tab") and _bool(d, "fullscreen", False))
+
+
+def _p_browser_action(d: dict[str, Any]) -> BrowserActionMessage:
+    ref = _str(d, "browser_ref")
+    if len(ref) != 16 or any(c not in "0123456789abcdef" for c in ref):
+        raise _invalid("Invalid browser reference")
+    return BrowserActionMessage(_choice(d, "action", BROWSER_ACTIONS, "browser action"), ref)
 
 
 def _p_get_displays(d: dict[str, Any]) -> GetDisplaysMessage:
@@ -1208,6 +1228,7 @@ _PARSERS: dict[str, Callable[[dict[str, Any]], ClientMessage]] = {
     "mouse_button": _p_mouse_button, "scroll": _p_scroll, "text": _p_text,
     "key": _p_key, "media": _p_media, "config": _p_config, "ping": _p_ping,
     "turn_ack": _p_turn_ack,
+    "browser_action": _p_browser_action,
     "media_session": _p_media_session, "get_displays": _p_get_displays,
     "set_app_volume": _p_app_volume,
     "set_brightness": lambda d: SetBrightnessMessage(_display_id(d), _percent(d, "brightness")),
@@ -1378,6 +1399,8 @@ def serialize_server_message(msg: ServerMessage) -> str:
             media["system_muted"] = msg.system_muted
         if msg.can_list_tabs:
             media["can_list_tabs"] = True
+        if msg.browser_ref is not None:
+            media["browser_ref"] = msg.browser_ref
         return _dumps(media)
     if isinstance(msg, MediaTabsMessage):
         return _dumps({"type": "media_tabs", "available": msg.available, "complete": msg.complete,
@@ -1479,6 +1502,8 @@ def serialize_client_message(msg: ClientMessage) -> str:
         return _dumps(cfg2)
     if isinstance(msg, ConfirmDisplayChangeMessage):
         return _dumps({"type": "confirm_display_change", "keep": msg.keep})
+    if isinstance(msg, BrowserActionMessage):
+        return _dumps({"type": "browser_action", "action": msg.action, "browser_ref": msg.browser_ref})
     if isinstance(msg, MediaSessionMessage):
         out: dict[str, Any] = {"type": "media_session", "action": msg.action}
         if msg.session is not None:
@@ -1489,6 +1514,8 @@ def serialize_client_message(msg: ClientMessage) -> str:
             out["offset"] = msg.offset
         if msg.tab is not None:
             out["tab"] = msg.tab
+        if msg.browser:
+            out["browser"] = True
         if msg.fullscreen:
             out["fullscreen"] = True
         return _dumps(out)
@@ -1600,7 +1627,7 @@ def parse_server_message(raw: str) -> ServerMessage:
                 target=d["target"], result=d["result"],
                 can_target_fullscreen=d.get("can_target_fullscreen", False),
                 video_fullscreen=d.get("video_fullscreen"), system_muted=d.get("system_muted"),
-                can_list_tabs=d.get("can_list_tabs", False),
+                can_list_tabs=d.get("can_list_tabs", False), browser_ref=d.get("browser_ref"),
             )
         if t == "media_tabs":
             return MediaTabsMessage(available=d["available"], complete=d["complete"],

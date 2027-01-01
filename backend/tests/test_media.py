@@ -586,6 +586,50 @@ async def test_fullscreen_pending_lookup_does_not_activate_after_session_takeove
         await srv.stop()
 
 
+async def test_takeover_during_media_lookup_drops_old_seek_and_queued_volume() -> None:
+    started, release = threading.Event(), threading.Event()
+    writes: list[int] = []
+
+    class SlowPlayer(FakeProvider):
+        def sessions(self) -> list[MediaSession]:
+            started.set()
+            release.wait(5)
+            return super().sessions()
+
+        def app_volume(self, session: MediaSession, value: int | None = None) -> int | None:
+            if value is not None:
+                writes.append(value)
+            return value
+
+    player = SlowPlayer([CHROME])
+    srv = await _server(MediaController(lambda: player, settle_delay=0))
+    url = f"ws://127.0.0.1:{srv.port}/ws"
+
+    async def seek(ws: Any, seconds: int, *, volume: int | None = None) -> None:
+        await ws.recv()  # hello
+        await ws.recv()  # auth_ok
+        await ws.send(json.dumps({"type": "media_session", "action": "seek", "offset": seconds}))
+        if volume is not None:
+            await ws.send(json.dumps({"type": "set_app_volume", "session": CHROME.id, "app_volume": volume}))
+        await ws.send(json.dumps({"type": "ping", "ts": 7}))
+        assert json.loads(await asyncio.wait_for(ws.recv(), 1))["type"] == "pong"
+
+    try:
+        async with connect(url, proxy=None) as old:
+            await seek(old, 15, volume=35)
+            assert await asyncio.to_thread(started.wait, 1)
+            async with connect(url, proxy=None) as new:
+                await seek(new, -5)
+                await new.send(json.dumps({"type": "media_session", "action": "query"}))
+                release.set()
+                state = json.loads(await asyncio.wait_for(new.recv(), 2))
+                assert (player.calls, writes) == ([(CHROME.id, "seek", -5)], [])
+                assert state["result"] == "ok"
+    finally:
+        release.set()
+        await srv.stop()
+
+
 async def test_slow_media_app_does_not_block_input() -> None:
     p = FakeProvider([CHROME])
     p.block = threading.Event()

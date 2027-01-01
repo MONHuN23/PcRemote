@@ -160,7 +160,7 @@ While connected in the foreground, the app polls the PC for media state: every 1
 
 `ui/windows/`: `DeskLink` (`PcDesk.kt`) talks to the PC, `WindowsPanel.kt` is the page.
 
-* **Foreground window** shows the app in front, its icon and its display. The phone polls every 2 s while the page is open. Apps can also request a foreground check for placement.
+* **Foreground window** shows the app in front, its icon and its display. When the PC offers this feature the phone asks on opening the page or reconnecting, then every 2 s while the page remains open. Apps can also request a foreground check for placement.
 * **Previous app**, **Show desktop** (Win+D) and **Move window left** / **right** are `key` messages and also work with older PCs. The moves are off with one screen.
 * **Move active window to** has a button for each display; the one it is on is off. **Recover window from TV** moves the topmost window of the TV to the primary display. A display counts as the TV when "TV" is a word in its name or nickname.
 * The card shows what the PC read back after a move, not what was asked for. After a lost answer the phone looks again and doesn't repeat the move.

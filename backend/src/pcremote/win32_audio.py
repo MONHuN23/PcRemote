@@ -125,21 +125,34 @@ def _is_muted(volume: Any) -> bool:
     return bool(muted.value)
 
 
-def app_volume(session: MediaSession, value: int | None = None) -> int | None:
-    """The app's level in the volume mixer; with ``value``, set it. None = no active sound."""
-    if value is not None:
-        def write(volume: Any) -> None:
-            _call(volume, 3, ct.c_float(value / 100), ct.c_void_p())  # SetMasterVolume
-
-        return value if _on_app(session, write) else None
-
-    def read(volume: Any) -> tuple[bool, int]:
+def app_levels(session: MediaSession) -> tuple[int | None, bool | None]:
+    """Read level and mute from the same set of active streams in one mixer traversal."""
+    def read(volume: Any) -> tuple[bool, int | None]:
+        muted = _is_muted(volume)
         level = ct.c_float()
-        _call(volume, 4, ct.pointer(level))  # GetMasterVolume
-        return not _is_muted(volume), round(level.value * 100)
+        try:
+            _call(volume, 4, ct.pointer(level))  # GetMasterVolume
+        except OSError:
+            return muted, None
+        return muted, round(level.value * 100)
 
     # What can be heard counts first; a fully muted app still has a level.
-    return max(_on_app(session, read), default=(False, None))[1]
+    streams = _on_app(session, read)
+    if not streams:
+        return None, None
+    levels = ((not muted, level) for muted, level in streams if level is not None)
+    return max(levels, default=(False, None))[1], all(muted for muted, _ in streams)
+
+
+def app_volume(session: MediaSession, value: int | None = None) -> int | None:
+    """The app's level in the volume mixer; with ``value``, set it. None = no active sound."""
+    if value is None:
+        return app_levels(session)[0]
+
+    def write(volume: Any) -> None:
+        _call(volume, 3, ct.c_float(value / 100), ct.c_void_p())  # SetMasterVolume
+
+    return value if _on_app(session, write) else None
 
 
 def app_muted(session: MediaSession, muted: bool | None = None) -> bool | None:

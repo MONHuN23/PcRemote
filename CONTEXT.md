@@ -561,6 +561,8 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    * The same request again gets the first answer and is carried out once. The same `request_id` with other content is `INVALID_PAYLOAD`. After a lost answer send `window_list_get` with the `ref`, never the action again.
    * Answer: `window_result` (§6.5 item 15).
 
+**Contextual browser shortcuts (v1.4, optional, LAN only).** A phone can add `"browser":true` to an existing `media_session` query. The matching `media_state` may include `browser_ref` (empty means no supported foreground browser, absent on old servers and unrelated replies). This opaque 16-hex reference is local to the authenticated connection and expires after 8 s without refresh. No titles, handles, paths or URLs. A phone sends e.g. `{"type":"browser_action","browser_ref":"0123456789abcdef","action":"back"}`. Actions are `back`, `forward`, `close_tab`, `new_tab`, `reopen`, `previous_tab`, `next_tab`, `refresh`, `address`, `find`, `downloads`, `history`, `menu`. Each needs the turn and the same foreground window at dispatch. No activation or retry. Close additionally requires a verified second tab. Success is silent like a key. Refusal returns `error` with code `BROWSER_UNAVAILABLE`.
+
 ### 6.5 Server -> Client Status & Error Messages
 
 **Clipboard results.** Only a successful get includes text. Other results are disabled, empty, not_text, too_large, busy or failed with no payload. Use generic validation errors for malformed frames. UNKNOWN_TYPE disables transfers for this session. Ignore unmatched or late replies. Timeout cannot establish whether a write happened.
@@ -952,6 +954,10 @@ PcRemote/
 ---
 
 ## 10. Current Project Status
+
+**Browser controls and installed apps (v1.4.0, 1 January 2027).** Built on top of the performance and reliability audit (`codex/performance-reliability`, base `47d59cd`). Adds LAN-only contextual browser shortcuts for foreground Chrome, Edge and Brave windows (optional `media_session.browser`, 8 s connection-local `media_state.browser_ref`, `browser_action`, `BROWSER_UNAVAILABLE`; `PROTOCOL_VERSION` stays 1) with last-tab protection verified non-destructively against real Chrome (`TabContainer`), Brave (`BraveTabContainer`) and Edge (`EdgeTabContainerImpl`) (1 tab refused, 2 tabs accepted). Adds on-demand local installed-app discovery in the PC picker (`installed_apps.py`, `gui_picker.py`) with multi-select, revalidation before saving and launch permissions off by default. Combined v1.4.0 automated gate: Windows 1,713 passed, 18 skipped (39/39 `test_gui_window.py` passed on isolated rerun → 1,714 effective passes, 17 skips; HKCU passed), Android 552 passed, 3 skipped, 0 failed (lint 0 errors, 21 warnings, 1 hint), PIN (2/2), two-phone turns (2/2) and both v1.3.0 client/server loopback pairs (2/2 each) passed. Real phone/TV hands-on checks remain pending.
+
+**Performance and reliability audit (1 January 2027).** Code, benchmarks and automated checks complete on `codex/performance-reliability` based on `47d59cd`. Android redraws finger motion without a screen composition change, asks for the foreground window on opening, defers late startup while backgrounded and cancels unfinished sockets. Windows reads mixer fields together, shares display label lookups and drops stale playback and volume work across handover. Protocol v1 unchanged. Both v1.3.0 client/server pairings passed loopback checks. [Measurements and reproduction](docs/performance.md) cover automated results and outstanding §E hardware checks. Real Wi-Fi latency, power and sustained resource use remain unmeasured.
 
 **M9.3 — Minimize, maximize, restore and close one window (31 December 2026).** Code and automated tests are done. A minimized window can be restored and moved; close is asked once on the phone and posted once, and a save prompt stays on the PC. Not tried with real programs, PC or phone (C4).
 

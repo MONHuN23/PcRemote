@@ -158,13 +158,27 @@ async def test_command_done_before_the_timeout_is_not_reported_as_failed(make: A
     player.hold_after_control.set()
 
 
+async def test_timed_out_lookup_cannot_send_a_late_pause(make: Any) -> None:
+    player = Player(CHROME)
+    player.block = threading.Event()
+    controller = make(player, timeout=0.15)
+    try:
+        assert (await controller.handle(MediaSessionMessage("pause"))).result == "failed"
+        assert player.listed == 1
+    finally:
+        player.block.set()
+    # The next query runs on the same thread, after the old lookup has returned.
+    await controller.handle(MediaSessionMessage("query"))
+    assert player.calls == []
+
+
 async def test_first_pass_of_a_command_skips_volume_and_fullscreen(make: Any) -> None:
     order: list[str] = []
 
     class Recorder(Player):
-        def app_volume(self, session: MediaSession, value: int | None = None) -> int | None:
+        def app_levels(self, session: MediaSession) -> tuple[int, bool]:
             order.append("volume")
-            return 50
+            return 50, False
 
         def control(self, *args: Any) -> bool:
             order.append("control")
@@ -219,6 +233,11 @@ async def test_volume_steps_look_up_the_player_once(make: Any) -> None:
     listed = player.listed
     await controller.set_app_volume("MSEdge", 9)
     assert player.listed == listed + 1
+    controller.change_owner()
+    player.items = [CHROME]
+    await controller.set_app_volume("MSEdge", 10)
+    assert player.listed == listed + 2
+    assert player.volumes[-1] == ("MSEdge", 9)
 
 
 # ---- windows ------------------------------------------------------------------------

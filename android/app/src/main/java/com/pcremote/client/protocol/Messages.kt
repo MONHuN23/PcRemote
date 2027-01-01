@@ -310,7 +310,13 @@ data class MediaSessionMessage(
     val tab: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val fullscreen: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val browser: Boolean = false,
 ) : ClientMessage
+
+@Serializable
+@SerialName("browser_action")
+data class BrowserActionMessage(val action: String, @SerialName("browser_ref") val browserRef: String) : ClientMessage
 
 /** Ask for the PC's displays (monitors / TV); the server answers with [DisplaysMessage]. */
 @Serializable
@@ -731,6 +737,7 @@ data class MediaStateMessage(
     /** The PC can answer [MediaSessionAction.LIST_TABS] now (M7.9). */
     @SerialName("can_list_tabs")
     val canListTabs: Boolean = false,
+    @SerialName("browser_ref") val browserRef: String? = null,
 ) : ServerMessage
 
 /** A browser tab with sound; [id] is valid until the next list. */

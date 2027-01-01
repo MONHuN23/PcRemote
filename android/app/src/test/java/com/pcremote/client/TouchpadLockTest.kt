@@ -1,6 +1,8 @@
 package com.pcremote.client
 
+import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertTextEquals
@@ -13,6 +15,7 @@ import androidx.compose.ui.test.performTouchInput
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.LoopbackMockTransport
 import com.pcremote.client.protocol.ClickMessage
+import com.pcremote.client.protocol.MoveMessage
 import com.pcremote.client.protocol.MouseAction
 import com.pcremote.client.protocol.MouseButton
 import com.pcremote.client.protocol.MouseButtonMessage
@@ -30,6 +33,81 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class TouchpadLockTest {
     @get:Rule val rule = createComposeRule()
+
+    @Test
+    @Config(qualifiers = "w393dp-h852dp-xhdpi")
+    fun motionOnlyRedrawsThePad() = checkMotion()
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun motionOnSmallPad() = checkMotion()
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun browserDockAndOverlaySendOnlyGuardedActions() {
+        val transport = LoopbackMockTransport()
+        transport.connect("a", 9876, null)
+        val ref = "0123456789abcdef"
+        var state by mutableStateOf(UiState(connectionState = transport.connectionState.value, hapticsEnabled = false))
+        var more = 0
+        rule.setContent {
+            PcRemoteTheme {
+                TouchpadScreen(state, {}, {}, {}, transport::send, onBrowser = { more++ })
+            }
+        }
+        val pad = rule.onNodeWithTag("touchpad_surface")
+        val height = pad.fetchSemanticsNode().size.height
+        rule.onNodeWithTag("browser_more").assertDoesNotExist()
+        rule.runOnIdle { state = state.copy(browserRef = ref) }
+        rule.onNodeWithTag("browser_back").performClick()
+        rule.onNodeWithTag("browser_more").performClick()
+        assertEquals(1, more)
+        assertEquals(height, pad.fetchSemanticsNode().size.height)
+        rule.runOnIdle { state = state.copy(browser = state.browser.copy(placement = com.pcremote.client.data.BrowserPlacement.OVERLAY)) }
+        rule.onNodeWithTag("browser_close_tab").performTouchInput { click() }
+        rule.waitForIdle()
+        assertEquals(listOf("back", "close_tab"), transport.getSentMessages().map {
+            val msg = it as com.pcremote.client.protocol.BrowserActionMessage
+            assertEquals(ref, msg.browserRef)
+            msg.action
+        })
+        rule.runOnIdle { state = state.copy(browser = state.browser.copy(placement = com.pcremote.client.data.BrowserPlacement.PANEL)) }
+        rule.onNodeWithTag("browser_more").assertDoesNotExist()
+    }
+
+    private fun checkMotion() {
+        val transport = LoopbackMockTransport()
+        transport.connect("a", 9876, null)
+        val state = UiState(connectionState = transport.connectionState.value, hapticsEnabled = false)
+        val contacts = mutableListOf<Boolean>()
+        rule.setContent {
+            PcRemoteTheme {
+                TouchpadScreen(state, {}, {}, {}, transport::send, onTouching = { contacts.add(it) })
+            }
+        }
+        val pad = rule.onNodeWithTag("touchpad_surface")
+        pad.performTouchInput {
+            down(center)
+            moveBy(Offset(-100f, 0f))
+        }
+        rule.waitForIdle()
+        val recomposers = Recomposer.runningRecomposers.value
+        check(recomposers.isNotEmpty())
+        val before = recomposers.sumOf { it.changeCount }
+        transport.clearSentMessages()
+        repeat(30) {
+            pad.performTouchInput { moveBy(Offset(4f, 0f), delayMillis = 16) }
+            rule.waitForIdle()
+        }
+        val changes = recomposers.sumOf { it.changeCount } - before
+        pad.performTouchInput { up() }
+        rule.waitForIdle()
+        val moves = transport.getSentMessages().filterIsInstance<MoveMessage>()
+        println("Motion: ${moves.size} moves, $changes composition changes")
+        assertEquals(30, moves.size)
+        assertEquals(listOf(false, true, false), contacts)
+        assertEquals(0L, changes)
+    }
 
     @Test
     fun overlayReleasesLockAndSessionChangeCancelsPendingTap() {

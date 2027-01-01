@@ -96,6 +96,28 @@ async def wait_closed(ws: ClientConnection) -> ConnectionClosed:
     return info.value
 
 
+async def test_context_query_and_shortcut_only_reach_the_same_foreground(make_server: ServerFactory) -> None:
+    srv = await make_server()
+    front = (123, 10, 20, 30)
+    srv.browser_probe = lambda: front
+    async with ws_connect(srv) as ws:
+        await login(ws)
+        await send_json(ws, type="media_session", action="query")
+        assert "browser_ref" not in await recv_json(ws)
+        await send_json(ws, type="media_session", action="query", browser=True)
+        ref = (await recv_json(ws))["browser_ref"]
+        assert len(ref) == 16
+        await send_json(ws, type="browser_action", action="address", browser_ref=ref)
+        for _ in range(50):
+            if ("key", "l", ("ctrl",)) in mock(srv).events:
+                break
+            await asyncio.sleep(.01)
+        front = (234, 10, 20, 30)  # second window in the same process, on another screen
+        await send_json(ws, type="browser_action", action="close_tab", browser_ref=ref)
+        assert (await recv_json(ws))["code"] == "BROWSER_UNAVAILABLE"
+        assert [e for e in mock(srv).events if e[0] == "key"] == [("key", "l", ("ctrl",))]
+
+
 async def http_get(port: int, path: str, extra: str = "") -> tuple[str, dict[str, str], str]:
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     writer.write(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{extra}\r\n".encode())

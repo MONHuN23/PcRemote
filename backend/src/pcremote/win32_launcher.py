@@ -13,7 +13,7 @@ from typing import Any
 from uuid import UUID
 
 from .app_match import STORE_APPS as STORE_APPS, belongs, is_frame
-from .apps import SOUND_SETTINGS, AppEntry
+from .apps import PACKAGED, SOUND_SETTINGS, AppEntry
 from .win32_display import RECT
 from .win32_dll import system_dll
 from .win32_video import GW_OWNER, _window_api, _window_monitor_info, activate_window, send_alt_key
@@ -83,7 +83,12 @@ class Win32Desk:
 
     def _belongs(self, hwnd: int, entry: AppEntry) -> bool | None:
         """Is it a normal window of ``entry``'s own program? None: can't tell."""
-        path = self._api.image_path(self._api.pid(hwnd))
+        pid = self._api.pid(hwnd)
+        path = self._api.image_path(pid)
+        if entry.target in PACKAGED:
+            if is_frame(path):
+                return not self._cloaked(hwnd) and (self._app_id(hwnd) or "").casefold() == entry.target.casefold()
+            return self._api._read_app_id(pid) == entry.target.casefold() and self._is_main(hwnd)
         if is_frame(path) and self._cloaked(hwnd):
             return False  # left over from an app that was closed
         match = belongs(entry, path, lambda: self._api.title(hwnd), lambda: self._app_id(hwnd))
@@ -116,6 +121,8 @@ class Win32Desk:
 
     def start(self, entry: AppEntry) -> str:
         try:
+            if entry.target in PACKAGED:
+                return activate_package(entry.target)
             if not entry.is_program:
                 self._open_link(SOUND_SETTINGS)
                 return "ok"
@@ -163,6 +170,33 @@ def clean_environment(environment: Mapping[str, str]) -> dict[str, str]:
                 continue
         result[name] = value
     return result
+
+
+def activate_package(target: str) -> str:
+    """Ask Windows to activate exactly one known package. Never pass a command line or URI."""
+    from .win32_focus import com_method, com_release, make_guid
+
+    if target not in PACKAGED:
+        return "failed"
+    ole = system_dll("ole32.dll")
+    if ole.CoInitializeEx(None, 0) < 0:
+        return "failed"
+    manager, pid = ctypes.c_void_p(), ctypes.c_uint32()
+    try:
+        cls = make_guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")
+        iid = make_guid("2E941141-7F97-4756-BA1D-9DECDE894A3D")
+        if ole.CoCreateInstance(ctypes.byref(cls), None, 4, ctypes.byref(iid), ctypes.byref(manager)) < 0:
+            return "failed"
+        if not manager.value:
+            return "failed"
+        activate = com_method(manager.value, 3, ctypes.c_wchar_p, ctypes.c_wchar_p,
+                              ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32))
+        result = activate(manager.value, target, None, 0, ctypes.byref(pid))
+        return "ok" if result >= 0 else "failed"
+    finally:
+        if manager.value:
+            com_release(manager.value)
+        ole.CoUninitialize()
 
 
 class _PropertyKey(ctypes.Structure):

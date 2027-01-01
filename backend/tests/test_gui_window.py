@@ -683,6 +683,36 @@ def test_layout_rects_keep_the_shape_inside_the_box() -> None:
     assert layout_rects([], 284, 88) == []
 
 
+def test_search_installed(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+    from pcremote import gui_picker
+
+    win = window(root)
+    page = win.apps
+    items = [gui_picker.Candidate(AppEntry("draft", name, "C:\\\\" + name + ".exe")) for name in ("One", "Two")]
+    saved: list[AppEntry] = []
+    monkeypatch.setattr(gui_picker, "discover", lambda _: (items, True))
+    monkeypatch.setattr(gui_picker, "thumbnail", lambda _: None)
+    monkeypatch.setattr(win.actions, "add_installed", saved.extend, raising=False)
+    root.geometry("400x550")
+    root.deiconify()
+    page.open()
+    page.find.invoke()
+    picker = page.picker
+    until = time.monotonic() + 3
+    while picker.loading and time.monotonic() < until:
+        root.update()
+    assert len(picker.buttons) == 2
+    picker.buttons[0].toggle()
+    picker.search.insert(0, "two")
+    picker.filter()
+    assert len(picker.buttons) == 1
+    picker.buttons[0].toggle()
+    assert not saved
+    picker.save.invoke()
+    assert saved == [i.entry for i in items] and page.picker is None
+
+
 def test_approved_apps_page(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     from pcremote import gui_apps, gui_window
 

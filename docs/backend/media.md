@@ -103,6 +103,9 @@ Media snapshots can report `video_fullscreen` for their target. The backend chec
   between seeks stays: players report the new position late, and the next offset would start from the old one.
 * If a command was carried out but re-reading the state took too long, the reply is `ok`. A timeout reply keeps
   the last known session list.
+* Each turn has its own pending seeks and cached volume target. Handover and disconnect invalidate queued
+  playback and app volume writes. The worker checks ownership after player lookup and drops playback if
+  the request timed out or was cancelled during lookup. A native command already issued can still finish.
 * An app that does not give its title within 1.5 s stays listed and controllable without a title, and is asked again
   after 30 s.
 * Volume slider steps within 1 s for the same player reuse the last look-up. Process names are cached for 5 s, and
@@ -145,6 +148,8 @@ Media snapshots can report `video_fullscreen` for their target. The backend chec
 ## App mixer
 
 `MediaController.set_app_volume` resolves the exact playing or paused session on its existing MTA worker. `MediaProvider.app_volume(session, value=None)` reads or writes a percentage. `win32_audio.py` uses Core Audio via ctypes, with no additional dependencies. It matches packaged process AppUserModelIDs or known executable names, including browser aliases and duplicate SMTC IDs. It reads the highest active matching level and sets every active match on the default multimedia endpoint. Browser tabs and profiles sharing the executable share this control. Separate output devices, inaccessible processes and inactive streams may have no slider. System volume and mute are independent.
+
+`MediaProvider.app_levels(session)` reads both fields for a snapshot in a single traversal. It prefers the highest readable unmuted level, falling back to muted streams. Mute is true if all matched streams are muted. A failed level read can still yield mute state. No matching active streams yields two unknowns.
 
 `MediaProvider.app_muted(session, muted=None)` reads or sets the mute of the same mixer entries. The level is readable while muted and setting it does not unmute. `system_muted()` reads the default multimedia endpoint. Both return `None` when unknown.
 

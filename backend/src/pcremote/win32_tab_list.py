@@ -177,6 +177,50 @@ class Win32TabList(Win32TabFinder):
 
         return tabs, self._walk(walker, root, deadline, visit), visible
 
+    def can_close_tab(self, hwnd: int) -> bool:
+        """Only count siblings in the browser's own tab strip, never page or side-panel tabs."""
+        uia = self._ensure_uia()
+        walker = self._control_walker(uia) if uia else None
+        if not walker or not uia:
+            return False
+        deadline = self._clock() + self._window_deadline_s
+        strip: int | None = None
+
+        def visit(elem: int, kind: Any) -> bool | None:
+            nonlocal strip
+            if kind == UIA_DOCUMENT_CONTROL_TYPE_ID:
+                return False
+            if kind == 50018:  # UIA_TabControlTypeId
+                name = str(self._property(elem, UIA_CLASS_NAME_PROPERTY_ID) or "")
+                if name in {"TabStrip", "TabContainer", "BraveTabContainer", "EdgeTabContainerImpl"}:
+                    strip = elem
+                    return True
+            return None
+
+        try:
+            root = self._element_from_handle(uia, hwnd)
+            if not root or not self._walk(walker, root, deadline, visit) or not strip:
+                return False
+            child = self._first_child(walker, strip)
+            selected = others = 0
+            while child is not None:
+                try:
+                    if self._clock() >= deadline:
+                        return False
+                    if self._property(child, UIA_CONTROL_TYPE_PROPERTY_ID) == UIA_TAB_ITEM_CONTROL_TYPE_ID:
+                        active = self._property(child, UIA_SELECTION_ITEM_IS_SELECTED_PROPERTY_ID)
+                        selected += active is True
+                        others += active is False
+                    sibling = self._next_sibling(walker, child)
+                finally:
+                    com_release(child)
+                child = sibling
+            return selected == 1 and others > 0
+        finally:
+            if strip:
+                com_release(strip)
+            com_release(walker)
+
     def list_tabs(self, windows: Sequence[tuple[int, str]],
                   no_strip: Container[int] = ()) -> TabScan:
         """The tabs of all ``(hwnd, app)`` windows; ``no_strip`` = the minimized and fullscreen ones."""

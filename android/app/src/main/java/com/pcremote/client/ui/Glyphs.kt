@@ -12,6 +12,10 @@ import androidx.compose.ui.unit.dp
 internal object Glyphs {
     private const val SPEAKER = "M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"
 
+    val More = glyph("More", fill = circle(5f, 12f, 1.6f) + circle(12f, 12f, 1.6f) + circle(19f, 12f, 1.6f))
+    val Browser = glyph("Browser", box(2f, 4f, 20f, 16f, 3f) + "M2 9h20M6 6.5h1")
+    val Menu = glyph("Menu", "M4 6h16M4 12h16M4 18h16")
+    val Download = glyph("Download", "M12 3v12M6 9l6 6 6-6M4 17v4h16v-4")
     val ArrowLeft = glyph("Arrow left", "M19 12H5M11 6l-6 6 6 6")
     val ArrowRight = glyph("Arrow right", "M5 12h14M13 6l6 6-6 6")
     val ArrowUp = glyph("Arrow up", "M12 19V5M6 11l6-6 6 6")

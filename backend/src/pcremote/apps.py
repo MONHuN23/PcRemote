@@ -19,6 +19,18 @@ MAX_APP_NAME_LEN = 32
 MAX_PATH_LEN = 1024
 SOUND_SETTINGS = "ms-settings:sound"  # the one target that isn't a program; never read from a file
 
+# Exact package family + manifest application ID. Never accept arbitrary shell destinations.
+PACKAGED = {
+    "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App": "calculator",
+    "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App": "editor",
+    "Microsoft.Paint_8wekyb3d8bbwe!App": "app",
+    "Microsoft.Windows.Photos_8wekyb3d8bbwe!App": "app",
+    "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic": "player",
+    "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify": "player",
+    "OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0!ChatGPT": "app",
+    "OpenAI.Codex_2p2nqsd0c76g0!App": "app",
+}
+
 BROWSERS = frozenset({"brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "vivaldi.exe"})
 CHROMIUM = BROWSERS - {"firefox.exe"}
 PLAYERS = frozenset({"vlc.exe", "spotify.exe", "mpc-hc.exe", "mpc-hc64.exe", "mpc-be64.exe",
@@ -68,7 +80,7 @@ class AppError(ValueError):
 class AppEntry:
     id: str
     name: str
-    target: str  # the program's real path, or SOUND_SETTINGS
+    target: str  # real program path, fixed package ID or SOUND_SETTINGS
     folder: str = ""  # working directory; "": the program's own folder
     preset: str = ""  # a key of PRESETS, "": no parameters
     project: str = ""  # only for presets with a project folder
@@ -79,7 +91,7 @@ class AppEntry:
 
     @property
     def is_program(self) -> bool:
-        return self.target != SOUND_SETTINGS
+        return self.target != SOUND_SETTINGS and self.target not in PACKAGED
 
     @property
     def can_switch(self) -> bool:
@@ -94,7 +106,7 @@ class AppEntry:
     @property
     def icon(self) -> str:
         if not self.is_program:
-            return "sound"
+            return PACKAGED.get(self.target, "sound")
         name = self.program
         if name in BROWSERS:
             return "browser"
@@ -163,7 +175,7 @@ def check_entry(entry: AppEntry) -> AppEntry:
         raise AppError("The entry has no valid ID or name.")
     if not entry.is_program:
         if any(entry.starts[1:]):
-            raise AppError("Sound settings has no options.")
+            raise AppError("This Windows app has no start options.")
         return entry
     if not entry.target:
         raise AppError("Choose a program first.")

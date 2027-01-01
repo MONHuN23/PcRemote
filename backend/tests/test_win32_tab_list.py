@@ -167,6 +167,21 @@ class FakeBrowser:
         assert self.walker.refs == 1 and self.arrays == 0
 
 
+@pytest.mark.parametrize("states,expected", [
+    ([True], False), ([True, False], True), ([False, False], False), ([True, None], False),
+])
+def test_close_needs_real_sibling_and_selected_tab(states: list[bool | None], expected: bool) -> None:
+    strip = Node(50018, "", *(Node(TAB, selected=s) for s in states), cls="TabStrip")
+    page = Node(DOCUMENT, "", Node(50018, "", Node(TAB, selected=True), Node(TAB, selected=False), cls="TabStrip"))
+    browser = FakeBrowser({11: Node(PANE, "", page, strip)})
+    client = browser.client()
+    try:
+        assert client.can_close_tab(11) is expected
+    finally:
+        client.close()
+    browser.assert_no_leaks()
+
+
 def two_windows() -> tuple[FakeBrowser, dict[str, Node]]:
     n = {
         "dom": Node(DOCUMENT, "page", Node(TAB, "Fake tab in a page - Audio playing")),

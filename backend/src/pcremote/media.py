@@ -21,7 +21,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from threading import Lock
+from threading import Event, Lock
 from typing import Any, Protocol
 
 from .browser_tabs import (
@@ -84,6 +84,8 @@ class MediaProvider(Protocol):
     """Blocking access to the OS media sessions (always called from one thread)."""
 
     def sessions(self) -> list[MediaSession]: ...
+
+    def app_levels(self, session: MediaSession) -> tuple[int | None, bool | None]: ...
 
     def app_volume(self, session: MediaSession, value: int | None = None) -> int | None: ...
 
@@ -207,6 +209,9 @@ class DemoMediaProvider:
         self._playing = True
         self._since = clock()
 
+    def app_levels(self, session: MediaSession) -> tuple[int | None, bool | None]:
+        return self._volume, self._muted
+
     def app_volume(self, session: MediaSession, value: int | None = None) -> int | None:
         if value is not None:
             self._volume = value
@@ -317,7 +322,8 @@ class MediaController:
         self._seek_lock = Lock()
         self._sent: tuple[MediaSessionMessage, bool] | None = None  # last command, accepted?
         self._last_state: MediaStateMessage | None = None
-        self._volume_target: tuple[tuple[str, bool], MediaSession, float] | None = None
+        self._owner = object()  # Identifies one period of control, without retaining a connection.
+        self._volume_target: tuple[tuple[object, str, bool], MediaSession, float] | None = None
         self._pending = 0
         self._executor: ThreadPoolExecutor | None = None
         if provider_factory is not None:
@@ -326,6 +332,12 @@ class MediaController:
     @property
     def enabled(self) -> bool:
         return self._executor is not None
+
+    def change_owner(self) -> None:
+        """Invalidate outstanding commands before a replacement phone can add a seek."""
+        self._owner = object()
+        with self._seek_lock:
+            self._seeks.clear()
 
     def _sessions(self, provider: MediaProvider) -> list[MediaSession]:
         sessions = provider.sessions()
@@ -341,15 +353,21 @@ class MediaController:
     async def set_app_volume(
         self, session_id: str, value: int, follow_cursor: bool = False, muted: bool | None = None,
     ) -> None:
+        owner = self._owner
+
         def write(provider: MediaProvider, target: MediaSession) -> None:
+            if owner is not self._owner:
+                return
             provider.app_volume(target, value)
-            if muted is not None:
+            if muted is not None and owner is self._owner:
                 provider.app_muted(target, muted)
 
         def apply() -> None:
+            if owner is not self._owner:
+                return
             provider = self._ensure_provider()
             if provider is not None:
-                key = (session_id, follow_cursor)
+                key = (owner, session_id, follow_cursor)
                 cached = self._volume_target
                 if cached is not None and cached[0] == key and self._clock() < cached[2]:
                     write(provider, cached[1])
@@ -395,8 +413,14 @@ class MediaController:
             self._fullscreen_busy = True
         self._pending += 1
         loop = asyncio.get_running_loop()
+        owner = self._owner
+        expired = Event()
+
+        def valid() -> bool:
+            return owner is self._owner and not expired.is_set()
+
         try:
-            fut = loop.run_in_executor(self._executor, self._work, msg, seek)
+            fut = loop.run_in_executor(self._executor, self._work, msg, seek, valid)
             reply = await asyncio.wait_for(fut, self._timeout)
             if isinstance(reply, MediaStateMessage):
                 return reply
@@ -414,6 +438,7 @@ class MediaController:
         except RuntimeError:  # executor shut down while the server stops
             return fullscreen_reply("unavailable") if fullscreen else MediaStateMessage(available=False, result="unavailable")
         finally:
+            expired.set()  # wait_for cannot cancel a lookup already running on the worker
             self._pending -= 1
             if seek is not None:
                 self._take_seek(msg, seek)  # cancelled before it started: leave nothing behind
@@ -452,6 +477,7 @@ class MediaController:
             return max(-MAX_SEEK_OFFSET_S, min(MAX_SEEK_OFFSET_S, entry[0]))
 
     def close(self) -> None:
+        self.change_owner()
         ex, self._executor = self._executor, None
         if ex is None:
             return
@@ -491,8 +517,8 @@ class MediaController:
         if target is not None and target.status in ("playing", "paused"):
             try:
                 index = sessions.index(target)
-                sessions[index] = replace(target, app_volume=provider.app_volume(target))
-                sessions[index] = replace(sessions[index], app_muted=provider.app_muted(target))
+                level, app_muted = provider.app_levels(target)
+                sessions[index] = replace(target, app_volume=level, app_muted=app_muted)
             except Exception:
                 log.debug("Could not read app volume", exc_info=True)
         try:
@@ -606,7 +632,7 @@ class MediaController:
         except (TimeoutError, RuntimeError):
             return "cursor_only"
 
-    def _show_session_tab(self, session: MediaSession) -> MediaSession | None:
+    def _show_session_tab(self, session: MediaSession, valid: Callable[[], bool]) -> MediaSession | None:
         """Show the tab that plays ``session`` (worker thread). None = use the older look-up."""
         if self._tabs is None or session.app not in self._tabs.apps or session.status != "playing":
             return None
@@ -616,6 +642,8 @@ class MediaController:
             if tab is not None and (hidden or not searched) and not (
                     parse_tab_name(tab.name)[1] == "playing" and tab_title_matches(tab.name, session.title)):
                 tab = None  # an unseen tab could fit better
+            if not valid():
+                return None
             if tab is not None and not tab.selected:
                 tab = self._tabs.select(tab)
             place = self._tabs.monitor(tab.hwnd) if tab is not None else None
@@ -738,8 +766,10 @@ class MediaController:
             log.debug("could not focus the page", exc_info=True)
         return "focused" if jump.was_selected else "tab_activated"
 
-    def _work(self, msg: MediaSessionMessage,
-              seek: list[float] | None = None) -> MediaStateMessage | VideoWindow:
+    def _work(self, msg: MediaSessionMessage, seek: list[float] | None,
+              valid: Callable[[], bool]) -> MediaStateMessage | VideoWindow:
+        if msg.action != "query" and not valid():
+            return MediaStateMessage(available=True, result="failed")
         provider = self._ensure_provider()
         if msg.action != "query":
             self._volume_target = None  # the command may change which player is meant
@@ -770,9 +800,9 @@ class MediaController:
                 else:
                     # Never substitute another player if the chosen session vanished.
                     match = next((s for s in eligible if s.id == msg.session), None)
-                if match is None:
+                if match is None or not valid():
                     return MediaStateMessage(available=True, result="jump_failed")
-                located = self._show_session_tab(match)
+                located = self._show_session_tab(match, valid)
                 if located is not None:
                     match = located
                 elif match.monitor_center is None:
@@ -784,7 +814,7 @@ class MediaController:
                         except Exception:
                             log.debug("find_browser_windows failed", exc_info=True)
                     activated_hwnd: int | None = None
-                    if browser_windows and self._tab_activator is not None:
+                    if browser_windows and self._tab_activator is not None and valid():
                         try:
                             activated_hwnd = self._tab_activator(browser_windows, match.title)
                         except Exception:
@@ -809,6 +839,8 @@ class MediaController:
             offset = self._take_seek(msg, seek) if seek is not None else msg.offset
             if seek is not None and offset == 0:  # one tap forward, one back
                 return self._snapshot(provider, target.id, "ok")
+            if not valid():
+                return MediaStateMessage(available=True, result="failed")
             ok = provider.control(target.id, msg.action, offset)
             self._sent = (msg, ok)
             log.debug("media %s -> %s: %s", msg.action, target.id, ok)

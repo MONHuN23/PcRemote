@@ -131,7 +131,7 @@ class RemoteViewModelTest {
         assertEquals("c", store.current.lastHost)
         assertFalse(vm.sendTransportMessage(KeyMessage("a"), "B"))
         assertEquals(
-            listOf(ConfigMessage(1f, KeyboardPopupMode.SMART), GetDisplaysMessage, MediaSessionMessage(MediaSessionAction.QUERY)),
+            listOf(ConfigMessage(1f, KeyboardPopupMode.SMART), GetDisplaysMessage, MediaSessionMessage(MediaSessionAction.QUERY, browser = true)),
             link.getSentMessages(),
         )
         vm.releaseFailed("B")
@@ -275,6 +275,38 @@ class RemoteViewModelTest {
     }
 
     @Test
+    fun backgroundBeforeSettingsDoesNotStartConnectionOrPolling() {
+        val link = LoopbackMockTransport()
+        val vm = createViewModel(link, InMemorySettingsStore(AppSettings(lastHost = "pc")))
+        vm.onAppBackground()
+        runPending()
+        mainDispatcherRule.dispatcher.scheduler.advanceTimeBy(30_000)
+        println("30 s in background: ${link.connectCount} connections, ${link.getSentMessages().size} sends")
+        assertEquals(0, link.connectCount)
+        assertTrue(link.getSentMessages().isEmpty())
+        vm.onAppForeground()
+        runPending()
+        assertEquals(1, link.connectCount)
+        assertEquals("pc", link.lastConnectedHost)
+        storesToClear.single().clear()
+        assertEquals(ConnectionState.Disconnected, link.connectionState.value)
+    }
+
+    @Test
+    fun backgroundBeforeSettingsDefersDiscoveryUntilForeground() {
+        var scans = 0
+        val vm = createViewModel { scans++; emptyList() }
+        vm.onAppBackground()
+        runPending()
+        assertEquals(0, scans)
+        vm.onAppForeground()
+        runPending()
+        vm.onAppForeground()
+        runPending()
+        assertEquals(1, scans)
+    }
+
+    @Test
     fun startupWithSavedLastHost_autoConnectsDirectlyAndSendsConfig() {
         val transport = LoopbackMockTransport(mockAuthRequired = false, mockHostname = "TV-PC")
         val settings = InMemorySettingsStore(
@@ -302,7 +334,7 @@ class RemoteViewModelTest {
             listOf(
                 ConfigMessage(sensitivity = 1.6f, keyboardPopupMode = KeyboardPopupMode.SMART),
                 GetDisplaysMessage,
-                MediaSessionMessage(MediaSessionAction.QUERY),
+                MediaSessionMessage(MediaSessionAction.QUERY, browser = true),
             ),
             transport.getSentMessages(),
         )
@@ -636,7 +668,7 @@ class RemoteViewModelTest {
         val vm = connectedViewModel(transport, settings)
         assertEquals(KeyboardPopupMode.MANUAL, vm.uiState.value.keyboardPopupMode)
         assertEquals(
-            listOf(ConfigMessage(1.0f, KeyboardPopupMode.MANUAL), GetDisplaysMessage, MediaSessionMessage(MediaSessionAction.QUERY)),
+            listOf(ConfigMessage(1.0f, KeyboardPopupMode.MANUAL), GetDisplaysMessage, MediaSessionMessage(MediaSessionAction.QUERY, browser = true)),
             transport.getSentMessages(),
         )
     }

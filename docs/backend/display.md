@@ -48,7 +48,7 @@ Strings are `c_uint16` arrays (not `c_wchar`, which is 4 bytes on Linux), so `EX
 * `focus_display`: `lock: false` first clears any lock; unknown id -> `result: "not_found"`; `jump` (or a lock while the cursor is on another display) warps to the centre and resets the ballistics; `lock: true` sets the input lock and `locked_display`.
 * If reading or setting brightness fails or is too slow, the list is read again without it, so one slow monitor doesn't hide Jump and Lock (`set_brightness` then answers `"failed"`). At most one brightness call runs at a time.
 * Every reply re-reads the list. While a display is locked the list is also checked every 2 s: a display that is gone (TV switched off) is unlocked, one with a new size or position keeps its lock with the new rectangle, and the phone gets a `displays` message with `result: null` it did not ask for.
-* Display names shown in the media list are looked up again after 30 s.
+* Media sessions and browser tabs share a 30 s display name cache. A missing location can trigger an earlier refresh. Overlapping requests share one metadata read without brightness and one 3 s deadline. A cancelled waiter leaves that read alone. If the driver stalls, later requests can use known labels or omit missing ones without queuing another read. A late result cannot overwrite a rename or a newer display list.
 * No provider (not Windows and not `--dry-run`) -> `available: false` (`result: "unavailable"` for commands); a provider error -> `available: false`, `result: "failed"`, with `locked` still telling the truth.
 
 ## Android

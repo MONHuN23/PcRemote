@@ -87,6 +87,8 @@ The phone has at most two saved addresses, one at home and one over Tailscale. `
 * **The PC is not told.** Its settings, its timer and its approval of this phone over Tailscale stay.
 
 ### Lifecycle and a changed PC address
+* If the app leaves the foreground before the first settings read completes, startup waits for foreground before connecting or discovering. Clearing the ViewModel disconnects the transport and stops its independent timers.
+* Disconnect, pause and replacement invalidate callbacks before closing the old socket. The transport cancels an unfinished connection directly, including an unanswered HTTP upgrade. An established session still closes gracefully with code `1000` so queued input releases can drain.
 * Leaving the app disconnects; returning goes on (`pause` / `resume`). Rotation, theme and fold changes recreate the activity but keep the session.
 * When all three attempts have failed (`Unreachable`), the ViewModel searches the home network once for the saved PC name, never for a Tailscale address. If exactly one PC with that name answers at another address or port, the pad and the connection sheet offer **Connect to new address**. Nothing connects by itself and the saved PIN is never sent there, because a name is easy to fake. Retry, Cancel, Forget and another PC end the search and drop its result. No sheet opens by itself.
 

@@ -345,6 +345,52 @@ class TransportTest {
     }
 
     @Test
+    fun cancelClosesSilentUpgradeImmediately() {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 5000
+            val job = kotlinx.coroutines.SupervisorJob()
+            val transport = OkHttpWebSocketTransport(kotlinx.coroutines.CoroutineScope(job), "TestPhone")
+            try {
+                transport.connect("127.0.0.1", server.localPort, null)
+                server.accept().use { socket ->
+                    socket.soTimeout = 2000
+                    val reader = socket.getInputStream().bufferedReader()
+                    while (checkNotNull(reader.readLine()).isNotEmpty()) Unit
+                    // Leave the upgrade unanswered. A queued WebSocket close can't reach this peer.
+                    val start = System.nanoTime()
+                    transport.disconnect()
+                    try {
+                        assertEquals(-1, reader.read())
+                    } catch (_: java.net.SocketException) {
+                        // Reset is also a closed TCP connection.
+                    } finally {
+                        println("Cancel to TCP close or timeout: ${(System.nanoTime() - start) / 1e6} ms")
+                    }
+                    assertEquals(ConnectionState.Disconnected, transport.connectionState.value)
+                }
+            } finally {
+                transport.disconnect()
+                job.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun replacingAnUpgradeCancelsButConnectedPauseFlushesInput() = runTest {
+        val connector = RecordingConnector()
+        val transport = createTransport(connector)
+        transport.connect("pc", 9876, null)
+        val first = connector.latest
+        transport.connect("other", 9876, null)
+        assertTrue(first.isClosed && first.closedCodes.isEmpty())
+        val second = connector.latest
+        second.receiveServer(HelloMessage(1, "other", false))
+        second.receiveServer(AuthOkMessage("session"))
+        transport.pause()
+        assertEquals(listOf(1000 to "Client disconnect"), second.closedCodes)
+    }
+
+    @Test
     fun realSocketsAreCountedTheSame() {
         // OkHttp itself must not dial again behind our back.
         java.net.ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->

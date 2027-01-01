@@ -196,6 +196,33 @@ class FakeServerThread:
         self.calls.append("settings")
 
 
+def test_picker_filters_and_commits_together(tmp_path: Path) -> None:
+    from pcremote.installed_apps import candidates
+
+    pc = FakePc()
+    package = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+    rows = [{"name": "Böngésző", "target": BRAVE}, {"name": "Another", "target": BRAVE.lower()},
+            {"name": "Reset VLC", "target": VLC}, {"name": "Calc", "id": package},
+            {"name": "Bad", "target": r"\\server\bad.exe"}, {"name": "Bad", "id": "Anything!App"},
+            {"name": "Bad", "target": r"C:\Windows\cmd.exe"}]
+    items = candidates(pc, rows)
+    assert [i.entry.target for i in items] == [BRAVE, package]
+    assert items[0].matches("Öng") and items[0].matches("brave")
+    path = tmp_path / "config.json"
+    cfg, server = cfgmod.load_config(path), FakeServerThread()
+    actions = SettingsActions(cfg, path, server, files=pc)  # type: ignore[arg-type]
+    with pytest.raises(AppError):
+        actions.add_installed([items[0].entry, entry(target=r"C:\gone.exe")])
+    assert not cfg.apps and not server.calls
+    actions.add_installed([replace(item.entry, allowed=True, remote=True) for item in items])
+    assert len(server.calls) == 1 and len(cfg.apps) == 2 and cfgmod.load_config(path).apps == cfg.apps
+    assert all(not a.allowed and not a.remote and a.id != "draft" for a in cfg.apps)
+    with pytest.raises(AppError):
+        actions.add_installed([items[0].entry])
+    with pytest.raises(AppError):
+        approve(entry(target=package, folder=PROJECT), pc)
+
+
 def test_the_window_saves_the_list_and_tells_the_server(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     path.write_text(json.dumps({"pin": "1111", "custom": "kept"}), "utf-8")

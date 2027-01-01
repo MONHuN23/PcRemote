@@ -120,14 +120,13 @@ class OkHttpWebSocketTransport(
         dial(host, port, pin, remote, firstAttempt = 1)
 
     private fun dial(host: String, port: Int, pin: String?, remote: RemoteTarget?, firstAttempt: Int) {
-        val oldSocket: WebSocket?
+        val closeOld: () -> Unit
         val gen: Long
         synchronized(lock) {
             reconnectJob?.cancel()
             reconnectJob = null
             stopPingLocked()
-            oldSocket = activeSocket
-            activeSocket = null
+            closeOld = detachLocked("Reconnect")
             activeGen += 1L
             gen = activeGen
 
@@ -144,7 +143,7 @@ class OkHttpWebSocketTransport(
             lastAuthErrorMessage = null
             _connectionState.value = ConnectionState.Connecting(attempt)
         }
-        oldSocket?.close(1000, "Reconnect")
+        closeOld()
         open(host.trim(), port, gen)
     }
 
@@ -218,7 +217,7 @@ class OkHttpWebSocketTransport(
     }
 
     override fun pause() {
-        val socketToClose = synchronized(lock) {
+        val close = synchronized(lock) {
             val state = _connectionState.value
             val next = when {
                 state is ConnectionState.Connected -> 1
@@ -231,7 +230,7 @@ class OkHttpWebSocketTransport(
             }
             stopLocked().also { pausedAttempt = next }
         }
-        socketToClose?.close(1000, "Client disconnect")
+        close()
     }
 
     override fun resume() {
@@ -254,12 +253,12 @@ class OkHttpWebSocketTransport(
     override fun forget() = disconnect(null, forget = true)
 
     private fun disconnect(expectedSession: String?, forget: Boolean) {
-        val socketToClose: WebSocket?
+        val close: () -> Unit
         synchronized(lock) {
             if (expectedSession != null &&
                 (_connectionState.value as? ConnectionState.Connected)?.sessionId != expectedSession
             ) return
-            socketToClose = stopLocked()
+            close = stopLocked()
             if (forget) {
                 targetHost = null
                 targetPin = null
@@ -268,11 +267,20 @@ class OkHttpWebSocketTransport(
                 lastAuthErrorMessage = null
             }
         }
-        socketToClose?.close(1000, "Client disconnect")
+        close()
     }
 
-    /** Nothing goes on after this, also not an attempt that succeeds late. Returns the socket to close. */
-    private fun stopLocked(): WebSocket? {
+    /** Run outside the lock after invalidating the generation. Only a connected session can
+     * have input releases to flush. A close frame can't interrupt an unanswered HTTP upgrade. */
+    private fun detachLocked(reason: String): () -> Unit {
+        val socket = activeSocket ?: return {}
+        activeSocket = null
+        val connected = _connectionState.value is ConnectionState.Connected
+        return { if (connected) socket.close(1000, reason) else socket.cancel() }
+    }
+
+    private fun stopLocked(): () -> Unit {
+        val close = detachLocked("Client disconnect")
         manualDisconnect = true
         reconnectHalted = true
         attempt = 0
@@ -283,7 +291,7 @@ class OkHttpWebSocketTransport(
         stopPingLocked()
         activeGen += 1L
         _connectionState.value = ConnectionState.Disconnected
-        return activeSocket.also { activeSocket = null }
+        return close
     }
 
     override fun send(message: ClientMessage, expectedSession: String?): Boolean {

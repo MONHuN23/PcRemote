@@ -63,9 +63,12 @@ class AppsPage(SubPage):
         self.card = self._card(self.frame, gap=9)
         top = self._gw._frame(self.card)
         top.pack(fill="x")
-        self.add = window._button(top, "Add app", lambda: self.edit(None), width=88, height=32, icon="plus")
+        self.picker: Any = None
+        self.add = window._button(top, "Manual", lambda: self.edit(None), width=72, height=32)
         self.add.pack(side="right", padx=(8, 0))
-        self.count = window._line(top, "", window.f_section, inset=100)
+        self.find = window._button(top, "Find apps", self.find_apps, width=98, height=32, icon="plus")
+        self.find.pack(side="right", padx=(4, 0))
+        self.count = window._line(top, "", window.f_section, inset=190)
         self.rows: Any = None
         self.row_buttons: dict[tuple[str, str], Any] = {}
         self._shown: tuple[AppEntry, ...] | None = None
@@ -84,6 +87,7 @@ class AppsPage(SubPage):
         self.switch.detail.configure(
             text=NO_WINDOWS if not self.supported else SWITCH if cfg.auth_enabled else PIN_OFF)
         self._window._enable(self.add, self.supported and len(cfg.apps) < MAX_APPS)
+        self._window._enable(self.find, self.supported and len(cfg.apps) < MAX_APPS)
         self.count.configure(text=f"{len(cfg.apps)} of {MAX_APPS} apps")
         if self._shown != cfg.apps:
             self._shown = cfg.apps
@@ -145,6 +149,25 @@ class AppsPage(SubPage):
                 self.row_buttons[app.id, key]._canvas.focus_set()
                 break
 
+    def find_apps(self) -> None:
+        from .gui_picker import AppPicker
+
+        self.frame.grid_remove()
+        self.picker = AppPicker(self)
+        self.picker.frame.grid(row=1, column=0, sticky="ew")
+        self._window.scroll._parent_canvas.yview_moveto(0)
+        self._window.wrap_lines()
+        self.picker.search._entry.focus_set()
+
+    def close_picker(self) -> None:
+        picker, self.picker = self.picker, None
+        self._window.forget_lines(picker.frame)
+        picker.frame.destroy()
+        self.frame.grid(row=1, column=0, sticky="ew")
+        self._window.scroll._parent_canvas.yview_moveto(0)
+        self._window._render_pin()
+        self.find._canvas.focus_set()
+
     def edit(self, app: AppEntry | None) -> None:
         self.editor = AppEditor(self, app)
         self.frame.grid_remove()
@@ -166,7 +189,9 @@ class AppsPage(SubPage):
         (button or self.add)._canvas.focus_set()
 
     def escape(self) -> None:
-        if self.editor is not None:
+        if self.picker is not None:
+            self.close_picker()
+        elif self.editor is not None:
             self.close_editor(self.editor.before)
         else:
             self.close()

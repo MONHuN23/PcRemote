@@ -158,6 +158,8 @@ class _WindowApi:
             (self.user32, "GetMonitorInfoW", [wintypes.HMONITOR, ctypes.POINTER(MONITORINFOEXW)], boolean),
             (self.user32, "SetForegroundWindow", [hwnd], boolean),
             (self.user32, "GetForegroundWindow", [], hwnd),
+            (self.user32, "GetClassNameW", [hwnd, wintypes.LPWSTR, ctypes.c_int], ctypes.c_int),
+            (self.user32, "GetAsyncKeyState", [ctypes.c_int], ctypes.c_short),
             (self.user32, "ShowWindowAsync", [hwnd, ctypes.c_int], boolean),
             (self.user32, "IsHungAppWindow", [hwnd], boolean),
             (self.user32, "BringWindowToTop", [hwnd], boolean),
