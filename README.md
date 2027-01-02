@@ -78,9 +78,9 @@ The tab list works with Chromium browsers such as Brave, Chrome and Edge.
 
 ### Displays
 
-* **Map of your monitors.** See where the cursor is, plus each monitor's resolution, refresh rate and scaling.
+* **Map of your monitors.** See where the cursor is, plus each monitor's resolution, refresh rate and scaling. The map is also available with one active display.
 * **Jump and lock.** Move the cursor to another monitor with one tap, or keep the phone's cursor on one monitor. Your normal mouse stays free.
-* **Brightness.** Adjust each monitor from the phone, if the monitor supports it (DDC/CI).
+* **Brightness.** Adjust brightness from the phone on supported DDC/CI monitors and compatible Windows laptop panels.
 * **Switch displays.** Use one screen, change the main display or remove a screen from the Windows desktop (“Disconnect from desktop”). This leaves the panel's power controls alone. The PC goes back to the previous layout after 15 seconds unless you choose **Keep** on the phone or in the PC window. If that doesn't work, both say so.
 * **Bring a window back.** With more than one screen, Displays can move the front window left or right. “Previous app”, “Move window left” and “Move window right” can also be pinned as keyboard shortcuts.
 * **Desktop, Cinema, All displays.** Save the layouts you use as display profiles, on the phone (Displays → Display profiles) or in the PC window (Settings → Display profiles). Later one tap shows the profile and another one tries it. Keep saves it, otherwise the PC goes back. A profile only changes which displays are on, not a screen's power or its input.
@@ -98,7 +98,7 @@ The tab list works with Chromium browsers such as Brave, Chrome and Edge.
 ### Favorite apps
 
 * **Open an app from the couch.** On the PC open **Settings → Approved apps** in the PcRemote window, choose up to 12 programs and turn on **Allow launch** for each. Then turn on **Allow phone to open apps** (it needs the PIN). On the phone they are under Controls → Apps.
-* **Four favorites.** Pin up to four to the top of Controls. A tap brings the open window forward or starts the app.
+* **Four favorites.** Pin up to four to the top of Controls. Tap a running favorite to open its window details or choose from its windows. Tap a closed favorite to start it if the PC allows it.
 * **Projects.** Visual Studio Code can open a project folder that you chose on the PC.
 * **The PC decides.** The phone sees only names and icons. It can't choose a file, add a parameter or get administrator rights. Over Tailscale each app needs its own permission.
 
@@ -143,9 +143,9 @@ Mouse and keyboard work as at home, so an allowed phone has full control of the 
 
 * **Administrator windows.** Windows does not let PcRemote control apps that run as administrator, such as Task Manager, or permission prompts. Start `PcRemote.exe` as administrator only if you need this.
 * **Fullscreen.** Some free video sites open an ad on the first press, so you may need to tap again. A few players do not support it at all.
-* **Jump to media.** Firefox tabs are not listed, and paused videos in background tabs may be missing.
+* **Jump to media.** Firefox tabs are not listed, and paused videos in background tabs may be missing. Brave can hide background tabs from Windows during fullscreen. Exit fullscreen and reopen Jump to refresh the list.
 * **Sleep.** PCs that only have Modern Standby, such as many new laptops, do not offer it. The phone then shows no Sleep.
-* **Brightness.** Many TVs do not support it. The slider is then hidden.
+* **Brightness.** The slider appears only when the PC finds a supported brightness provider. The internal-panel fallback passed simulated tests. Compatibility on the physical work laptop is still unverified.
 * **3D games.** Some games ignore the cursor position. Set `"mouse_mode": "relative_raw"` in `config.json` for them.
 
 ---

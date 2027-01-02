@@ -11,7 +11,8 @@ The [M8 work and remaining device checks](#m8) include the Controls, Apps and Wi
 - [x] Preserved the completed Antigravity tree at `4ef01f0` on `codex/post-ux-validation`. [Issue record and before/after evidence](docs/post-ux-validation.md) · [progress checkpoint](docs/post-ux-progress.md).
 - [x] Implemented and tested contextual Favorites, the single-display map, a guarded internal-panel brightness fallback, touchpad access to all Browser shortcuts, accurate fullscreen tab coverage and swipe reversal. Reused the existing panels, permissions and v1 messages.
 - [x] Passed the local Windows and Android gates with conditional skips. Verified the preview APK upgrade and GUI companion together on loopback. Updated isolated builds are in `dist/post-ux-preview/`, separate from the first preview.
-- [ ] Physical acceptance on the workplace panel and actual phone. Brave can hide background tabs from Windows during fullscreen. Recheck with the user's YouTube configuration. Merge and production release remain separate decisions.
+- [ ] Physical acceptance on the workplace panel and actual phone. Brave can hide background tabs from Windows during fullscreen. Recheck with the user's YouTube configuration.
+- [x] Prepared the [v1.5.2 release notes](docs/releases/v1.5.2.md) for the combined Antigravity and Astra checkpoints. The production tag supplies the shared artifact version and Android version code `105029`.
 
 ## UX refinement & feature consolidation · 2 January 2027 (`feature/ux-refinement`)
 

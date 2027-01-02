@@ -957,7 +957,9 @@ PcRemote/
 
 ## 10. Current Project Status
 
-**2 January 2027 — [Post-UX validation](docs/post-ux-validation.md).** Preserved Antigravity's preview in `4ef01f0`. Local changes on `codex/post-ux-validation` at `1e876dc` reuse v1 for contextual Favorites, the single-screen map, WMI fallback, browser access through More, Jump refresh on fullscreen transitions and reversible header swipes. [Checkpoint](docs/post-ux-progress.md) covers the preview upgrade and hardware limits. No merge or release.
+**[PcRemote v1.5.2 release notes](docs/releases/v1.5.2.md).** The production release combines the Antigravity UX baseline and Astra validation changes, including the experimental split browser dock. The tag supplies `1.5.2` to both production builds and Android version code `105029`.
+
+**2 January 2027 — [Post-UX validation](docs/post-ux-validation.md).** Preserved Antigravity's preview in `4ef01f0`. Changes on `codex/post-ux-validation` at `1e876dc` reuse v1 for contextual Favorites, the single-screen map, WMI fallback, browser access through More, Jump refresh on fullscreen transitions and reversible header swipes. The [checkpoint](docs/post-ux-progress.md) covers the preview upgrade and hardware limits.
 
 **2 January 2027 — [Post-audit feature validation](docs/post-audit-validation.md).** Browser probe failures refuse the shortcut. Picker icon reads run off Tk. Windows cancellation overrides late power results and Android preserves reboot waits. The updater guards foreground checks, dismissal, version consistency and cancellation through installer handoff. No v1 change. Local automated checks passed with conditional skips. See the [checkpoint](IMPLEMENTATION_PLAN.md#post-audit-feature-validation) for device checks and the separate release handoff.
 
