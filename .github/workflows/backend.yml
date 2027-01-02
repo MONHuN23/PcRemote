@@ -98,7 +98,10 @@ jobs:
             --add-data "src/pcremote/icon.png;pcremote" `
             packaging/pcremote_exe.py
 
-      - name: Verify PE version metadata
+      - name: Verify PE version metadata and production entry point
+        env:
+          REF: ${{ github.ref }}
+          TAG: ${{ github.ref_name }}
         run: |
           $exe = (Resolve-Path dist\PcRemote.exe).Path
           $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
@@ -107,49 +110,105 @@ jobs:
               $info.ProductName -ne "PcRemote" -or
               $info.FileDescription -ne "PcRemote Windows Remote Server" -or
               $info.OriginalFilename -ne "PcRemote.exe" -or
+              $info.ProductName -match "Preview" -or
+              $info.FileDescription -match "Preview" -or
               [string]::IsNullOrWhiteSpace($info.FileVersion) -or
               [string]::IsNullOrWhiteSpace($info.ProductVersion)) {
             throw "Unexpected PE version metadata on dist\PcRemote.exe"
           }
+          if ($env:REF -like "refs/tags/v*") {
+            $expectedVersion = $env:TAG.Substring(1)
+            if ($info.FileVersion -ne $expectedVersion -or $info.ProductVersion -ne $expectedVersion) {
+              throw "PE version mismatch: expected $expectedVersion, got FileVersion=$($info.FileVersion) ProductVersion=$($info.ProductVersion)"
+            }
+          }
+          $checkArchive = '
+          import pathlib, struct, sys
+          data = pathlib.Path(sys.argv[1]).read_bytes()
+          idx = data.rfind(b"MEI\x0c\x0b\x0a\x0b\x0e")
+          assert idx > 0, "PyInstaller CArchive cookie missing"
+          _, pkg_len, toc_off, toc_len, _, _ = struct.unpack("!8sIIII64s", data[idx:idx+88])
+          pkg_start = idx + 88 - pkg_len
+          pos, end, scripts = pkg_start + toc_off, pkg_start + toc_off + toc_len, []
+          while pos < end:
+              elen, _, _, _, _, tc = struct.unpack("!IIIIBB", data[pos:pos+18])
+              name = data[pos+18:pos+elen].rstrip(b"\x00").decode("utf-8", "replace")
+              if chr(tc) == "s":
+                  scripts.append(name)
+              pos += elen
+          print("PyInstaller entry scripts:", scripts)
+          assert "pcremote_exe" in scripts, f"Missing pcremote_exe in {scripts}"
+          assert "pcremote_preview_exe" not in scripts, f"Unexpected preview entry point in {scripts}"
+          '
+          $checkArchive | python - $exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-      - name: Smoke test (window app, single instance, console mode; /health must answer)
+      - name: Smoke test (production mode under PCREMOTE_PREVIEW=1, discovery 9877, single instance, console, WinRT)
         run: |
           $env:APPDATA = "$env:RUNNER_TEMP\appdata"
-          $log = "$env:APPDATA\PcRemote\pcremote.log"
-          function Wait-Health {
+          # Prove production PcRemote.exe stays in production mode even if PCREMOTE_PREVIEW=1 is set in the environment.
+          $env:PCREMOTE_PREVIEW = "1"
+          $prodDir = "$env:APPDATA\PcRemote"
+          $previewDir = "$env:APPDATA\PcRemote-Preview"
+          $log = "$prodDir\pcremote.log"
+          function Wait-Health([int]$Port = 9876) {
             for ($i = 0; $i -lt 30; $i++) {
               Start-Sleep -Seconds 1
               try {
-                $r = Invoke-WebRequest -Uri http://127.0.0.1:9876/health -UseBasicParsing -TimeoutSec 2
-                if ($r.StatusCode -eq 200) { Write-Host "health: $($r.Content)"; return $true }
+                $r = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/health" -UseBasicParsing -TimeoutSec 2
+                if ($r.StatusCode -eq 200) { Write-Host "health($Port): $($r.Content)"; return $true }
               } catch { }
             }
             return $false
           }
+          function Test-HealthDown([int]$Port) {
+            try {
+              $null = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/health" -UseBasicParsing -TimeoutSec 1
+              return $false
+            } catch {
+              return $true
+            }
+          }
+          $probeDiscovery = '
+          import json, socket, sys
+          port = int(sys.argv[1])
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          s.settimeout(3.0)
+          s.sendto(json.dumps({"type": "discover", "app": "pcremote", "version": 1}).encode("utf-8"), ("127.0.0.1", port))
+          raw, _ = s.recvfrom(4096)
+          msg = json.loads(raw.decode("utf-8"))
+          print("discovery:", msg)
+          assert msg.get("type") == "announce", msg
+          assert msg.get("app") == "pcremote", msg
+          assert msg.get("ws_port") == 9876, msg
+          '
           # onefile = bootloader + child process: kill the whole tree
           function Stop-Tree($p) { if (-not $p.HasExited) { taskkill /PID $p.Id /T /F | Out-Null } }
 
-          # 1) default double-click mode: window + tray, server in the background
+          # 1) default double-click mode: window + tray, production ports 9876/9877, production AppData
           $gui = Start-Process -FilePath dist\PcRemote.exe -ArgumentList "--dry-run" -PassThru
-          $ok = Wait-Health
-          # 2) a second launch must hand over to the first one and exit 0
+          $ok = Wait-Health 9876
+          $previewPortClosed = Test-HealthDown 9878
+          $probeDiscovery | python - 9877
+          $discoveryOk = ($LASTEXITCODE -eq 0)
+          # 2) a second launch must hand over to the first one on production single-instance port 39876 and exit 0
           $second = Start-Process -FilePath dist\PcRemote.exe -ArgumentList "--dry-run" -PassThru
           $null = $second.Handle
           $second | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue
           $handedOver = $second.HasExited -and $second.ExitCode -eq 0
-          $stillUp = Wait-Health
+          $stillUp = Wait-Health 9876
           Stop-Tree $gui
           Start-Sleep -Seconds 2
           # 3) headless console mode
           $con = Start-Process -FilePath dist\PcRemote.exe -ArgumentList "--no-gui","--dry-run" -PassThru `
             -RedirectStandardOutput "$env:RUNNER_TEMP\out.txt" -RedirectStandardError "$env:RUNNER_TEMP\err.txt"
-          $consoleOk = Wait-Health
+          $consoleOk = Wait-Health 9876
           Stop-Tree $con
           Start-Sleep -Seconds 2
           # 4) real mode (no --dry-run, nobody connects so no input is sent): the bundled
           #    WinRT packages must load for browser video control
           $real = Start-Process -FilePath dist\PcRemote.exe -ArgumentList "--minimized" -PassThru
-          $realOk = Wait-Health
+          $realOk = Wait-Health 9876
           $media = "missing"
           for ($i = 0; $i -lt 20 -and $media -eq "missing"; $i++) {
             Start-Sleep -Seconds 1
@@ -158,12 +217,16 @@ jobs:
           }
           Stop-Tree $real
           Get-Content $log, "$env:RUNNER_TEMP\out.txt", "$env:RUNNER_TEMP\err.txt" -ErrorAction SilentlyContinue
-          $windowOpened = (Test-Path $log) -and (Select-String -Path $log -Pattern "desktop window ready" -Quiet)
+          $windowOpened = (Test-Path $log) -and (Select-String -Path $log -Pattern "desktop window ready (app: PcRemote, profile: production," -SimpleMatch -Quiet)
+          $prodPortsAndAutostart = (Test-Path $log) -and (Select-String -Path $log -Pattern "ws_port: 9876, discovery_port: 9877, autostart: available)" -SimpleMatch -Quiet)
+          $noPreviewInLog = (Test-Path $log) -and (-not (Select-String -Path $log -Pattern "PcRemote Preview" -SimpleMatch -Quiet)) -and (-not (Select-String -Path $log -Pattern "profile: preview" -SimpleMatch -Quiet))
+          $prodConfigExists = Test-Path "$prodDir\config.json"
+          $previewDirAbsent = -not (Test-Path $previewDir)
           $mediaBundled = -not (Select-String -Path $log -Pattern "install the media extra" -SimpleMatch -Quiet)
           if ($media -ne "active") { Write-Warning "media session control: $media" }
-          Write-Host "gui=$ok windowOpened=$windowOpened secondLaunchHandedOver=$handedOver stillUp=$stillUp console=$consoleOk real=$realOk media=$media"
-          if (-not ($ok -and $windowOpened -and $handedOver -and $stillUp -and $consoleOk -and $realOk -and $mediaBundled -and $media -ne "missing")) {
-            throw "PcRemote.exe smoke test failed"
+          Write-Host "gui=$ok previewPortClosed=$previewPortClosed discovery=$discoveryOk windowOpened=$windowOpened prodPortsAndAutostart=$prodPortsAndAutostart noPreviewInLog=$noPreviewInLog prodConfig=$prodConfigExists previewDirAbsent=$previewDirAbsent secondLaunchHandedOver=$handedOver stillUp=$stillUp console=$consoleOk real=$realOk media=$media"
+          if (-not ($ok -and $previewPortClosed -and $discoveryOk -and $windowOpened -and $prodPortsAndAutostart -and $noPreviewInLog -and $prodConfigExists -and $previewDirAbsent -and $handedOver -and $stillUp -and $consoleOk -and $realOk -and $mediaBundled -and $media -ne "missing")) {
+            throw "PcRemote.exe production smoke test failed"
           }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

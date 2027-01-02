@@ -1327,3 +1327,37 @@ def test_f16_tailscale_copy_placeholder_and_saved_while_off(root: Any) -> None:
     root.update()
     assert "Saved 100.84.0.17" in page.state.cget("text")
     assert "Allow remote access" in page.state.cget("text")
+
+
+def test_window_production_mode_ignores_preview_env_when_locked(
+    root: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pcremote import app_profile
+
+    def label_texts(widget: Any) -> list[str]:
+        found: list[str] = []
+        if isinstance(widget, ctk.CTkLabel):
+            found.append(str(widget.cget("text")))
+        for child in widget.winfo_children():
+            found.extend(label_texts(child))
+        return found
+
+    monkeypatch.setenv(app_profile.PREVIEW_ENV, "1")
+    monkeypatch.setattr(app_profile, "_LOCKED_PREVIEW", False)
+    win = window(root, ServerConfig(pin="0123"))
+    root.update()
+    assert root.title() == "PcRemote"
+    assert win.quit.cget("text") == "Quit PcRemote"
+    assert win.sw_start.cget("state") == "normal"
+    header_texts = label_texts(win.header)
+    assert "PcRemote" in header_texts
+    assert "PREVIEW" not in header_texts
+
+    monkeypatch.setattr(app_profile, "_LOCKED_PREVIEW", True)
+    win_preview = window(root, ServerConfig(pin="0123"), auto=False)
+    root.update()
+    assert root.title() == "PcRemote Preview"
+    assert win_preview.quit.cget("text") == "Quit Preview"
+    assert "PREVIEW" in label_texts(win_preview.header)
+    assert win_preview.sw_start.cget("state") == "disabled"
+    assert "Disabled in preview build" in win_preview.sw_start.detail.cget("text")

@@ -71,3 +71,15 @@ def test_write_version_info_contains_expected_pe_fields(tmp_path: Path) -> None:
         assert strings["FileVersion"] == "1.5.0"
         assert strings["ProductVersion"] == "1.5.0"
         assert parsed.toRaw()
+
+
+def test_backend_workflow_packages_production_entry_point_and_guards() -> None:
+    workflow = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "backend.yml"
+    text = workflow.read_text(encoding="utf-8")
+    assert "packaging/pcremote_exe.py" in text
+    assert "packaging/pcremote_preview_exe.py" not in text
+    assert "python packaging/make_version_info.py version_info.txt" in text
+    assert "make_version_info.py --preview" not in text
+    assert "PCREMOTE_PREVIEW" in text
+    assert "profile: production" in text
+    assert "ws_port: 9876, discovery_port: 9877, autostart: available" in text

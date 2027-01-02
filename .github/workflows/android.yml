@@ -150,19 +150,41 @@ jobs:
           ./gradlew "${ARGS[@]}"
           cp app/build/outputs/apk/release/app-release.apk PcRemote.apk
 
-      - name: Verify release APK signature
+      - name: Verify release APK signature and production identity
         if: steps.mode.outputs.is_release == 'true'
+        env:
+          VERSION_NAME: ${{ steps.mode.outputs.version_name }}
+          VERSION_CODE: ${{ steps.mode.outputs.version_code }}
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           APKSIGNER="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -n 1)"
-          if [[ -z "$APKSIGNER" ]]; then
-            echo "apksigner not found under ANDROID_HOME/build-tools" >&2
+          AAPT2="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -name aapt2 2>/dev/null | sort -V | tail -n 1)"
+          if [[ -z "$APKSIGNER" || -z "$AAPT2" ]]; then
+            echo "apksigner or aapt2 not found under ANDROID_HOME/build-tools" >&2
             exit 1
           fi
           CERT_OUT="$("$APKSIGNER" verify --verbose --print-certs PcRemote.apk)"
           echo "$CERT_OUT"
           if echo "$CERT_OUT" | grep -qi "CN=Android Debug"; then
             echo "Refusing to publish an APK signed with an Android Debug certificate." >&2
+            exit 1
+          fi
+          BADGING="$("$AAPT2" dump badging PcRemote.apk)"
+          echo "$BADGING" | grep -E "^(package:|application-label:|sdkVersion|targetSdkVersion)"
+          if ! echo "$BADGING" | grep -q "^package: name='com.pcremote.client' "; then
+            echo "Refusing to publish an APK whose package is not com.pcremote.client." >&2
+            exit 1
+          fi
+          if ! echo "$BADGING" | grep -q "^application-label:'PcRemote'$"; then
+            echo "Refusing to publish an APK whose application-label is not PcRemote." >&2
+            exit 1
+          fi
+          if [[ -n "$VERSION_NAME" ]] && ! echo "$BADGING" | grep -q "versionName='$VERSION_NAME'"; then
+            echo "APK versionName mismatch (expected $VERSION_NAME)." >&2
+            exit 1
+          fi
+          if [[ -n "$VERSION_CODE" ]] && ! echo "$BADGING" | grep -q "versionCode='$VERSION_CODE'"; then
+            echo "APK versionCode mismatch (expected $VERSION_CODE)." >&2
             exit 1
           fi
 

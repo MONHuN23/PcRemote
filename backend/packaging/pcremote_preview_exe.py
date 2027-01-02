@@ -14,9 +14,12 @@ import sys
 os.environ["PCREMOTE_PREVIEW"] = "1"
 
 import pcremote_exe  # noqa: E402
+from pcremote.app_profile import lock_profile  # noqa: E402
+
+lock_profile(preview=True)
 
 if __name__ == "__main__":
-    exit_code = pcremote_exe.launch()
+    exit_code = pcremote_exe.launch(preview=True)
     logging.shutdown()
     for stream in (sys.stdout, sys.stderr):
         try:

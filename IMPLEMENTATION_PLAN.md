@@ -6,6 +6,12 @@
 
 The [M8 work and remaining device checks](#m8) include the Controls, Apps and Windows panels. [M9](#m9) has the [window list](#m91), proposes individual window actions, a separate TCL input trial and [connection controls for one or two phones](#m96). Keep experiments separate from release checks.
 
+## Production release fix (`v1.5.3`) · 2 January 2027
+
+- [x] Audited published `v1.5.2` GitHub Release assets against `v1.5.1`: confirmed `v1.5.2` `PcRemote.apk` (`com.pcremote.client`, `105029`, `IS_PREVIEW=false`, persistent signer `a9bbbc84...`) had no preview leakage, while `v1.5.2` `PcRemote.exe` dynamically trusted `os.environ["PCREMOTE_PREVIEW"]` at runtime even when frozen and `win32_launcher.clean_environment()` leaked `PCREMOTE_PREVIEW` to child processes launched from `PcRemote-Preview.exe`.
+- [x] Locked production mode in `app_profile.py` (frozen builds default to production and ignore `PCREMOTE_PREVIEW` unless locked via `lock_profile(preview=True)`) and `packaging/pcremote_exe.py` (strips `PCREMOTE_PREVIEW` and locks `preview=False`), stripped `PCREMOTE_PREVIEW` in `win32_launcher.clean_environment()`, preserved explicit `packaging/pcremote_preview_exe.py` isolation, and added targeted regression tests plus Windows/Android CI release guards.
+- [ ] Pass local backend/Android gates, verify `dist\PcRemote.exe` runtime production checks on GitHub's `windows-latest` runner under `PCREMOTE_PREVIEW=1`, publish `v1.5.3` (`105039`), and verify all four uploaded release assets.
+
 ## Post-UX validation · 2 January 2027
 
 - [x] Preserved the completed Antigravity tree at `4ef01f0` on `codex/post-ux-validation`. [Issue record and before/after evidence](docs/post-ux-validation.md) · [progress checkpoint](docs/post-ux-progress.md).

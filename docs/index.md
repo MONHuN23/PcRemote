@@ -17,6 +17,7 @@
 | [Established feature refinement](feature-refinement.md) | Pointer timing, rejected gain changes, Jump routing, mixed-DPI windows and validation | Both |
 | [Post-audit feature validation](post-audit-validation.md) | Browser, installed apps, reconnect, power, Android updater, regression evidence and handoff | Both |
 | [Post-UX validation](post-ux-validation.md) · [Progress](post-ux-progress.md) | Favorites, display map and brightness, Browser shortcuts, Brave fullscreen, swipe dismissal and the isolated preview upgrade | Both |
+| [PcRemote v1.5.3 release notes](releases/v1.5.3.md) | Production-mode lock fix for `PcRemote.exe`, env-leak fix, and CI release guards | Both |
 | [PcRemote v1.5.2 release notes](releases/v1.5.2.md) | Production changes, upgrade instructions and known limits | Both |
 | [UX refinement & feature consolidation audit](ux-refinement-audit.md) · [Interactive mockup](mockups/pcremote-ux-refinement-interactive.html) | End-user UX/UI & consolidation audit (Android + Windows companion), annotated screenshots, Current/Proposed interactive prototype, and approval checklist | Both |
 | [M9 interactive prototype](mockups/pcremote-m9-interactive.html) · [Hungarian task prompts](m9-prompts.md) | [UI workflow](../IMPLEMENTATION_PLAN.md#m9) and one prompt per bundle. Open the HTML in a browser to exercise the prototype. | Both |

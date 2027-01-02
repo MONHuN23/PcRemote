@@ -13,6 +13,7 @@ from typing import Any
 from uuid import UUID
 
 from .app_match import STORE_APPS as STORE_APPS, belongs, is_frame
+from .app_profile import PREVIEW_ENV
 from .apps import PACKAGED, SOUND_SETTINGS, AppEntry
 from .win32_display import RECT
 from .win32_dll import system_dll
@@ -157,17 +158,19 @@ class Win32Desk:
 def clean_environment(environment: Mapping[str, str]) -> dict[str, str]:
     """Without what PcRemote.exe set for itself."""
     bundle = getattr(sys, "_MEIPASS", None)
-    if bundle is None:
-        return dict(environment)
-    inside = bundle.casefold()
+    inside = bundle.casefold() if bundle is not None else None
     result = {}
     for name, value in environment.items():
-        if name.upper().startswith(("_PYI", "_MEI")):
+        upper = name.upper()
+        if upper == PREVIEW_ENV:
             continue
-        if inside in value.casefold():
-            value = os.pathsep.join(part for part in value.split(os.pathsep) if inside not in part.casefold())
-            if not value:
+        if inside is not None:
+            if upper.startswith(("_PYI", "_MEI")):
                 continue
+            if inside in value.casefold():
+                value = os.pathsep.join(part for part in value.split(os.pathsep) if inside not in part.casefold())
+                if not value:
+                    continue
         result[name] = value
     return result
 
