@@ -218,11 +218,15 @@ While connected in the foreground, the app polls the PC for media state: every 1
 * **Icons (M8.9):** each app shows its program's own icon (`AppPictures.kt`, `AppIcon.kt`). The phone asks for a picture once per key, two at a time, and keeps it in memory. One that couldn't be asked for or didn't come is asked for again when it is needed again, three times at most (M9.1). Until it arrives, and with older PCs, a simple icon stands in. A green dot marks a running app.
 * **Destination display (M8.9, exact since M9.2):** the chosen display goes along with the launch, and the PC moves exactly the window it brought forward. The chooser is only there with **Manage individual windows** on and more than one display.
 * **The PC owns the list.** The phone gets a name and an icon for each approved app and sends back only its ID. There is no file picker and nothing to set up on the phone.
-* A favorite acts on the first tap. The **Apps** list asks before opening an app unless it is running. A running row only switches (`start: false`, [M9.2](#window-details-m92)); a favorite may also start the app.
+* On home Wi-Fi, an approved favorite with window access requests its current windows. One controllable window opens [details](#window-details-m92) directly. Several show the picker. Back retraces these pages to Controls. A complete empty result can launch a closed app. A stale running badge, cancellation, refusal or partial result cannot trigger a launch. Peers without window actions use the existing app route. The Apps list keeps its own launch and switch behavior.
 * Up to four favorites for each PC, saved by the PC's name (`AppSettings.favorites`), so home and Tailscale share them. One that this route doesn't offer is hidden and keeps its place; one that the PC removed is gone.
 * While the PC works on one, no other can be tapped. The result stands in the panel until the next tap.
 * **Lost answer:** after 15 s, or when the connection drops, the phone says that it can't tell. It asks only for the list (`apps_get`) and never sends the launch again.
 * A PC that doesn't allow it gets a page that says where to turn it on. A PC from before M8.6 shows nothing new.
+
+### Browser shortcuts
+
+Tap **More** on the touchpad with a supported browser focused. Back returns to the pad. Navigation row and overlay retain the three customizable buttons. Saved `PANEL` settings now show **More button only** alongside the usual Back and Forward. Turning browser controls off still hides them. Controls home has no duplicate browser entry.
 
 ### Power menu (M7.12)
 
@@ -238,7 +242,7 @@ While connected in the foreground, the app polls the PC for media state: every 1
 The same list opens on the pad and in the Media panel. Tapping a row makes it the controlled player and moves the cursor there. The frame button at its end also makes the video fullscreen, for tabs and since M7.11 for players too. `MediaUiState.jumpRows()` puts both kinds in one list.
 
 * Without a pin the PC follows the player on the cursor's display. A pinned player stays until it closes or **Auto** is tapped, which the list shows only while something is pinned. The Jump button goes to the pinned player, else to the automatic target.
-* **Browser tabs with sound** come from `list_tabs`, asked when the list opens (at most 4 s of "Looking for playing tabs…") and in the background when the players or their titles change, at least 10 s apart. Earlier tabs stay visible meanwhile. A media session whose title matches a listed tab is not shown twice. "Muted" means a tab muted in the browser. "Some tabs could not be checked." means that the PC may have missed one.
+* **Browser tabs with sound** come from `list_tabs` when the list opens or when players, titles or observed fullscreen state change. Automatic requests run in the foreground at least 10 s apart. The list waits up to 4 s. The latest answer replaces the old rows. Losing tab support clears them. A session matching a listed tab appears once. If fullscreen hides tabs, exit fullscreen to check again.
 * `RemoteViewModel.jumpToTab` drops a pin on another app, because the playback buttons should follow to the tab. After the PC's answer it asks for the media state once more after 0.4 s, when the browser has moved its session to that tab.
 * A PC without M7.9 gets the list with only the players.
 * If Windows cannot locate a player's window, make its tab visible and try again.
@@ -270,7 +274,7 @@ On connect `RemoteViewModel` sends `get_displays` once and keeps the reply in `U
 
 **Window recovery (M8.1):** **Window controls** at the end of the card opens the [Windows page](#windows-page-m89). Its **Move window left** / **right** are the same Win+Shift+arrow `key` messages as the pinnable shortcuts. **Previous app** (Alt+Tab) and both moves are in PC edit and Settings > Keyboard shortcuts; they are single taps, never repeat, and are not in the five defaults. They act on whatever window is in front on the PC, so no message claims where it went.
 
-**Cursor on the map (M8.9):** while the card is open the PC says where the cursor is, and an arrow moves on the map in real time (`DisplayMap.kt`). "Cursor here" and the selected card follow it, too.
+**Cursor on the map (M8.9).** Show map and Hide map work with one or more active displays. While the card is open the PC reports the cursor position and an arrow moves on the map in real time (`DisplayMap.kt`). "Cursor here" and the selected card follow it, too.
 
 For displays that support nicknames (M5.4), tap the row's pencil or long-press its rectangle on the map. Enter up to 32 characters and tap **Save** or the keyboard's **Done** action. **Use monitor name** clears the nickname. Nicknames appear on the card, map and locked-display chip. The row also shows the monitor's original name. The PC stores nicknames for all phones that connect. Older PCs leave the pencil hidden.
 

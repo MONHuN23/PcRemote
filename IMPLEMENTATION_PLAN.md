@@ -6,6 +6,13 @@
 
 The [M8 work and remaining device checks](#m8) include the Controls, Apps and Windows panels. [M9](#m9) has the [window list](#m91), proposes individual window actions, a separate TCL input trial and [connection controls for one or two phones](#m96). Keep experiments separate from release checks.
 
+## Post-UX validation · 2 January 2027
+
+- [x] Preserved the completed Antigravity tree at `4ef01f0` on `codex/post-ux-validation`. [Issue record and before/after evidence](docs/post-ux-validation.md) · [progress checkpoint](docs/post-ux-progress.md).
+- [x] Implemented and tested contextual Favorites, the single-display map, a guarded internal-panel brightness fallback, touchpad access to all Browser shortcuts, accurate fullscreen tab coverage and swipe reversal. Reused the existing panels, permissions and v1 messages.
+- [x] Passed the local Windows and Android gates with conditional skips. Verified the preview APK upgrade and GUI companion together on loopback. Updated isolated builds are in `dist/post-ux-preview/`, separate from the first preview.
+- [ ] Physical acceptance on the workplace panel and actual phone. Brave can hide background tabs from Windows during fullscreen. Recheck with the user's YouTube configuration. Merge and production release remain separate decisions.
+
 ## UX refinement & feature consolidation · 2 January 2027 (`feature/ux-refinement`)
 
 - [x] Synced with `origin/main` (`cf014ca`), preserved all local untracked files, verified current Android Robolectric renders (`2027-01-02`), captured fresh synthetic Windows companion screenshots (`480×800` main + sub-pages), traced all Android Compose and Windows CustomTkinter flows, and mathematically checked WCAG 2.1 contrast ratios.
@@ -14,7 +21,7 @@ The [M8 work and remaining device checks](#m8) include the Controls, Apps and Wi
 - [x] Implemented all approved UX refinements on branch `feature/ux-refinement`: Android `F-01`–`F-09`, `F-12`–`F-16`, `O-01`, `O-02`, `O-04`, `F-07*`, `F-13*`, and Windows `F-10`, `F-11`, `F-12`, `F-15`, `F-16`. Kept `O-03` explicitly unimplemented and isolated the experimental `F-06` split browser dock (`EXPERIMENTAL_SPLIT_BROWSER_DOCK` in `QuickControlsDock.kt`) for easy independent revert.
 - [x] Built isolated side-by-side preview artifacts in `dist/ux-refinement-preview/`: `PcRemote-Preview.apk` (`com.pcremote.client.preview`, label `PcRemote Preview`, default ports `9878`/`9879`, in-app updater disabled) and `PcRemote-Preview.exe` (isolated `%APPDATA%\PcRemote-Preview`, ports `9878`/`9879`, single-instance port `39878`, startup registry disabled).
 - [x] Automated & visual verification passed (2 January 2027): Backend `1,725` + `59` Windows-host/GUI/isolation tests passed (`0` failed); Android `605` unit/Compose tests passed (`0` failed, `lintDebug` clean); live Android Emulator (`Medium_Phone_API_37.0`) co-installed `com.pcremote.client` + `com.pcremote.client.preview` side-by-side and connected live to `PcRemote-Preview.exe --dry-run` on port `9878`; actual Android & Windows renders verified side-by-side against the interactive mockup.
-- [ ] **Awaiting user side-by-side evaluation & approval:** Compare production PcRemote against `PcRemote-Preview.apk` and `PcRemote-Preview.exe` in real daily use (especially experimental F-06 split dock, swipe-dismiss feel, O-04 fullscreen fallback, and physical-device ergonomics) before merging to `main`, tagging, or publishing a production release.
+- [x] User tested the initial preview on real hardware and liked the overall UX. Follow-up findings are tracked above. Keep the experimental F-06 dock and the approved prototype.
 
 ## Post-audit feature validation
 

@@ -1,0 +1,24 @@
+before [
+  [ false, 3.048403, false, 1072, 1235 ],
+  [ false, 3.058423, false, 1128, 1235 ]
+]
+Brave WinRT [('UXV-B', 'playing')]
+UIA 2 hidden False audible [('UXV-A', 'playing'), ('UXV-B', 'playing')]
+listed ['UXV-A', 'UXV-B'] complete True
+native [False, False]
+native [
+  [ false, 0.781679, false, 1072, 1235 ],
+  [ false, 0.81166, true, 1235, 1235 ]
+]
+Brave WinRT [('UXV-B', 'playing')]
+UIA 1 hidden True audible [('UXV-B', 'playing')]
+listed ['UXV-B'] complete False
+native [True, False]
+after [
+  [ false, 4.311929, false, 1072, 1235 ],
+  [ false, 4.341953, false, 1128, 1235 ]
+]
+Brave WinRT [('UXV-B', 'playing')]
+UIA 2 hidden False audible [('UXV-A', 'playing'), ('UXV-B', 'playing')]
+listed ['UXV-A', 'UXV-B'] complete True
+native [False, False]

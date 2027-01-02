@@ -25,6 +25,10 @@ class DisplayProvider(Protocol):
 
 ## Hardware brightness
 
+For an [embedded display connector](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ne-wingdi-displayconfig_video_output_technology) with no DXVA2 level, a full refresh can use local Windows PowerShell CIM on the display worker. It needs one active [brightness instance with supported levels](https://learn.microsoft.com/en-us/windows/win32/wmicoreprov/wmimonitorbrightness) and one [methods instance](https://learn.microsoft.com/en-us/windows/win32/wmicoreprov/wmimonitorbrightnessmethods) matching the complete CCD panel identity. A missing match, clone, timeout or failed check leaves brightness unavailable. No provider is selected by monitor order or model.
+
+Each WMI write rechecks the panel, rounds to a supported level, checks [WmiSetBrightness](https://learn.microsoft.com/en-us/windows/win32/wmicoreprov/wmisetbrightness-method-in-class-wmimonitorbrightnessmethods) and reads the result back. Failure drops the slider until a successful refresh. The fixed command has a two-second timeout. There is no test write, polling loop or power plan change. Preview and stable use the same provider logic.
+
 `win32_brightness.py` opens one physical monitor per unambiguous desktop using DXVA2, normalizes its native min/max range and releases the handle in a finally block. Clones, unsupported panels and failed probes have no slider. Listing refreshes levels. Focus and rename reuse cached levels: `list_displays(refresh_brightness=False)` never waits for a monitor. The native range is read once and reused for slider steps. A monitor whose read fails after 0.5 s or more is skipped for 60 s. Writes re-enumerate the requested ID and operate only on that panel. The server runs blocking calls on workers and keeps the latest pending value per display.
 
 ## Windows (`win32_display.py`, pure `ctypes`)

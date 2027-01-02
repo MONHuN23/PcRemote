@@ -644,7 +644,7 @@ Optional `clipboard_text: true` on `auth_ok` advertises one-shot transfer only f
    ```
 
    **5a. Browser tabs with sound (`media_tabs`)** *(M7.9; reply to `media_session` `list_tabs`)*
-   * `available`: `false` when the PC can't list tabs. `complete`: `false` when tabs may be missing: the time or size limit was reached, or a browser plays something that no visible tab matches. (Minimized and fullscreen windows hide their tab strip, so only their visible tab can be listed.)
+   * `available` is `false` when the PC can't list tabs. `complete` is `false` when a time or size limit was reached, a playing browser has no matching visible tab, or a fullscreen window exposes no tab strip even if the visible title matches. Only currently discoverable tabs are returned.
    * `tabs`: only tabs with sound, sorted by display, window and tab order: `id` (valid until the next list), `app`, `title`, `state` (`"playing"`, or `"muted"` = muted in the browser), `selected` (it is the visible tab of its window). `under_cursor: true` (omitted when `false`) = its window is on the display that holds the cursor. `display_id` and `display_name` are omitted when unknown. Paused videos and videos muted inside their own player make no sound, so they are not listed. The PC never sends or logs the names of silent tabs.
    ```json
    {
@@ -956,6 +956,8 @@ PcRemote/
 ---
 
 ## 10. Current Project Status
+
+**2 January 2027 — [Post-UX validation](docs/post-ux-validation.md).** Preserved Antigravity's preview in `4ef01f0`. Local changes on `codex/post-ux-validation` at `1e876dc` reuse v1 for contextual Favorites, the single-screen map, WMI fallback, browser access through More, Jump refresh on fullscreen transitions and reversible header swipes. [Checkpoint](docs/post-ux-progress.md) covers the preview upgrade and hardware limits. No merge or release.
 
 **2 January 2027 — [Post-audit feature validation](docs/post-audit-validation.md).** Browser probe failures refuse the shortcut. Picker icon reads run off Tk. Windows cancellation overrides late power results and Android preserves reboot waits. The updater guards foreground checks, dismissal, version consistency and cancellation through installer handoff. No v1 change. Local automated checks passed with conditional skips. See the [checkpoint](IMPLEMENTATION_PLAN.md#post-audit-feature-validation) for device checks and the separate release handoff.
 
