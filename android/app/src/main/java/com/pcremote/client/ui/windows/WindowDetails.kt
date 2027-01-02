@@ -20,6 +20,7 @@ import com.pcremote.client.ui.theme.*
 internal fun WindowDetails(
     picked: PickedWindow, canAct: Boolean, displays: DisplayUiState, hapticsEnabled: Boolean, onFront: () -> Unit,
     onMove: (DisplayInfo) -> Unit, onManage: (String, String) -> Unit,
+    onExitFullscreen: (() -> Unit)? = null,
 ) {
     val window = picked.window
     val haptic = LocalHapticFeedback.current
@@ -52,7 +53,17 @@ internal fun WindowDetails(
     val full = window.state == "fullscreen"
     val minimized = window.state == "minimized"
     val move = if (minimized) "restore_move" else "move"
-    if (full) Hint("Exit fullscreen on the PC to move or resize this window.", "window_full", WarningColor)
+    if (full) {
+        Hint("Exit fullscreen first to move or resize this window.", "window_full", WarningColor)
+        if (onExitFullscreen != null) {
+            OutlineButton(
+                label = "Exit fullscreen",
+                modifier = Modifier.fillMaxWidth().testTag("window_exit_fullscreen"),
+                enabled = ready,
+                icon = Glyphs.FullscreenExit,
+            ) { felt(); onExitFullscreen() }
+        }
+    }
     else if (others.isNotEmpty() && move in window.actions) {
         CategoryLabel(if (minimized) "Restore and move to" else "Move window to")
         Grid(others.size.coerceAtMost(3), others.map { display ->

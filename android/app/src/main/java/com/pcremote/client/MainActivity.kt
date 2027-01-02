@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -66,12 +67,12 @@ class MainActivity : ComponentActivity() {
             scope = transportScope,
             vpn = AndroidVpnAccess(applicationContext.getSystemService(ConnectivityManager::class.java)),
         )
-        val discoveryClient = UdpDiscoveryClient()
+        val discoveryClient = UdpDiscoveryClient(discoveryPort = BuildConfig.DEFAULT_DISCOVERY_PORT)
         RemoteViewModel.factory(
             transport = transport,
             settingsStore = settingsStore,
             discoveryClient = discoveryClient,
-            updateServices = androidUpdateServices(applicationContext),
+            updateServices = if (BuildConfig.IS_PREVIEW) null else androidUpdateServices(applicationContext),
         )
     }
 
@@ -243,7 +244,7 @@ class MainActivity : ComponentActivity() {
                                     cursor = { cursor.value },
                                     onClose = { viewModel.setDisplaySheetOpen(false) },
                                     modifier = Modifier.align(Alignment.BottomCenter),
-                                    onBack = if (uiState.fromControls) viewModel::openControls else null,
+                                    onBack = if (uiState.fromControls) viewModel::displaysBack else null,
                                     setup = uiState.displaySetup,
                                     onProfiles = { viewModel.openDisplayProfiles() },
                                 )
@@ -328,7 +329,12 @@ class MainActivity : ComponentActivity() {
                         }
 
                         if (!panel && !modal) notice?.let {
-                            Notice(it, Modifier.align(Alignment.TopCenter).padding(horizontal = 16.dp).padding(top = 72.dp))
+                            val place = if (uiState.power.menuOpen) {
+                                Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = 146.dp)
+                            } else {
+                                Modifier.align(Alignment.TopCenter).padding(horizontal = 16.dp).padding(top = 72.dp)
+                            }
+                            Notice(it, place.testTag("floating_notice"))
                         }
                     }
                 }

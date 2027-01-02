@@ -99,7 +99,7 @@ internal fun DisplaySheet(
         val short = maxHeight < 480.dp
         val several = state.displays.size > 1
         WorkPanel(Modifier.testTag("display_sheet"), notice = LocalNotice.current ?: error,
-            noticeTag = "display_result", header = {
+            noticeTag = "display_result", onClose = onClose, header = {
                 if (onBack != null) ActionTile("Back", Modifier.testTag("display_back"), Glyphs.ArrowLeft, flat = true, click = onBack)
                 Text("Displays", Modifier.weight(1f).semantics { heading() }, style = Title)
                 Close("display_close", onClose)
@@ -123,16 +123,30 @@ internal fun DisplaySheet(
             // Nobody knows what is on: no list to pick from until the PC can tell.
             if (note != null && state.note == DisplayChangeDetail.UNVERIFIED) return@WorkPanel
             if (message != null) {
-                if (connected && state.loading && state.supported) CircularProgressIndicator(Modifier.size(16.dp))
-                Hint(message, "display_message")
+                if (connected && state.loading && state.supported) {
+                    LoadingHint(message, "display_message")
+                } else {
+                    Hint(message, "display_message")
+                }
                 return@WorkPanel
             }
 
             var expanded by rememberSaveable(short) { mutableStateOf(!short) }
             val map = expanded && several
             if (setup.offered) OnThisPhone { ProfilesEntry(setup, onProfiles) }
-            Hint(if (map) "Tap a row to select. Tap the map to move the cursor." else "Tap a row to select. Jump moves the cursor.",
-                "display_helper_text")
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                Hint(
+                    if (map) "Tap a row to select. Tap the map to move the cursor."
+                    else "Tap a row to select. Jump moves the cursor.",
+                    "display_helper_text",
+                    modifier = Modifier.weight(1f),
+                )
+                if (several) OnThisPhone {
+                    LinkButton(if (expanded) "Hide map" else "Show map", Modifier.testTag("display_layout_toggle")) {
+                        expanded = !expanded
+                    }
+                }
+            }
             if (map) DisplayMap(
                 displays = state.displays,
                 selectedId = selectedId,
@@ -174,12 +188,7 @@ internal fun DisplaySheet(
                 if (onSwitch(action, id)) tick()
             }
             OnThisPhone {
-                Grid(2, buildList {
-                    if (several) add {
-                        LinkButton(if (expanded) "Hide layout" else "Show layout", it.testTag("display_layout_toggle")) { expanded = !expanded }
-                    }
-                    add { LinkButton("Window controls", it.testTag("display_windows"), click = onWindows) }
-                })
+                LinkButton("Window controls", Modifier.fillMaxWidth().testTag("display_windows"), click = onWindows)
             }
         }
     }

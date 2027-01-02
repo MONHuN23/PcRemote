@@ -381,9 +381,15 @@ fun TouchpadScreen(
                     else if (panelOpen && cards.open == null && stage == null && !busy) Text("Touchpad", Modifier.align(Alignment.Center)
                         .clearAndSetSemantics {}, color = PadLabel, style = Body)
 
-                    if (stage != null) PowerNotice(stage, if (!uiState.connectionState.isTrying) null else ({
-                        AttemptCard(uiState.connectionState, uiState.onRemote, onDisconnect)
-                    }), onReconnect)
+                    if (stage != null) PowerNotice(
+                        stage = stage,
+                        attempts = if (!uiState.connectionState.isTrying) null else ({
+                            AttemptCard(uiState.connectionState, uiState.onRemote, onDisconnect)
+                        }),
+                        onReconnect = onReconnect,
+                        connected = uiState.connectionState is ConnectionState.Connected,
+                        onSwitchPc = onOpenConnectionSheet,
+                    )
                     else if (noticed) ConnectionNotice(uiState, onReconnect, onDisconnect, onOpenConnectionSheet, onConnectToHost)
                     else if (busy) BusyNotice(brief = panelOpen, atTop = single && !uiState.isMediaSheetOpen) // the others lie over the pad there
 
@@ -392,16 +398,24 @@ fun TouchpadScreen(
                         if (single && playback != null) quickRow(inPad.widthIn(max = 560.dp))
                         else if (playback == null && !isDraggingVisual) lastButton(Modifier.align(Alignment.BottomEnd).padding(8.dp))
                     }
-                    if (overlay && !panelOpen && !isDraggingVisual && !busy && cards.open == null) {
+                    val overlayShown = overlay && !panelOpen && !isDraggingVisual && !busy && cards.open == null
+                    if (overlayShown) {
                         ButtonGroup(Modifier.align(Alignment.TopCenter).padding(8.dp).width(208.dp), 48.dp) {
-                            BrowserButtons(browser, uiState.browserRef, { if (reset(true)) onBrowser() }) {
+                            BrowserButtons(
+                                settings = browser,
+                                ref = uiState.browserRef,
+                                more = { if (reset(true)) onBrowser() },
+                                fallbackGlobal = !browser.automatic,
+                                sendKey = { (reset(true) && send(it)).also { sent -> tap(sent) } },
+                            ) {
                                 (reset(true) && send(it)).also { sent -> tap(sent) }
                             }
                         }
                     }
                     PadNotes(media.jumpedTo.takeIf { cards.open == null },
                         zoomed = uiState.zoomed && uiState.lastButton == LastButton.ZOOM && !panelOpen,
-                        bottom = if (single && playback != null && !panelOpen) 80.dp else 16.dp)
+                        bottom = if (single && playback != null && !panelOpen) 80.dp else 16.dp,
+                        browserOverlay = overlayShown)
                     if (cards.open != null && !LocalBlocked.current) {
                         // Anywhere else on the pad closes the card, and doesn't reach the PC.
                         Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { cards.close() } }
@@ -419,6 +433,7 @@ fun TouchpadScreen(
                         else VideoCard(
                             targeted = uiState.focusVideoForFullscreen || (media.multipleSources && media.canTargetFullscreen),
                             enabled = session != null, onClose = cards::close, modifier = place,
+                            fullscreen = media.videoFullscreen,
                         ) { tap(reset(true) && onVideoKey(it)) }
                     }
                 }
@@ -471,11 +486,11 @@ fun TouchpadScreen(
 
 /** What just happened on the PC, and what it still shows: over the pad, and never in the way of a touch. */
 @Composable
-private fun BoxScope.PadNotes(jumpedTo: String?, zoomed: Boolean, bottom: Dp) {
+private fun BoxScope.PadNotes(jumpedTo: String?, zoomed: Boolean, bottom: Dp, browserOverlay: Boolean = false) {
     if (jumpedTo != null) PadNote("Cursor moved to $jumpedTo", Glyphs.Jump, 40.dp,
         Modifier.align(Alignment.BottomCenter).padding(bottom = bottom).testTag("jump_note"))
     if (zoomed) PadNote("Zoomed in 2×", Glyphs.Zoom, 32.dp,
-        Modifier.align(Alignment.TopCenter).padding(top = 16.dp).testTag("zoom_note"))
+        Modifier.align(Alignment.TopCenter).padding(top = if (browserOverlay) 64.dp else 16.dp).testTag("zoom_note"))
 }
 
 @Composable

@@ -13,6 +13,7 @@ import customtkinter as ctk  # type: ignore[import-not-found, import-untyped, un
 
 from . import __version__
 from .app_icon import make_ui_icon
+from .app_profile import app_name, is_preview
 from .config import ServerConfig
 from .desktop import ServerStatus, SettingsActions, split_addresses
 from .gui_apps import AppsPage
@@ -35,8 +36,10 @@ LOGO_BG = "#1A3557"
 LOGO_BORDER = "#39699D"
 LOGO_ICON = "#8BC4FF"
 CONTROL = "#202735"
+ROW_HOVER = "#1C2332"
 BUTTON = "#273145"
-BORDER = "#30394B"
+DISABLED_TRACK = "#30394B"
+BORDER = "#596882"
 ACCENT = "#5CA9FF"
 ACCENT_HOVER = "#7DBBFF"
 TEXT = "#E6EAF2"
@@ -50,10 +53,10 @@ PRESSED = "#4898ED"
 WARNING = "#D8AD65"
 WARN_BG = "#24231F"
 WARN_TEXT = "#D6C5A8"
-QUIT_BORDER = "#49303C"
+QUIT_BORDER = "#7C485B"
 QUIT_HOVER = "#2A1820"
 QUIT_PRESS = "#3A1E28"
-SWITCH_OFF = "#343E50"
+SWITCH_OFF = "#596882"
 TONES = {"ok": "#4ADE80", "idle": ACCENT, "busy": WARNING, "bad": "#FB7185"}
 STATUS_SURFACES = {
     "ok": (CONNECTED_BG, CONNECTED_BORDER, CONNECTED_BADGE),
@@ -149,7 +152,7 @@ class PcRemoteWindow:
         self.f_eyebrow = ctk.CTkFont(fam, 10, "bold")
         self.f_pin = ctk.CTkFont(fam, 26, "bold")
 
-        root.title("PcRemote")
+        root.title(app_name())
         root.configure(fg_color=BG)
         root.resizable(True, True)
         root.grid_columnconfigure(0, weight=1)
@@ -158,7 +161,7 @@ class PcRemoteWindow:
 
         self.scroll = ctk.CTkScrollableFrame(root, width=1, height=1, fg_color=BG,
                                              corner_radius=0, border_width=0)
-        self.scroll._scrollbar.configure(width=12, button_color=BORDER, button_hover_color=EDGE)
+        self.scroll._scrollbar.configure(width=12, button_color=DISABLED_TRACK, button_hover_color=EDGE)
         self.scroll._scrollbar.grid_configure(padx=0)
         self.scroll.grid_columnconfigure(0, weight=1)
         self.body = _frame(self.scroll)
@@ -403,8 +406,12 @@ class PcRemoteWindow:
 
         self.general_eyebrow = self._eyebrow(settings, "GENERAL", gap=8)
         auto = self.actions.autostart
+        start_detail = (
+            "Disabled in preview build so production startup is untouched."
+            if is_preview() else "Unavailable on this system."
+        )
         self.sw_start = self._switch_row(
-            settings, "power", "Start with Windows", "Unavailable on this system.",
+            settings, "power", "Start with Windows", start_detail,
             auto is not None and auto.is_enabled(), self.actions.set_autostart)
         self._enable(self.sw_start, auto is not None)
         self.sw_focus = self._switch_row(
@@ -421,13 +428,12 @@ class PcRemoteWindow:
         self.phones = PhonesSwitch(self, settings)
         self.sw_clipboard = self._switch_row(
             settings, "paste", "Allow text transfer",
-            "Enable clipboard transfers between devices.",
+            "Unencrypted · requires PIN.",
             self.cfg.clipboard_enabled,
-            lambda value: self.actions.set_clipboard_enabled(value))
+            self._set_clipboard_enabled)
 
-        # Styled warning callout for unencrypted text transfer
+        # Styled warning callout for unencrypted text transfer (shown dynamically when enabled)
         self.transfer_warning = _frame(settings, fg_color=WARN_BG, corner_radius=7)
-        self.transfer_warning.pack(fill="x", pady=(7, 0))
         warn_row = _frame(self.transfer_warning)
         warn_row.pack(fill="x", padx=8, pady=7)
         self._icon_label(warn_row, "shield", WARNING, 15, 16, 16).pack(
@@ -435,13 +441,7 @@ class PcRemoteWindow:
         self.transfer_warning_label = self._line(
             warn_row, TRANSFER, self.f_small, inset=42, color=WARN_TEXT)
 
-        self.timer = TimerSwitch(self, settings)
-        self.profiles = ProfilesPage(self, settings)
-        self.apps = AppsPage(self, settings)
-        self.permissions = PermissionsPage(self, settings)
-        self.remote = RemotePage(self, settings)
-
-        # Info note: what a switch does to the current connection
+        # Info note belongs right under SECURITY & PRIVACY where it applies.
         self.restart_note = _frame(settings)
         self.restart_note.pack(fill="x", pady=(7, 0))
         self._icon_label(self.restart_note, "info", MUTED, 14, 15, 15).pack(
@@ -449,16 +449,26 @@ class PcRemoteWindow:
         self.restart_note_label = self._line(
             self.restart_note, RECONNECT_NOTE, self.f_small, inset=24, color=MUTED)
 
+        self._divider(settings, pady=(7, 0))
+        self.controls_eyebrow = self._eyebrow(settings, "PC CONTROLS & ACCESS", gap=8)
+        self.timer = TimerSwitch(self, settings)
+        self.profiles = ProfilesPage(self, settings)
+        self.apps = AppsPage(self, settings)
+        self.permissions = PermissionsPage(self, settings)
+        self.remote = RemotePage(self, settings)
+
     def _switch_row(self, parent: Any, icon_name: str, title: str, sub: str, value: bool,
                     apply: Callable[[bool], None]) -> Any:
-        row = _frame(parent)
-        row.pack(fill="x", pady=(6, 1))
-        icon_lbl = self._icon_label(row, icon_name, MUTED, 18, 20, 20)
+        row = _frame(parent, corner_radius=7)
+        row.pack(fill="x", pady=(5, 1))
+        inner = _frame(row)
+        inner.pack(fill="x", padx=4, pady=3)
+        icon_lbl = self._icon_label(inner, icon_name, MUTED, 18, 20, 20)
         icon_lbl.pack(side="left", padx=(0, 9))
 
         switch_value = tk.IntVar(master=row, value=int(value))
         sw = ctk.CTkSwitch(
-            row, text="", width=42, height=28, switch_width=40, switch_height=22,
+            inner, text="", width=42, height=28, switch_width=40, switch_height=22,
             border_width=2, button_length=0, border_color="transparent",
             progress_color=ACCENT, fg_color=SWITCH_OFF,
             button_color=ON_SELECTED if value else MUTED,
@@ -469,8 +479,8 @@ class PcRemoteWindow:
             enabled = sw.cget("state") != "disabled"
             on = bool(switch_value.get())
             if not enabled:
-                sw.configure(border_color="transparent", fg_color=BORDER,
-                             progress_color=BORDER, button_color=DISABLED)
+                sw.configure(border_color="transparent", fg_color=DISABLED_TRACK,
+                             progress_color=DISABLED_TRACK, button_color=DISABLED)
             elif on:
                 sw.configure(border_color="transparent", fg_color=SWITCH_OFF,
                              progress_color=ACCENT, button_color=ON_SELECTED)
@@ -483,11 +493,12 @@ class PcRemoteWindow:
         sw._text_label.grid_remove()
         sw._canvas.grid(columnspan=3)
 
-        texts = _frame(row)
+        texts = _frame(inner)
         texts.pack(fill="x", expand=True)
         sw.icon_label = icon_lbl
-        sw.title = self._line(texts, title, self.f_bold, inset=82)
-        sw.detail = self._line(texts, sub, gap=2, inset=82)
+        sw.title = self._line(texts, title, self.f_bold, inset=86)
+        sw.detail = self._line(texts, sub, gap=2, inset=86)
+        sw._row_frame = row
         if value:
             sw.select()
         sync_colors()
@@ -503,9 +514,21 @@ class PcRemoteWindow:
                     sw.select()
                 self._error(sw, f"Could not change {title}\n{exc}")
 
+        def click_row(_: Any = None) -> None:
+            if sw.cget("state") != "disabled":
+                sw.toggle()
+
+        def hover(active: bool) -> None:
+            if sw.cget("state") == "disabled":
+                row.configure(fg_color="transparent")
+            else:
+                row.configure(fg_color=ROW_HOVER if active else "transparent")
+
         sw.configure(command=toggled)
-        sw.title.bind("<Button-1>", lambda _: sw.toggle())
-        icon_lbl.bind("<Button-1>", lambda _: sw.toggle())
+        for target in (row, inner, texts, sw.title, sw.detail, icon_lbl):
+            target.bind("<Button-1>", click_row)
+            target.bind("<Enter>", lambda _: hover(True), add="+")
+            target.bind("<Leave>", lambda _: hover(False), add="+")
         sw._bg_canvas.bind("<Button-1>", sw.toggle)
         self._keyboard(sw, sw.toggle, row)
         return sw
@@ -539,7 +562,7 @@ class PcRemoteWindow:
 
         brand = _frame(self.header)
         brand.pack(side="left", fill="x", expand=True)
-        ctk.CTkLabel(brand, text="PcRemote", font=self.f_title, height=26,
+        ctk.CTkLabel(brand, text=app_name(), font=self.f_title, height=26,
                      text_color=TEXT, anchor="w").pack(anchor="w")
         ctk.CTkLabel(brand, text="Your PC, at your fingertips.", font=self.f_small,
                      height=14, text_color=MUTED, anchor="w").pack(anchor="w")
@@ -548,13 +571,16 @@ class PcRemoteWindow:
         tag.pack(side="right", padx=(8, 0))
         ctk.CTkLabel(tag, text=f"v{__version__}", font=self.f_small, text_color=MUTED,
                      height=14).pack(anchor="e")
+        if is_preview():
+            ctk.CTkLabel(tag, text="PREVIEW", font=self.f_eyebrow, text_color=ACCENT,
+                         height=14).pack(anchor="e", pady=(2, 0))
         if self.cfg.dry_run:
             ctk.CTkLabel(tag, text="DRY RUN", font=self.f_eyebrow, text_color=WARNING,
                          height=14).pack(anchor="e", pady=(2, 0))
 
         self.hide = self._button(self.footer, "Hide to tray", self._hide,
                                  primary=True, height=36, icon="chevdown")
-        self.quit = self._button(self.footer, "Quit PcRemote", self._quit,
+        self.quit = self._button(self.footer, "Quit Preview" if is_preview() else "Quit PcRemote", self._quit,
                                  outline_danger=True, width=132, height=36, icon="power")
         self.close_detail = ctk.CTkLabel(
             self.footer, text="", height=1, width=1,
@@ -567,7 +593,7 @@ class PcRemoteWindow:
         self._tray = available
         self.hide.configure(text="Hide to tray" if available else "Minimize")
         self.close_detail.configure(
-            text="Closing the window keeps PcRemote running."
+            text=f"Closing the window keeps {app_name()} running."
             if available else "Closing this window minimizes it to the taskbar.")
         if self.actions.autostart is not None:
             self.sw_start.detail.configure(
@@ -679,7 +705,7 @@ class PcRemoteWindow:
         widget._canvas.configure(takefocus=int(enabled))
         if isinstance(widget, ctk.CTkButton):
             base_fg = getattr(widget, "_base_fg", CONTROL)
-            widget.configure(fg_color=base_fg if enabled else BORDER)
+            widget.configure(fg_color=base_fg if enabled else DISABLED_TRACK)
             img = getattr(widget, "_enabled_image", None) if enabled else getattr(
                 widget, "_disabled_image", None)
             if img is not None:
@@ -687,9 +713,19 @@ class PcRemoteWindow:
         else:
             on = bool(widget.get())
             widget.title.configure(text_color=TEXT if enabled else DISABLED)
+            row_frame = getattr(widget, "_row_frame", None)
+            if row_frame is not None:
+                if not enabled:
+                    row_frame.configure(fg_color="transparent")
+                cursor = "hand2" if enabled else ""
+                for target in (row_frame, widget.title, widget.detail, widget.icon_label):
+                    try:
+                        target.configure(cursor=cursor)
+                    except tk.TclError:
+                        pass
             if not enabled:
-                widget.configure(fg_color=BORDER, border_color="transparent",
-                                 progress_color=BORDER, button_color=DISABLED)
+                widget.configure(fg_color=DISABLED_TRACK, border_color="transparent",
+                                 progress_color=DISABLED_TRACK, button_color=DISABLED)
             else:
                 widget.configure(
                     fg_color=SWITCH_OFF,
@@ -751,6 +787,23 @@ class PcRemoteWindow:
             return
         self._render_pin()
 
+    def _set_clipboard_enabled(self, enabled: bool) -> None:
+        self.actions.set_clipboard_enabled(enabled)
+        self._render_clipboard_notice()
+
+    def _render_clipboard_notice(self) -> None:
+        on = self.cfg.auth_enabled
+        active = on and self.cfg.clipboard_enabled
+        self.sw_clipboard.detail.configure(
+            text=("Enable clipboard transfers between devices." if active
+                  else "Unencrypted · requires PIN." if on
+                  else "Require PIN is off. Transfers are unavailable."))
+        if active:
+            if not self.transfer_warning.winfo_manager():
+                self.transfer_warning.pack(fill="x", pady=(7, 0), before=self.restart_note)
+        elif self.transfer_warning.winfo_manager():
+            self.transfer_warning.pack_forget()
+
     def _set_pin_required(self, enabled: bool) -> None:
         question = PIN_OFF_QUESTION + (PIN_OFF_TIMER if self.timer_card.timer is not None else "")
         if not enabled and not messagebox.askyesno(
@@ -773,9 +826,7 @@ class PcRemoteWindow:
             self.sw_clipboard.select()
         else:
             self.sw_clipboard.deselect()
-        self.sw_clipboard.detail.configure(
-            text="Enable clipboard transfers between devices." if on else
-            "Require PIN is off. Transfers are unavailable.")
+        self._render_clipboard_notice()
         self.phones.render()
         self.timer.render()
         self.apps.render()

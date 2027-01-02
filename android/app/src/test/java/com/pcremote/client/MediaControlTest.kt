@@ -57,7 +57,8 @@ class MediaControlTest {
         vm.openBrowser()
         assertTrue(vm.uiState.value.isControlsSheetOpen)
         vm.controlsBack()
-        assertEquals(com.pcremote.client.ui.controls.ControlsPage.HOME, vm.uiState.value.controlsPage)
+        // F-04: Browser shortcuts opened directly from the touchpad dock return straight to Touchpad.
+        assertFalse(vm.uiState.value.isControlsSheetOpen)
         transport.simulateServerMessage(MediaStateMessage(false, browserRef = "a".repeat(16)))
         runPending()
         assertFalse(vm.sendTransportMessage(back))

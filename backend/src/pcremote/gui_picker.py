@@ -20,6 +20,13 @@ if TYPE_CHECKING:
 PAGE = 6
 
 
+def format_picker_target(target: str) -> str:
+    """Show a human-readable label for Microsoft Store targets instead of raw shell URIs."""
+    if target.lower().startswith("shell:appsfolder\\"):
+        return "Microsoft Store app"
+    return target
+
+
 @lru_cache(maxsize=64)
 def thumbnail(item: Candidate) -> Image.Image | None:
     try:
@@ -48,11 +55,16 @@ class AppPicker:
         self.frame = gw._frame(window.scroll)
         page._top(self.frame, "Installed apps", page.close_picker)
         card = page._card(self.frame)
-        self.search = ctk.CTkEntry(card, placeholder_text="Search apps", height=36, font=window.f_body,
-                                  fg_color=gw.CONTROL, border_color=gw.BORDER, text_color=gw.TEXT)
-        self.search.pack(fill="x")
+        self.search_label = window._line(card, "Search installed apps", window.f_bold)
+        search_row = gw._frame(card)
+        search_row.pack(fill="x", pady=(6, 0))
+        window._icon_label(search_row, "search", gw.MUTED, 16, 20, 20).pack(side="left", padx=(0, 6))
+        self.search = ctk.CTkEntry(search_row, placeholder_text="Filter by app name…", height=36,
+                                   font=window.f_body, fg_color=gw.CONTROL, border_color=gw.BORDER,
+                                   text_color=gw.TEXT)
+        self.search.pack(side="left", fill="x", expand=True)
         self.search.bind("<KeyRelease>", self.filter)
-        window._line(card, "Select apps to save. Open Edit and enable Allow launch for each one you want on the phone.", gap=6)
+        window._line(card, "Select apps to save. New apps start off — toggle Allow directly on the Approved apps list.", gap=6)
         tools = gw._frame(card)
         tools.pack(fill="x", pady=(8, 0))
         self.save = window._button(tools, "Save (0)", self.commit, primary=True, width=94)
@@ -161,7 +173,7 @@ class AppPicker:
             if item.entry.target in self.selected:
                 button.select()
             self.buttons.append(button)
-            window._line(text, item.entry.target, inset=42)
+            window._line(text, format_picker_target(item.entry.target), inset=42)
             self._icons.append((item, icon))
         self.update_selection()
         window.wrap_lines()

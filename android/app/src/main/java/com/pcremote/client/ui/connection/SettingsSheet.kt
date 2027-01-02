@@ -117,7 +117,7 @@ fun SettingsSheetContent(
             SettingsPage.ALL -> Unit
             SettingsPage.SHORTCUTS -> {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), spaced) {
-                    ShortcutSettings(uiState.shortcuts, { onShortcutsChange(it); page = SettingsPage.ALL }) { page = SettingsPage.ALL }
+                    ShortcutSettings(uiState.shortcuts, onShortcutsChange)
                 }
                 return
             }
@@ -132,7 +132,7 @@ fun SettingsSheetContent(
                             onBrowserChange(settings.copy(placement = it))
                         }
                         if (settings.placement != BrowserPlacement.PANEL) {
-                            SwitchRow("Show automatically", "Off keeps the buttons visible but inactive outside the browser.",
+                            SwitchRow("Show automatically", "Off keeps global Back/Forward active outside browsers.",
                                 "browser_auto", settings.automatic) { onBrowserChange(settings.copy(automatic = it)) }
                             CategoryLabel("Quick shortcuts")
                             Text("Choose an existing shortcut to swap positions. More always comes last.", style = Detail)
@@ -168,6 +168,9 @@ fun SettingsSheetContent(
                 uiState.naturalScroll, change = onNaturalScrollChange)
             SwitchRow("Haptic feedback", "Vibrate for taps, drags and controls", "switch_haptics",
                 uiState.hapticsEnabled, change = onHapticsEnabledChange)
+            Entry("Quick buttons", uiState.lastButton.title, uiState.lastButton.icon, "btn_quick_buttons") { page = SettingsPage.QUICK_BUTTONS }
+            Entry("Browser controls", if (uiState.browser.enabled) uiState.browser.placement.label else "Off",
+                Glyphs.Browser, "browser_settings") { page = SettingsPage.BROWSER }
 
             Rule()
             CategoryLabel("Gestures")
@@ -200,11 +203,13 @@ fun SettingsSheetContent(
             } + " PC settings can limit this.", "popup_mode_description")
             Entry("Keyboard shortcuts", "${uiState.shortcuts.size} of ${KeyboardShortcut.LIMIT} pinned", Glyphs.Keyboard,
                 "btn_shortcuts") { page = SettingsPage.SHORTCUTS }
-            SwitchRow("Auto Enter", "", "switch_auto_enter", uiState.autoEnter, change = onAutoEnterChange)
-            SwitchRow("Live typing preview", "", "switch_live_preview", uiState.livePreview, change = onLivePreviewChange)
+            SwitchRow("Auto Enter", "Press Enter on PC after sending Smart text.", "switch_auto_enter",
+                uiState.autoEnter, change = onAutoEnterChange)
+            SwitchRow("Live typing preview", "Show recently typed text inside the Live bar.", "switch_live_preview",
+                uiState.livePreview, change = onLivePreviewChange)
 
             Rule()
-            CategoryLabel("Video and displays")
+            CategoryLabel("Media & video")
             val connected = uiState.connectionState is ConnectionState.Connected
             SwitchRow("Focus video for fullscreen", "Bring the selected video window forward.",
                 "focus_video_for_fullscreen", uiState.focusVideoForFullscreen, change = onFocusVideoForFullscreenChange)
@@ -212,23 +217,13 @@ fun SettingsSheetContent(
                 Hint("Targeting unavailable on this PC.", "focus_video_unavailable", WarningColor)
             }
             SelectField("Media volume", uiState.mediaVolumeTarget, MediaVolumeTarget.entries, {
-                if (it == MediaVolumeTarget.SYSTEM) "Whole PC" else "Application"
+                if (it == MediaVolumeTarget.SYSTEM) "Whole PC" else "Playing app"
             }, "media_volume_target", choose = onMediaVolumeChange)
-            if (connected && uiState.displays.supported) {
-                val displays = uiState.displays
-                Entry("Displays", displays.lockedDisplay?.let { "Cursor locked to ${it.label}" } ?: "${displays.displays.size} active",
-                    Glyphs.Displays, "btn_open_displays", click = onOpenDisplays)
-            }
-            Entry("Quick buttons", uiState.lastButton.title, uiState.lastButton.icon, "btn_quick_buttons") { page = SettingsPage.QUICK_BUTTONS }
 
-            Entry("Browser controls", if (uiState.browser.enabled) uiState.browser.placement.label else "Off",
-                Glyphs.Browser, "browser_settings") { page = SettingsPage.BROWSER }
-
+            Rule()
             CategoryLabel("Connection")
             Entry("Connect to PC", listOfNotNull(uiState.status, uiState.hostname).joinToString(" · "), Glyphs.Wifi, "btn_connect",
-                // On the way there the sheet has the progress and Cancel.
-                click = if (connected || uiState.connectionState.isTrying || uiState.currentHost == null) onSwitchPc else onReconnect)
-            if (uiState.currentHost != null) OutlineButton("Switch PC", Modifier.fillMaxWidth().testTag("btn_switch_pc"), click = onSwitchPc)
+                click = onSwitchPc)
 
             Rule()
             CategoryLabel("Updates")

@@ -436,13 +436,21 @@ class SleepTimerTest {
     }
 
     @Test
-    fun backGoesFromTheTimerToPowerToControlsAndOut() {
+    fun backFromTimerReturnsToOrigin() {
         ready()
+        // F-04: Opened from Header Power menu -> Back returns straight to Touchpad.
         vm.openTimer()
         assertTrue(state.isControlsSheetOpen)
         assertTrue("opening it asks the PC", sent.single() is TimerGetMessage)
-        val pages = List(2) { vm.controlsBack(); state.controlsPage }
-        assertEquals(listOf(ControlsPage.POWER, ControlsPage.HOME), pages)
+        vm.controlsBack()
+        assertFalse(state.isControlsSheetOpen)
+
+        // Opened from Controls HOME -> Back returns to Controls HOME, then closes.
+        vm.openControls()
+        vm.showControlsPage(ControlsPage.TIMER)
+        vm.controlsBack()
+        assertTrue(state.isControlsSheetOpen)
+        assertEquals(ControlsPage.HOME, state.controlsPage)
         vm.controlsBack()
         assertFalse(state.isControlsSheetOpen)
     }

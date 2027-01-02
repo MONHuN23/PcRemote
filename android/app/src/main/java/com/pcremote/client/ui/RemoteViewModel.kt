@@ -1,5 +1,6 @@
 package com.pcremote.client.ui
 
+import com.pcremote.client.BuildConfig
 import com.pcremote.client.data.KeyboardShortcut
 import com.pcremote.client.data.GesturePreferences
 import androidx.compose.ui.graphics.ImageBitmap
@@ -213,17 +214,20 @@ data class PowerUiState(
     fun closed(): PowerUiState = copy(menuOpen = false, asking = null)
 }
 
+/** Where Back from a top-level Controls sub-page returns (F-04). */
+enum class ControlsReturnTarget { HOME, TOUCHPAD, DISPLAYS }
+
 data class UiState(
     val connectionState: ConnectionState = ConnectionState.Disconnected,
     val currentHost: String? = null,
-    val currentPort: Int = ProtocolConstants.DEFAULT_WS_PORT,
+    val currentPort: Int = BuildConfig.DEFAULT_WS_PORT,
     /** [currentHost] is a Tailscale address, used through the VPN only. */
     val onRemote: Boolean = false,
     /** The address behind a remote [currentHost], once known. */
     val remoteIp: String? = null,
     /** The saved home network PC. */
     val localHost: String? = null,
-    val localPort: Int = ProtocolConstants.DEFAULT_WS_PORT,
+    val localPort: Int = BuildConfig.DEFAULT_WS_PORT,
     /** The PC paired over Tailscale. */
     val remote: RemoteEndpoint? = null,
     /** Every address the phone has saved: each can be forgotten, also offline. */
@@ -267,8 +271,14 @@ data class UiState(
     val controlsPage: ControlsPage = ControlsPage.HOME,
     /** From where the pages with some of the PC's windows were opened: Back goes there, one by one. */
     val controlsTrail: List<ControlsPage> = emptyList(),
+    /** Where Back from a direct-opened Controls sub-page returns (F-04). */
+    val controlsReturnTo: ControlsReturnTarget = ControlsReturnTarget.HOME,
     /** Displays or Settings was opened from Controls: Back returns there. */
     val fromControls: Boolean = false,
+    /** Which Controls page to restore when returning from Displays (HOME or WINDOWS). */
+    val displaysReturnPage: ControlsPage = ControlsPage.HOME,
+    /** True when Cinema/Desktop preset preview was opened from Controls (F-04). */
+    val profilePreviewFromControls: Boolean = false,
     val displays: DisplayUiState = DisplayUiState(),
     val displaySetup: DisplaySetupState = DisplaySetupState(),
     val power: PowerUiState = PowerUiState(),
@@ -492,8 +502,14 @@ class RemoteViewModel(
     fun openBrowser() {
         if (_uiState.value.displays.pendingRevertSeconds != null) return
         closePanels()
-        _uiState.update { it.copy(isControlsSheetOpen = true, controlsPage = ControlsPage.BROWSER,
-            controlsTrail = emptyList()) }
+        _uiState.update {
+            it.copy(
+                isControlsSheetOpen = true,
+                controlsPage = ControlsPage.BROWSER,
+                controlsTrail = emptyList(),
+                controlsReturnTo = ControlsReturnTarget.TOUCHPAD,
+            )
+        }
     }
 
     fun setLastButton(button: LastButton) {
@@ -1089,7 +1105,7 @@ class RemoteViewModel(
     /** [host] decides the route: Tailscale addresses go through the VPN only, all others through the home network. */
     fun connectToHost(
         host: String,
-        port: Int = ProtocolConstants.DEFAULT_WS_PORT,
+        port: Int = BuildConfig.DEFAULT_WS_PORT,
         pin: String? = null,
     ) {
         val remote = isRemoteAddress(host)
@@ -1185,7 +1201,7 @@ class RemoteViewModel(
         restoreMediaSessionId = null
         reportedDisplays = emptyList()
         _uiState.update {
-            it.withoutPc().copy(currentHost = null, currentPort = ProtocolConstants.DEFAULT_WS_PORT, onRemote = false,
+            it.withoutPc().copy(currentHost = null, currentPort = BuildConfig.DEFAULT_WS_PORT, onRemote = false,
                 remoteIp = null, errorMessage = null, movedHost = null)
         }
     }
@@ -1205,7 +1221,8 @@ class RemoteViewModel(
     private fun UiState.withoutPc() = copy(browserRef = "", media = MediaUiState(), displays = DisplayUiState(),
         displaySetup = DisplaySetupState(), power = PowerUiState(), timer = TimerUiState(), apps = AppsUiState(),
         isKeyboardSheetOpen = false, isMediaSheetOpen = false, isDisplaySheetOpen = false, isControlsSheetOpen = false,
-        fromControls = false, clipboardAvailable = false)
+        controlsReturnTo = ControlsReturnTarget.HOME, fromControls = false, displaysReturnPage = ControlsPage.HOME,
+        profilePreviewFromControls = false, clipboardAvailable = false)
 
     fun submitPin(pin: String) {
         val cleanPin = pin.trim()
@@ -1336,7 +1353,8 @@ class RemoteViewModel(
         if (_uiState.value.displays.pendingRevertSeconds != null) return
         closePanels()
         _uiState.update {
-            it.copy(isControlsSheetOpen = true, controlsPage = ControlsPage.HOME, controlsTrail = emptyList(), isSettingsSheetOpen = false,
+            it.copy(isControlsSheetOpen = true, controlsPage = ControlsPage.HOME, controlsTrail = emptyList(),
+                controlsReturnTo = ControlsReturnTarget.HOME, isSettingsSheetOpen = false,
                 isConnectionSheetOpen = false, power = it.power.closed())
         }
         appsLink.shown() // the favorites are on the first page
@@ -1346,29 +1364,37 @@ class RemoteViewModel(
 
     fun closeControls() {
         leaveContext()
-        _uiState.update { it.copy(isControlsSheetOpen = false, fromControls = false) }
+        _uiState.update {
+            it.copy(isControlsSheetOpen = false, controlsReturnTo = ControlsReturnTarget.HOME,
+                fromControls = false, profilePreviewFromControls = false)
+        }
     }
 
     fun showControlsPage(page: ControlsPage) {
         leaveContext()
-        _uiState.update { it.copy(controlsPage = page, controlsTrail = emptyList()) }
+        _uiState.update {
+            it.copy(
+                controlsPage = page,
+                controlsTrail = emptyList(),
+                controlsReturnTo = if (page == ControlsPage.HOME) ControlsReturnTarget.HOME else it.controlsReturnTo,
+            )
+        }
         if (page == ControlsPage.TIMER) timerLink.opened()
         if (page == ControlsPage.APPS) appsLink.shown()
     }
 
-    /** One page up; from the first one out of the panel. */
+    /** One page up; from the first one out of the panel or back to the originating panel (F-04). */
     fun controlsBack() {
         val state = _uiState.value
-        val power = (state.connectionState as? ConnectionState.Connected)?.power.orEmpty()
         when {
             state.controlsPage == ControlsPage.HOME -> closeControls()
-            state.controlsPage == ControlsPage.TIMER && power.isNotEmpty() && state.power.stage == null ->
-                showControlsPage(ControlsPage.POWER)
             state.controlsPage == ControlsPage.FAVORITES -> showControlsPage(ControlsPage.APPS)
             state.controlsTrail.isNotEmpty() -> {
                 leaveContext()
                 _uiState.update { it.copy(controlsPage = state.controlsTrail.last(), controlsTrail = state.controlsTrail.dropLast(1)) }
             }
+            state.controlsReturnTo == ControlsReturnTarget.TOUCHPAD -> closeControls()
+            state.controlsReturnTo == ControlsReturnTarget.DISPLAYS -> setDisplaySheetOpen(true)
             else -> showControlsPage(ControlsPage.HOME)
         }
     }
@@ -1476,10 +1502,13 @@ class RemoteViewModel(
 
     // -- sleep timer ---------------------------------------------------------------------
 
-    /** From the Power menu. */
+    /** From the Power menu (F-04: Back returns straight to Touchpad). */
     fun openTimer() {
         openControls()
-        if (_uiState.value.isControlsSheetOpen) showControlsPage(ControlsPage.TIMER)
+        if (_uiState.value.isControlsSheetOpen) {
+            showControlsPage(ControlsPage.TIMER)
+            _uiState.update { it.copy(controlsReturnTo = ControlsReturnTarget.TOUCHPAD) }
+        }
     }
 
     fun refreshTimer() = timerLink.opened()
@@ -1513,23 +1542,40 @@ class RemoteViewModel(
     }
 
     fun openDisplaysFromControls() {
+        val originPage = if (_uiState.value.isControlsSheetOpen && _uiState.value.controlsPage == ControlsPage.WINDOWS) {
+            ControlsPage.WINDOWS
+        } else {
+            ControlsPage.HOME
+        }
         setDisplaySheetOpen(true)
-        _uiState.update { it.copy(fromControls = it.isDisplaySheetOpen) }
+        _uiState.update {
+            it.copy(
+                fromControls = it.isDisplaySheetOpen,
+                displaysReturnPage = originPage,
+                profilePreviewFromControls = false,
+            )
+        }
     }
 
     /** Back to the desk: shows the saved Desktop profile, which the user then tries. */
     fun openDesktopFromControls() = openProfileFromControls(DisplayProfile.DESKTOP)
 
-    /** Shows what a profile would do. Nothing changes before the user tries it. */
+    /** Shows what a profile would do. Nothing changes before the user tries it (F-04: cancel returns to Controls). */
     fun openProfileFromControls(id: String) {
         openDisplaysFromControls()
         openDisplayProfiles(id)
+        if (_uiState.value.isDisplaySheetOpen) {
+            _uiState.update { it.copy(profilePreviewFromControls = true) }
+        }
     }
 
-    /** From the Displays panel. */
+    /** From the Displays panel (F-04: Back returns to Displays). */
     fun openWindows() {
         openControls()
-        if (_uiState.value.isControlsSheetOpen) showControlsPage(ControlsPage.WINDOWS)
+        if (_uiState.value.isControlsSheetOpen) {
+            showControlsPage(ControlsPage.WINDOWS)
+            _uiState.update { it.copy(controlsReturnTo = ControlsReturnTarget.DISPLAYS) }
+        }
     }
 
     fun openSettingsFromControls() {
@@ -1908,6 +1954,8 @@ class RemoteViewModel(
                 isMediaSheetOpen = it.isMediaSheetOpen && !open,
                 isControlsSheetOpen = it.isControlsSheetOpen && !open,
                 fromControls = false,
+                displaysReturnPage = ControlsPage.HOME,
+                profilePreviewFromControls = false,
                 power = it.power.closed(),
                 displaySetup = it.displaySetup.copy(page = DisplayPage.DISPLAYS, preview = null),
                 displays = if (open) {
@@ -2022,6 +2070,7 @@ class RemoteViewModel(
         lateAnswer = false
         _uiState.update {
             it.copy(
+                profilePreviewFromControls = false,
                 displaySetup = it.displaySetup.copy(preview = null),
                 displays = it.displays.copy(switching = action, lastResult = null, lastDetail = null,
                     newDefaultFor = setup.profiles.find { p -> primary != null && p.id == id }?.name),
@@ -2043,17 +2092,35 @@ class RemoteViewModel(
         if (!state.displaySetup.ready && !state.displaySetup.loading) displaySetupLink.refresh()
     }
 
-    /** null closes the preview. */
-    fun previewProfile(id: String?) =
-        _uiState.update { it.copy(displaySetup = it.displaySetup.copy(preview = id)) }
+    /** null closes the preview; if opened from Controls → Presets, returns straight to Controls (F-04). */
+    fun previewProfile(id: String?) {
+        if (id == null && _uiState.value.profilePreviewFromControls) {
+            openControls()
+            return
+        }
+        _uiState.update {
+            it.copy(
+                profilePreviewFromControls = if (id == null) false else it.profilePreviewFromControls,
+                displaySetup = it.displaySetup.copy(preview = id),
+            )
+        }
+    }
 
-    /** One page up; from the first one back to where the panel was opened. */
+    /** One page up; from the first one back to where the panel was opened (F-04). */
     fun displaysBack() {
         val state = _uiState.value
         when {
+            state.displaySetup.page == DisplayPage.PROFILES && state.profilePreviewFromControls ->
+                openControls()
             state.displaySetup.page == DisplayPage.PROFILES ->
                 _uiState.update { it.copy(displaySetup = it.displaySetup.copy(page = DisplayPage.DISPLAYS, preview = null)) }
-            state.fromControls -> openControls()
+            state.fromControls -> {
+                val targetPage = state.displaysReturnPage
+                openControls()
+                if (targetPage != ControlsPage.HOME && _uiState.value.isControlsSheetOpen) {
+                    showControlsPage(targetPage)
+                }
+            }
             else -> setDisplaySheetOpen(false)
         }
     }
@@ -2229,7 +2296,8 @@ class RemoteViewModel(
         noteKeyboardClosedByUser(_uiState.value.isKeyboardSheetOpen, false)
         _uiState.update {
             it.copy(isKeyboardSheetOpen = false, isMediaSheetOpen = false, isDisplaySheetOpen = false,
-                isControlsSheetOpen = false, fromControls = false)
+                isControlsSheetOpen = false, controlsReturnTo = ControlsReturnTarget.HOME,
+                fromControls = false, displaysReturnPage = ControlsPage.HOME, profilePreviewFromControls = false)
         }
     }
 

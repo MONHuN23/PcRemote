@@ -26,32 +26,37 @@ class ShortcutSettingsTest {
     @get:Rule val rule = createComposeRule()
 
     @Test
-    fun orderedDraftRejectsSixthAndSavesEmpty() {
+    fun orderedShortcutsRejectSixthAndSaveImmediately() {
         val saved = mutableListOf<List<KeyboardShortcut>>()
-        var cancelled = false
         rule.setContent {
+            var current by remember { mutableStateOf(KeyboardShortcut.defaults) }
             PcRemoteTheme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    ShortcutSettings(KeyboardShortcut.defaults, { saved += it }, { cancelled = true })
+                    ShortcutSettings(current) { next ->
+                        current = next
+                        saved += next
+                    }
                 }
             }
         }
         fun button(label: String) = rule.onNodeWithContentDescription(label).performScrollTo()
+        rule.onNodeWithTag("shortcuts_save").assertDoesNotExist()
+        rule.onNodeWithTag("shortcuts_cancel").assertDoesNotExist()
         button("Move Left arrow up").assertIsNotEnabled()
         button("Move Esc down").assertIsNotEnabled()
         button("Add Up arrow").assertIsNotEnabled()
         button("Move Right arrow up").performClick()
+        assertEquals(1, saved.size)
+        assertEquals(KeyboardShortcut.RIGHT, saved.last().first())
         button("Remove Copy").performClick()
+        assertFalse(KeyboardShortcut.COPY in saved.last())
         button("Add Copy").performClick()
+        assertEquals(KeyboardShortcut.COPY, saved.last().last())
         button("Move Copy down").assertIsNotEnabled()
         rule.onNodeWithText("Restore defaults").performScrollTo().performClick()
+        assertEquals(KeyboardShortcut.defaults, saved.last())
         for (shortcut in KeyboardShortcut.defaults) button("Remove ${shortcut.spokenLabel}").performClick()
         rule.onNodeWithText("Only PC edit will appear.").assertExists()
-        assertTrue(saved.isEmpty())
-        rule.onNodeWithText("Save").performClick()
-        assertEquals(listOf(emptyList<KeyboardShortcut>()), saved)
-        rule.onNodeWithText("Cancel").performClick()
-        assertTrue(cancelled)
-        assertEquals(1, saved.size)
+        assertEquals(emptyList<KeyboardShortcut>(), saved.last())
     }
 }

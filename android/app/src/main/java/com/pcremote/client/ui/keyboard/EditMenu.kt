@@ -107,7 +107,7 @@ internal fun PcEditPanel(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "PC Edit",
+                        text = "PC edit",
                         color = TextPrimary,
                         style = Title.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold),
                     )

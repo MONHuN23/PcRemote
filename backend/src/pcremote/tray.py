@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .app_icon import make_icon
+from .app_profile import app_name, tray_name
 
 log = logging.getLogger("pcremote.tray")
 
@@ -51,9 +52,10 @@ def start_tray(
         text = status_text() if status_text else ("Connected" if is_connected() else "Waiting")
         return f"Status: {text}"
 
+    label = app_name()
     items = []
     if on_open is not None:
-        items.append(pystray.MenuItem("Open PcRemote", lambda _i, _it: on_open(), default=True))
+        items.append(pystray.MenuItem(f"Open {label}", lambda _i, _it: on_open(), default=True))
         items.append(pystray.Menu.SEPARATOR)
     items += [
         pystray.MenuItem(f"PC: {hostname}", None, enabled=False),
@@ -71,7 +73,7 @@ def start_tray(
         ]
     items.append(pystray.MenuItem("Quit", quit_clicked))
     try:
-        icon = pystray.Icon("pcremote", image, "PcRemote", pystray.Menu(*items))
+        icon = pystray.Icon(tray_name(), image, label, pystray.Menu(*items))
         icon.run_detached()
     except Exception as exc:  # no display / unsupported backend
         log.warning("tray unavailable (%s); continuing without it", exc)

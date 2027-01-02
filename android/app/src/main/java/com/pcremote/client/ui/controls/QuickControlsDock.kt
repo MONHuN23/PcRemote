@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -23,6 +24,14 @@ import com.pcremote.client.protocol.MediaMessage
 import com.pcremote.client.protocol.ScrollMessage
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.theme.*
+
+/**
+ * Experimental F-06 preview arrangement: splits the dock navigation row into a fixed left
+ * navigation/browser group and a fixed right scroll group so Scroll Up/Down never shift when
+ * browser focus changes. Flip to `false` to restore the classic single-pill navigation row
+ * without affecting the global Back/Forward fallback fix or any other UX refinement.
+ */
+internal const val EXPERIMENTAL_SPLIT_BROWSER_DOCK = true
 
 /** Back, Forward and scrolling, then the PC's volume and the keyboard. */
 @Composable
@@ -57,23 +66,10 @@ fun QuickControlsDock(
     val live = connected && !blocked
     val height = if (single) 48.dp else 52.dp
     val move: @Composable (Modifier) -> Unit = { group ->
-        ButtonGroup(group, height) {
-            if (browser != null && !overlay && live) {
-                BrowserButtons(browser, browserRef, onBrowser) { send(it) }
-            } else if (!overlay) {
-                GroupButton("Back", Glyphs.ArrowLeft, Modifier.weight(1f).testTag("btn_back"), live) {
-                    send(KeyMessage("browser_back"))
-                }
-                GroupButton("Forward", Glyphs.ArrowRight, Modifier.weight(1f).testTag("btn_forward"), live) {
-                    send(KeyMessage("browser_forward"))
-                }
-            }
-            GroupButton("Scroll up", Glyphs.ArrowUp, Modifier.weight(1f).testTag("btn_scroll_up"), live, repeat = true) {
-                send(ScrollMessage(0f, 1f))
-            }
-            GroupButton("Scroll down", Glyphs.ArrowDown, Modifier.weight(1f).testTag("btn_scroll_down"), live, repeat = true) {
-                send(ScrollMessage(0f, -1f))
-            }
+        if (EXPERIMENTAL_SPLIT_BROWSER_DOCK) {
+            SplitNavigationRow(group, height, browser, browserRef, overlay, live, onBrowser, ::send)
+        } else {
+            ClassicNavigationRow(group, height, browser, browserRef, overlay, live, onBrowser, ::send)
         }
     }
     val volume: @Composable (Modifier) -> Unit = { group ->
@@ -100,7 +96,8 @@ fun QuickControlsDock(
                     Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                     Arrangement.spacedBy(8.dp),
                 ) {
-                    move(Modifier.weight(if (browser != null && !overlay) 6f else 4f))
+                    val moveWeight = if (EXPERIMENTAL_SPLIT_BROWSER_DOCK || browser == null || overlay) 4f else 6f
+                    move(Modifier.weight(moveWeight))
                     volume(Modifier.weight(3f))
                     keyboard(Modifier.weight(1f))
                 } else Column(
@@ -115,5 +112,86 @@ fun QuickControlsDock(
                 }
             }
         }
+    }
+}
+
+/**
+ * Isolated F-06 experimental split dock row: keeps [Scroll up | Scroll down] anchored in the fixed
+ * right half regardless of whether browser controls are active in the left half.
+ */
+@Composable
+private fun SplitNavigationRow(
+    modifier: Modifier,
+    height: Dp,
+    browser: BrowserSettings?,
+    browserRef: String,
+    overlay: Boolean,
+    live: Boolean,
+    onBrowser: () -> Unit,
+    send: (ClientMessage) -> Boolean,
+) {
+    if (overlay) {
+        ButtonGroup(modifier.testTag("dock_scroll_group"), height) {
+            ScrollGroupButtons(live, send)
+        }
+        return
+    }
+    Row(modifier.testTag("dock_split_row"), Arrangement.spacedBy(8.dp)) {
+        ButtonGroup(Modifier.weight(1f).testTag("dock_nav_group"), height) {
+            if (browser != null && live) {
+                BrowserButtons(browser, browserRef, onBrowser, fallbackGlobal = !browser.automatic, sendKey = send) {
+                    send(it)
+                }
+            } else {
+                GlobalNavButtons(live, send)
+            }
+        }
+        ButtonGroup(Modifier.weight(1f).testTag("dock_scroll_group"), height) {
+            ScrollGroupButtons(live, send)
+        }
+    }
+}
+
+/** Classic single-pill navigation row (retained for instant F-06 experimental revert if needed). */
+@Composable
+private fun ClassicNavigationRow(
+    modifier: Modifier,
+    height: Dp,
+    browser: BrowserSettings?,
+    browserRef: String,
+    overlay: Boolean,
+    live: Boolean,
+    onBrowser: () -> Unit,
+    send: (ClientMessage) -> Boolean,
+) {
+    ButtonGroup(modifier, height) {
+        if (browser != null && !overlay && live) {
+            BrowserButtons(browser, browserRef, onBrowser, fallbackGlobal = !browser.automatic, sendKey = send) {
+                send(it)
+            }
+        } else if (!overlay) {
+            GlobalNavButtons(live, send)
+        }
+        ScrollGroupButtons(live, send)
+    }
+}
+
+@Composable
+private fun RowScope.GlobalNavButtons(live: Boolean, send: (ClientMessage) -> Boolean) {
+    GroupButton("Back", Glyphs.ArrowLeft, Modifier.weight(1f).testTag("btn_back"), live) {
+        send(KeyMessage("browser_back"))
+    }
+    GroupButton("Forward", Glyphs.ArrowRight, Modifier.weight(1f).testTag("btn_forward"), live) {
+        send(KeyMessage("browser_forward"))
+    }
+}
+
+@Composable
+private fun RowScope.ScrollGroupButtons(live: Boolean, send: (ClientMessage) -> Boolean) {
+    GroupButton("Scroll up", Glyphs.ArrowUp, Modifier.weight(1f).testTag("btn_scroll_up"), live, repeat = true) {
+        send(ScrollMessage(0f, 1f))
+    }
+    GroupButton("Scroll down", Glyphs.ArrowDown, Modifier.weight(1f).testTag("btn_scroll_down"), live, repeat = true) {
+        send(ScrollMessage(0f, -1f))
     }
 }

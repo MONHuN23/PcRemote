@@ -76,7 +76,18 @@ class PowerScreenTest {
         for (stage in PowerStage.entries) {
             set(PowerUiState(stage = stage, hostname = "DESKTOP-EJ70I1V"),
                 if (stage == PowerStage.OFF) ConnectionState.Unreachable else base.connectionState)
-            rule.onNodeWithTag("power_reconnect").performScrollTo().assertIsDisplayed()
+            // F-05: Connected live states show calm status/progress instead of a futile Reconnect button.
+            when (stage) {
+                PowerStage.LOCKED -> {
+                    rule.onNodeWithTag("power_locked_status").performScrollTo().assertIsDisplayed()
+                    rule.onNodeWithTag("power_reconnect").assertDoesNotExist()
+                }
+                PowerStage.GOING_TO_SLEEP, PowerStage.SHUTTING_DOWN -> {
+                    rule.onNodeWithTag("power_transition_status").performScrollTo().assertIsDisplayed()
+                    rule.onNodeWithTag("power_reconnect").assertDoesNotExist()
+                }
+                else -> rule.onNodeWithTag("power_reconnect").performScrollTo().assertIsDisplayed()
+            }
             rule.runOnIdle { rule.activity.saveScreenshot("power-${stage.name.lowercase()}$size") }
         }
         set(PowerUiState(stage = PowerStage.RESTARTING), ConnectionState.RestartWaiting)
@@ -149,8 +160,10 @@ class PowerScreenTest {
         for (tag in listOf("btn_back", "btn_scroll_up", "btn_mute", "btn_keyboard")) rule.onNodeWithTag(tag).assertIsNotEnabled()
         for (tag in listOf("btn_power", "btn_displays", "quick_playback", "double_click")) rule.onNodeWithTag(tag).assertDoesNotExist()
         rule.onNodeWithTag("connection_status_badge").assertContentDescriptionEquals("Locked, DESKTOP-EJ70I1V")
-        rule.onNodeWithTag("power_reconnect").performClick()
-        assertEquals(listOf("reconnect"), calls.filter { it != "keyboard" })
+        // F-05: Locked PC stays connected; no futile Reconnect button, calm status + Switch PC shown.
+        rule.onNodeWithTag("power_reconnect").assertDoesNotExist()
+        rule.onNodeWithTag("power_locked_status").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("power_switch_pc").performScrollTo().assertIsDisplayed()
         assertTrue(sent.isEmpty())
         set(PowerUiState())
         rule.onNodeWithTag("btn_keyboard").assertIsEnabled()

@@ -1,8 +1,8 @@
 package com.pcremote.client.data
 
+import com.pcremote.client.BuildConfig
 import com.pcremote.client.data.transport.isRemoteAddress
 import com.pcremote.client.data.transport.remoteHostOrNull
-import com.pcremote.client.protocol.ProtocolConstants
 
 /** An address this phone has saved. One PC can have two: at home and over Tailscale, each with its own PIN. */
 data class SavedPc(
@@ -41,7 +41,7 @@ fun AppSettings.without(host: String, port: Int): AppSettings {
     val gone = savedPcs().filter { it.isAt(at, port) }
     if (gone.isEmpty()) return this
     val kept = if (first()?.isAt(at, port) == true) copy(lastHost = null, lastHostname = null, savedPin = null,
-        lastPort = ProtocolConstants.DEFAULT_WS_PORT) else this
+        lastPort = BuildConfig.DEFAULT_WS_PORT) else this
     return (if (second()?.isAt(at, port) == true) kept.copy(remote = null, useRemote = false) else kept)
         .copy(favorites = favorites - gone.filter { it.takesFavorites }.map { it.name }.toSet())
 }

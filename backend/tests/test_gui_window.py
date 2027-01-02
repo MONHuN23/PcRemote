@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import os
 import sys
+import time
 from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,7 @@ from pcremote.desktop import DisplayTrial, ServerStatus
 from pcremote.display_backend import MOCK_DISPLAYS, MockDisplayController
 from pcremote.display_setup import DisplaySetup
 from pcremote.display_switch import DisplayChangeGuard
+from pcremote.installed_apps import Candidate
 from pcremote.protocol import SetDisplayConfigMessage, TimerOutcome
 from pcremote.timer_text import TimerStatus
 from pcremote.win32_files import AnyFiles
@@ -1140,13 +1143,21 @@ def test_profiles_page_previews_before_it_tries(root: Any, tmp_path: Path, monke
     win.show_status(ServerStatus("running", 9876))
     assert actions.desk.target_reads == reads + 1
 
-    page._new_primary("1 · DELL U2719D")  # no profile is on: just this one change
+    page._new_primary("1 · DELL U2719D")  # F-12: stages pending change, does not switch immediately
+    assert len(actions.tried) == 2 and page.primary_confirm_row.winfo_ismapped()
+    page.primary_cancel.invoke()
+    root.update()
+    assert len(actions.tried) == 2 and not page.primary_confirm_row.winfo_ismapped()
+    page._new_primary("1 · DELL U2719D")
+    page.primary_apply.invoke()
     assert (actions.tried[-1].action, actions.tried[-1].id) == ("set_primary", "mock-left")
     page._new_primary("2 · LG 27GL850")  # it is already
-    assert len(actions.tried) == 3
+    assert len(actions.tried) == 3 and not page.primary_confirm_row.winfo_ismapped()
     actions.desk.displays = list(actions.desk.all_displays)
     page.reload()
     page._new_primary("1 · DELL U2719D")
+    assert len(actions.tried) == 3
+    page.primary_apply.invoke()
     assert (actions.tried[-1].action, actions.tried[-1].id, actions.tried[-1].primary) == (
         "profile", "all", "mock-left")
 
@@ -1205,3 +1216,114 @@ def test_profiles_page_fits(root: Any, tmp_path: Path, monkeypatch: pytest.Monke
     page.escape()
     root.update()
     assert all(label.winfo_exists() for label in win._wrap)
+
+
+def test_f10_f15_compact_settings_clickable_rows_and_contrast(root: Any) -> None:
+    from pcremote import gui_window
+
+    assert gui_window.BORDER == "#596882"
+    assert gui_window.SWITCH_OFF == "#596882"
+    assert gui_window.QUIT_BORDER == "#7C485B"
+
+    win = window(root, ServerConfig(pin="0123", clipboard_enabled=False))
+    root.deiconify()
+    root.update()
+    assert win.controls_eyebrow.cget("text") == "PC CONTROLS & ACCESS"
+    assert win.permissions.title.cget("text") == "Open windows"
+    assert win.permissions.entry_title.cget("text") == "Open windows"
+    assert not win.transfer_warning.winfo_ismapped()
+
+    # Clicking the descriptive label toggles the whole switch row (F-10).
+    win.sw_clipboard.detail._label.event_generate("<Button-1>")
+    root.update()
+    assert win.cfg.clipboard_enabled and win.transfer_warning.winfo_ismapped()
+
+    # Clicking a sub-page entry row opens it (F-10).
+    win.apps.entry_title._label.event_generate("<Button-1>")
+    root.update()
+    assert win.apps.visible
+    win.apps.close()
+    root.update()
+    assert not win.apps.visible
+
+
+def test_f11_inline_app_allow_switch_and_picker_labels(root: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pcremote import gui_picker, gui_window
+
+    assert gui_picker.format_picker_target(
+        r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+    ) == "Microsoft Store app"
+    assert gui_picker.format_picker_target(r"C:\Apps\vlc.exe") == r"C:\Apps\vlc.exe"
+
+    errors: list[str] = []
+    monkeypatch.setattr(gui_window.messagebox, "showerror", lambda *a, **k: errors.append(a[1]))
+    app = AppEntry("vlc", "VLC", r"C:\Apps\vlc.exe", identity=AnyFiles().identity(r"C:\Apps\vlc.exe"),
+                   allowed=False, remote=False)
+    win = window(root, ServerConfig(pin="0123", launcher_enabled=True, apps=(app,)))
+    root.deiconify()
+    win.apps.open()
+    root.update()
+
+    # Flip inline Allow ON (must preserve local-only remote=False by default).
+    app_id = win.cfg.apps[0].id
+    win.apps.row_switches[app_id].toggle()
+    root.update()
+    assert win.cfg.apps[0].allowed is True and win.cfg.apps[0].remote is False
+
+    # Flip inline Allow OFF (also clears remote if it had been set).
+    app_id = win.cfg.apps[0].id
+    win.cfg.apps = (replace(win.cfg.apps[0], allowed=True, remote=True),)
+    win.apps._shown = None
+    win.apps.render()
+    win.apps.row_switches[app_id].toggle()
+    root.update()
+    assert win.cfg.apps[0].allowed is False and win.cfg.apps[0].remote is False
+
+    # Validation errors roll back the inline switch cleanly.
+    def reject_save(draft: AppEntry, before: AppEntry | None = None) -> None:
+        raise ValueError("Target missing")
+
+    win.actions.save_app = reject_save  # type: ignore[method-assign]
+    app_id = win.cfg.apps[0].id
+    win.apps.row_switches[app_id].toggle()
+    root.update()
+    assert errors and not win.apps.row_switches[app_id].get()
+
+    # Picker shows persistent search label and readable Microsoft Store target.
+    store = Candidate(
+        AppEntry("calc", "Calculator", r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+                 identity="calc", allowed=False),
+        None,
+    )
+    monkeypatch.setattr(gui_picker, "discover", lambda _files: ([store], True))
+    win.apps.find.invoke()
+    picker = win.apps.picker
+    until = time.monotonic() + 3
+    while picker.loading and time.monotonic() < until:
+        root.update()
+    assert picker.search_label.cget("text") == "Search installed apps"
+    assert "Microsoft Store app" in texts(win, picker.rows)
+    assert "shell:AppsFolder" not in texts(win, picker.rows)
+    win.apps.close_picker()
+
+
+def test_f16_tailscale_copy_placeholder_and_saved_while_off(root: Any) -> None:
+    win = window(root, ServerConfig(pin="0123", remote_enabled=False))
+    root.deiconify()
+    page = win.remote
+    page.open()
+    root.update()
+    assert page.copy_address.cget("state") == "disabled"
+    assert page.phone.cget("placeholder_text") == "100.x.y.z"
+
+    win.refresh_addresses(["192.168.1.20", "100.84.0.10"])
+    root.update()
+    assert page.copy_address.cget("state") == "normal"
+    page.copy_address.invoke()
+    assert root.clipboard_get() == "100.84.0.10"
+
+    page.phone.insert(0, "100.84.0.17")
+    page.approve.invoke()
+    root.update()
+    assert "Saved 100.84.0.17" in page.state.cget("text")
+    assert "Allow remote access" in page.state.cget("text")

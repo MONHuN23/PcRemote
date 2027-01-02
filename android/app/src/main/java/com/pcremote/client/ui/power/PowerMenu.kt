@@ -9,7 +9,9 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,8 +25,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.pcremote.client.protocol.PowerAction
 import com.pcremote.client.ui.*
+import com.pcremote.client.ui.connection.IndeterminateProgressBar
 import com.pcremote.client.ui.connection.NoticeButton
 import com.pcremote.client.ui.connection.PadNotice
+import com.pcremote.client.ui.connection.SpinningLoader
 import com.pcremote.client.ui.theme.*
 
 private const val WAKE = "Wake it with its keyboard, mouse or power button."
@@ -117,16 +121,70 @@ internal fun PowerDialog(action: PowerAction, onCancel: () -> Unit, onConfirm: (
         onCancel = onCancel, onConfirm = onConfirm)
 }
 
+private enum class PowerNoticeAction { ATTEMPTS, LOCKED_LIVE, TRANSITION_LIVE, RECONNECT }
+
 /** [attempts] takes the button's place while the phone waits or tries to reconnect automatically. */
 @Composable
-internal fun PowerNotice(stage: PowerStage, attempts: (@Composable () -> Unit)?, onReconnect: () -> Unit) =
-    PadNotice(stage.title, stage.text, "power_notice") {
-        AnimatedContent(
-            targetState = attempts != null,
-            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
-            label = "power_notice_action",
-        ) { trying ->
-            if (trying) attempts?.invoke()
-            else NoticeButton("Reconnect", "power_reconnect", onReconnect)
+internal fun PowerNotice(
+    stage: PowerStage,
+    attempts: (@Composable () -> Unit)?,
+    onReconnect: () -> Unit,
+    connected: Boolean = false,
+    onSwitchPc: () -> Unit = {},
+) = PadNotice(stage.title, stage.text, "power_notice") {
+    val actionKind = when {
+        attempts != null -> PowerNoticeAction.ATTEMPTS
+        connected && stage == PowerStage.LOCKED -> PowerNoticeAction.LOCKED_LIVE
+        connected && (stage == PowerStage.GOING_TO_SLEEP || stage == PowerStage.SHUTTING_DOWN) ->
+            PowerNoticeAction.TRANSITION_LIVE
+        else -> PowerNoticeAction.RECONNECT
+    }
+    AnimatedContent(
+        targetState = actionKind,
+        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+        label = "power_notice_action",
+    ) { kind ->
+        when (kind) {
+            PowerNoticeAction.ATTEMPTS -> attempts?.invoke()
+            PowerNoticeAction.LOCKED_LIVE -> Column(
+                Modifier.fillMaxWidth(),
+                Arrangement.spacedBy(8.dp),
+                Alignment.CenterHorizontally,
+            ) {
+                OutlineCard(Modifier.testTag("power_locked_status"), gap = 4.dp) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(8.dp).background(StatusConnectedColor, CircleShape))
+                        Text(
+                            "Connected · Waiting for Windows sign-in",
+                            color = StatusConnectedColor,
+                            style = CardTitle,
+                        )
+                    }
+                    Text(
+                        "Unlocking the PC clears this automatically.",
+                        Modifier.fillMaxWidth(),
+                        color = TextSecondary,
+                        style = Detail,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                }
+                LinkButton("Switch PC", Modifier.testTag("power_switch_pc"), click = onSwitchPc)
+            }
+            PowerNoticeAction.TRANSITION_LIVE -> OutlineCard(Modifier.testTag("power_transition_status"), gap = 8.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SpinningLoader(TextPrimary, size = 20.dp)
+                    Text(
+                        if (stage == PowerStage.GOING_TO_SLEEP) "Waiting for sleep…" else "Waiting for shutdown…",
+                        style = Body,
+                    )
+                }
+                IndeterminateProgressBar()
+            }
+            PowerNoticeAction.RECONNECT -> NoticeButton("Reconnect", "power_reconnect", onReconnect)
         }
     }
+}

@@ -43,6 +43,8 @@ val ControlDivider = Color(0xFF2B3344)
 val CardSurface = Color(0xFF1B212D)
 /** A card's edge, and the empty part of a slider. */
 val CardEdge = Color(0xFF323B4E)
+/** Interactive outline border meeting >= 3.0:1 non-text contrast on OLED dark surfaces (F-15). */
+val OutlineEdge = Color(0xFF596882)
 val SegmentSurface = Color(0xFF0C0F16)
 val WarningColor = Color(0xFFF5BE68)
 val NoteSurface = Color(0xFF2B261F)
@@ -53,8 +55,8 @@ val DisplayDetailText = Color(0xFFA9B6CA)
 /** The icon in front of a row. */
 val ItemIcon = Color(0xFF91BFF6)
 val FieldSurface = Color(0xFF10151E)
-val FieldLine = Color(0xFF53617A)
-val SwitchOff = Color(0xFF424E62)
+val FieldLine = Color(0xFF596882)
+val SwitchOff = Color(0xFF596882)
 val SwitchThumb = Color(0xFFC0CCDF)
 /** Amber words on [NoteSurface]. */
 val NoteText = Color(0xFFF4C884)

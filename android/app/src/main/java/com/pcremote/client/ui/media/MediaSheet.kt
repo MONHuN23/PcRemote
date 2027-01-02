@@ -90,7 +90,7 @@ fun MediaSheet(
                     if (target != null && media.hasJumpChoice) {
                         val open = cards.open == PadCardKind.JUMP
                         CountButton(media.jumpRows().size, open,
-                            Modifier.offset(x = (-4).dp).heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp))
+                            Modifier.offset(x = (-4).dp).heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp))
                                 .background(if (open) Selected else ControlSurface)
                                 .testTag("btn_jump_media_selector").padding(horizontal = 16.dp),
                             { tick(); cards.toggle(PadCardKind.JUMP) }) {

@@ -53,18 +53,18 @@ internal fun AppsPanel(
         return
     }
     if (!state.loaded && state.apps.isEmpty()) {
-        Hint("Asking the PC…", "apps_loading")
+        LoadingHint("Asking the PC…", "apps_loading")
         return
     }
     // Only the PC knows for certain which window belongs to the app, so only it can place one.
     val places = displays.displays.takeIf { windows.canAct == true && it.size > 1 }.orEmpty()
     val target = places.find { it.id == chosen }
-    if (places.isNotEmpty()) SelectField("Destination display", target, listOf(null) + places,
-        { displays.numbered(it?.id) ?: "Default position" }, "apps_display", none = "Default position") { onChosen(it?.id) }
     OnThisPhone {
         Entry("Favorites", "${state.pinned} of $MAX_FAVORITES pinned", Glyphs.Star, "apps_favorites", click = onFavorites)
     }
     CategoryLabel("Approved apps")
+    if (places.isNotEmpty()) SelectField("Destination display", target, listOf(null) + places,
+        { displays.numbered(it?.id) ?: "Default position" }, "apps_display", none = "Default position") { onChosen(it?.id) }
     if (state.apps.isEmpty()) Hint(if (state.remote) "No apps are approved for Tailscale." else "No approved apps.", "apps_empty")
     for (app in state.apps) {
         val opening = state.opening == app.id
@@ -79,14 +79,14 @@ internal fun AppsPanel(
             running -> listOfNotNull("Running", displays.displays.find { it.id == app.displayId }?.label).joinToString(" · ")
             else -> "Launch"
         }
-        // Bringing a window forward changes nothing on the PC; a start does. An older PC, a project and Sound settings know
-        // only one way to open.
+        // F-13*: Local network launches on 1 tap (matching Favorites); Tailscale preserves confirmation.
         val open = {
             if (!state.canOpen) Unit
             else if (listed && count != null && count > 1) onWindows(app)
             else if (app.canSwitch && (running || unsure)) onOpen(app, target?.id, false)
             else if (running) onOpen(app, null, true)
-            else askedFor = app.id
+            else if (state.remote) askedFor = app.id
+            else onOpen(app, target?.id, true)
         }
         if (listed && (running || unsure)) Paired(
             { place -> Entry(app.name, detail, "app_${app.id}", place, flat = true, enabled = state.canOpen || opening, icon = { AppIcon(app) }, click = open) },
@@ -131,7 +131,7 @@ private fun Paired(main: @Composable (Modifier) -> Unit, windows: @Composable (M
 @Composable
 internal fun FavoritesPanel(state: AppsUiState, save: (List<String>) -> Unit) {
     if (!state.loaded) {
-        Hint("Asking the PC…", "favorites_loading")
+        LoadingHint("Asking the PC…", "favorites_loading")
         return
     }
     val pinned = state.favorites.map { it.id }

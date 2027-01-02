@@ -299,7 +299,7 @@ fun KeyboardSheet(
         val segMeasure = widths(segStyle)
         val optMeasure = widths(Detail.copy(fontSize = 12.sp, lineHeight = 16.sp))
         val modes = maxOf(48.dp, segMeasure("Smart") + 20.dp) + maxOf(48.dp, segMeasure("Live") + 20.dp) + 9.dp
-        val optionWidth = if (isLiveMode) maxOf(48.dp, optMeasure(if (hidden) "Show" else "Hide") + 16.dp)
+        val optionWidth = if (isLiveMode) maxOf(48.dp, optMeasure(if (hidden) "Show preview" else "Hide preview") + 16.dp)
             else maxOf(48.dp, optMeasure("Auto Enter") + 32.dp)
         val overflow = modes + optionWidth + 56.dp > width
         val keyboardCap = panelHeight(rootMaxHeight, keyboard = true)
@@ -312,7 +312,7 @@ fun KeyboardSheet(
         val option: @Composable () -> Unit = {
             if (isLiveMode) OnThisPhone {
                 ActionTile(
-                    if (hidden) "Show" else "Hide",
+                    if (hidden) "Show preview" else "Hide preview",
                     Modifier.testTag("hide_preview"),
                     padding = 8.dp,
                     style = Compact.copy(fontSize = 12.sp, lineHeight = 16.sp),

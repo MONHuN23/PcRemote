@@ -78,6 +78,9 @@ android {
         versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("boolean", "IS_PREVIEW", "false")
+        buildConfigField("int", "DEFAULT_WS_PORT", "9876")
+        buildConfigField("int", "DEFAULT_DISCOVERY_PORT", "9877")
     }
 
     signingConfigs {
@@ -106,6 +109,14 @@ android {
                 "proguard-rules.pro",
             )
         }
+        create("preview") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".preview"
+            versionNameSuffix = "-preview"
+            buildConfigField("boolean", "IS_PREVIEW", "true")
+            buildConfigField("int", "DEFAULT_WS_PORT", "9878")
+            buildConfigField("int", "DEFAULT_DISCOVERY_PORT", "9879")
+        }
     }
 
     compileOptions {
@@ -115,6 +126,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     testOptions {

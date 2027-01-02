@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.pcremote.client.BuildConfig
 import com.pcremote.client.data.update.*
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.theme.*
@@ -58,30 +59,51 @@ internal fun installedVersionLabel(update: UpdateUiState): String? =
     update.installedVersionName.trim().takeIf { it.isNotEmpty() }?.let { "v$it" }
 
 /** Single-line summary shown under Settings -> Check for updates. */
-internal fun updateEntryDetail(update: UpdateUiState): String = when (val s = update.status) {
-    UpdateStatus.Idle -> installedVersionLabel(update)?.let { "Installed $it" } ?: "Check GitHub Releases"
-    UpdateStatus.Checking -> "Checking GitHub Releases…"
-    UpdateStatus.UpToDate -> installedVersionLabel(update)?.let { "Up to date · $it" } ?: "Up to date"
-    is UpdateStatus.Available -> "Update available · v${s.release.versionName}"
-    is UpdateStatus.Downloading -> {
-        val pct = s.fraction?.let { " · ${(it * 100).toInt()}%" }.orEmpty()
-        "Downloading v${s.release.versionName}$pct"
+internal fun updateEntryDetail(update: UpdateUiState, isPreview: Boolean = BuildConfig.IS_PREVIEW): String {
+    if (isPreview) return "Disabled in preview build"
+    return when (val s = update.status) {
+        UpdateStatus.Idle -> installedVersionLabel(update)?.let { "Installed $it" } ?: "Check GitHub Releases"
+        UpdateStatus.Checking -> "Checking GitHub Releases…"
+        UpdateStatus.UpToDate -> installedVersionLabel(update)?.let { "Up to date · $it" } ?: "Up to date"
+        is UpdateStatus.Available -> "Update available · v${s.release.versionName}"
+        is UpdateStatus.Downloading -> {
+            val pct = s.fraction?.let { " · ${(it * 100).toInt()}%" }.orEmpty()
+            "Downloading v${s.release.versionName}$pct"
+        }
+        is UpdateStatus.Verifying -> "Verifying v${s.release.versionName}…"
+        is UpdateStatus.ReadyToInstall -> "Ready to install · v${s.release.versionName}"
+        is UpdateStatus.PermissionRequired -> "Allow installs for v${s.release.versionName}"
+        is UpdateStatus.InstallerLaunched -> "Installer opened · v${s.release.versionName}"
+        is UpdateStatus.SignatureIncompatible -> "Reinstall needed for v${s.release.versionName}"
+        is UpdateStatus.DeviceIncompatible -> "Incompatible with this device"
+        is UpdateStatus.Error -> s.release?.let { "Update error · v${it.versionName}" } ?: "Update check failed"
     }
-    is UpdateStatus.Verifying -> "Verifying v${s.release.versionName}…"
-    is UpdateStatus.ReadyToInstall -> "Ready to install · v${s.release.versionName}"
-    is UpdateStatus.PermissionRequired -> "Allow installs for v${s.release.versionName}"
-    is UpdateStatus.InstallerLaunched -> "Installer opened · v${s.release.versionName}"
-    is UpdateStatus.SignatureIncompatible -> "Reinstall needed for v${s.release.versionName}"
-    is UpdateStatus.DeviceIncompatible -> "Incompatible with this device"
-    is UpdateStatus.Error -> s.release?.let { "Update error · v${it.versionName}" } ?: "Update check failed"
 }
 
 @Composable
 internal fun UpdateSettingsContent(
     update: UpdateUiState,
     actions: UpdateActions,
+    isPreview: Boolean = BuildConfig.IS_PREVIEW,
 ) {
     OnThisPhone {
+        if (isPreview) {
+            OutlineCard(Modifier.testTag("update_preview_disabled_card"), gap = 8.dp) {
+                Text("Preview build", style = Section)
+                Text(
+                    "In-app updates are disabled in PcRemote Preview so production PcRemote is never replaced or modified.",
+                    color = TextSecondary,
+                    style = Detail,
+                )
+                Text(
+                    "Installed: v${BuildConfig.VERSION_NAME} (${BuildConfig.APPLICATION_ID})",
+                    Modifier.testTag("update_preview_identity"),
+                    color = TextSecondary,
+                    style = Detail,
+                )
+            }
+            return@OnThisPhone
+        }
         val installedLabel = installedVersionLabel(update) ?: "Unknown"
         OutlineCard(Modifier.testTag("update_installed_card"), gap = 8.dp) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {

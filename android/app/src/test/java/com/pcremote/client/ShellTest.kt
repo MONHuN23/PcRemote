@@ -78,7 +78,8 @@ class ShellTest {
             } else {
                 assertEquals(where, pad.bottom + 8f, playback.top, 1f)
                 assertEquals(where, dock.top, playback.bottom, 1f)
-                assertTrue(where, playback.height <= if (width >= 390 && font == 1f) 56.5f else 108.5f)
+                // F-01: QuickRow height refined from 56 dp to 58 dp (52 dp buttons + 3 dp top/bottom padding).
+                assertTrue(where, playback.height <= if (width >= 390 && font == 1f) 58.5f else 116.5f)
             }
             assertTrue(where, pad.height >= if (low) 200f else 250f)
             assertTrue(height.dp - 48.dp - panelHeight(height.dp, false) >= 80.dp)

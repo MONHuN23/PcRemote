@@ -7,6 +7,7 @@ from __future__ import annotations
 import ntpath
 from collections.abc import Callable
 from dataclasses import replace
+import tkinter as tk
 from tkinter import filedialog, messagebox
 from typing import TYPE_CHECKING, Any
 
@@ -54,7 +55,7 @@ def permissions(app: AppEntry) -> str:
 
 class AppsPage(SubPage):
     def __init__(self, window: PcRemoteWindow, settings: Any) -> None:
-        super().__init__(window, settings, section="APPS", icon="apps", title="Approved apps")
+        super().__init__(window, settings, icon="apps", title="Approved apps")
         self.supported = window.actions.files is not None
         content = self._card(self.frame)
         self.switch = window._switch_row(
@@ -69,8 +70,15 @@ class AppsPage(SubPage):
         self.find = window._button(top, "Find apps", self.find_apps, width=98, height=32, icon="plus")
         self.find.pack(side="right", padx=(4, 0))
         self.count = window._line(top, "", window.f_section, inset=190)
+        self.allow_hint = window._line(
+            self.card,
+            "Newly added apps start off — flip a row's switch to allow launch immediately, "
+            "or click Edit for favorites & Tailscale.",
+            gap=4,
+        )
         self.rows: Any = None
         self.row_buttons: dict[tuple[str, str], Any] = {}
+        self.row_switches: dict[str, Any] = {}
         self._shown: tuple[AppEntry, ...] | None = None
         self._problems: dict[str, str] = {}
         self.editor: AppEditor | None = None
@@ -109,6 +117,7 @@ class AppsPage(SubPage):
             window.forget_lines(self.rows)
             self.rows.destroy()
         self.row_buttons.clear()
+        self.row_switches.clear()
         self.rows = gw._frame(self.card)
         self.rows.pack(fill="x")
         apps = self._cfg.apps
@@ -118,23 +127,53 @@ class AppsPage(SubPage):
             row = gw._frame(self.rows)
             row.pack(fill="x", pady=(8, 0))
             window._icon_label(row, app.icon, gw.LOGO_ICON if app.allowed else gw.MUTED, 18, 20, 20).pack(
-                side="left", padx=(0, 9))
+                side="left", padx=(0, 8))
             for key, text, icon, width, action in (
-                    ("edit", "Edit", None, 56, lambda a=app: self.edit(a)),
-                    ("down", "", "chevdown", 32, lambda a=app: self._move(a, 1)),
-                    ("up", "", "chevup", 32, lambda a=app: self._move(a, -1))):
+                    ("edit", "Edit", None, 48, lambda a=app: self.edit(a)),
+                    ("down", "", "chevdown", 28, lambda a=app: self._move(a, 1)),
+                    ("up", "", "chevup", 28, lambda a=app: self._move(a, -1))):
                 button = window._button(row, text, action, width=width, height=30, icon=icon)
-                button.pack(side="right", padx=(6, 0))
+                button.pack(side="right", padx=(4, 0))
                 self.row_buttons[app.id, key] = button
             window._enable(self.row_buttons[app.id, "up"], place > 0)
             window._enable(self.row_buttons[app.id, "down"], place < len(apps) - 1)
+            wrong = self._problems.get(app.id)
+            sw_var = tk.IntVar(master=row, value=int(app.allowed))
+            allow_sw = ctk.CTkSwitch(
+                row, text="", width=40, height=28, switch_width=38, switch_height=21,
+                border_width=2, button_length=0, border_color="transparent",
+                progress_color=gw.ACCENT, fg_color=gw.SWITCH_OFF,
+                button_color=gw.ON_SELECTED if app.allowed else gw.MUTED,
+                button_hover_color=gw.TEXT, variable=sw_var,
+                command=lambda a=app, v=sw_var: self._toggle_allowed(a, bool(v.get())),
+            )
+            allow_sw._text_label.grid_remove()
+            allow_sw._canvas.grid(columnspan=3)
+            allow_sw.pack(side="right", padx=(6, 4))
+            if wrong or not self.supported:
+                allow_sw.configure(state="disabled", fg_color=gw.DISABLED_TRACK,
+                                   progress_color=gw.DISABLED_TRACK, button_color=gw.DISABLED)
+            else:
+                window._keyboard(allow_sw, allow_sw.toggle, row)
+            self.row_switches[app.id] = allow_sw
             texts = gw._frame(row)
             texts.pack(fill="x", expand=True)
-            window._line(texts, app.name, window.f_bold, inset=178)
-            wrong = self._problems.get(app.id)
-            window._line(texts, PROBLEMS[wrong] if wrong else permissions(app), gap=2, inset=178,
-                         color=gw.WARNING if wrong else None)
+            window._line(texts, app.name, window.f_bold, inset=214)
+            window._line(texts, PROBLEMS[wrong] if wrong else permissions(app), gap=2, inset=214,
+                         color=gw.WARNING if (wrong or not app.allowed) else None)
         window.wrap_lines()
+
+    def _toggle_allowed(self, app: AppEntry, allow: bool) -> None:
+        sw = self.row_switches.get(app.id)
+        draft = replace(app, allowed=allow, remote=app.remote if allow else False)
+        try:
+            self._window.actions.save_app(draft, app)
+        except (OSError, ValueError) as exc:
+            if sw is not None:
+                (sw.deselect if allow else sw.select)()
+                self._window._error(sw, f"Could not update {app.name}\n{exc}")
+            return
+        self._window._render_pin()
 
     def _move(self, app: AppEntry, step: int) -> None:
         button = self.row_buttons[app.id, "up" if step < 0 else "down"]

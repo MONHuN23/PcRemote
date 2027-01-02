@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.pcremote.client.BuildConfig
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.data.transport.remoteHostOrNull
 import com.pcremote.client.ui.*
@@ -22,7 +23,7 @@ import com.pcremote.client.ui.theme.*
 internal fun RemoteAccessPage(uiState: UiState, busy: Boolean, onConnect: (String, Int) -> Unit, onForget: () -> Unit) {
     val paired = uiState.remote
     val shown = paired?.host ?: uiState.currentHost?.takeIf { uiState.onRemote }
-    val shownPort = paired?.port ?: if (uiState.onRemote) uiState.currentPort else 9876
+    val shownPort = paired?.port ?: if (uiState.onRemote) uiState.currentPort else BuildConfig.DEFAULT_WS_PORT
     var address by rememberSaveable(shown) { mutableStateOf(shown.orEmpty()) }
     var port by rememberSaveable(shownPort) { mutableStateOf(shownPort.toString()) }
     // The PC window shows "ip:port": accept that as well.

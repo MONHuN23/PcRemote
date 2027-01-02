@@ -94,8 +94,12 @@ internal fun ProfileEditor(
 
 /** Which of [displays] is the primary one. With a single display there is nothing to pick. */
 @Composable
-internal fun PrimaryPicker(name: String, displays: List<DisplayInfo>, enabled: Boolean, tag: String, onPick: (String) -> Unit) {
-    val current = displays.find { it.primary }
+internal fun PrimaryPicker(
+    name: String, displays: List<DisplayInfo>, enabled: Boolean, tag: String,
+    selectedId: String? = null,
+    onPick: (String) -> Unit,
+) {
+    val current = selectedId?.let { id -> displays.find { it.id == id } } ?: displays.find { it.primary }
     if (displays.size > 1) SelectField(name, current, displays, { "${displays.indexOf(it) + 1} · ${it.label}" }, tag, enabled = enabled,
         none = "Unknown") { if (it != current) onPick(it.id) }
     else Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(tag).semantics(mergeDescendants = true) {},

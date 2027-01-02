@@ -47,6 +47,9 @@ internal object Glyphs {
     val DoubleClick = glyph("Double click", "M7.6 13.4a4.2 4.2 0 1 1 5.8-5.8M6 17.2A8 8 0 1 1 17.2 6",
         "M10.5 10.5l3.6 10 2-4.3 4.4-1.9z")
     private val LENS = circle(10.5f, 10.5f, 6.5f) + "M15.5 15.5 20.5 20.5"
+    val Search = glyph("Search", LENS)
+    val Link = glyph("Address bar", "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" +
+        "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71")
     val Zoom = glyph("Zoom", LENS + "M8 10.5h5M10.5 8v5")
     val ZoomOut = glyph("Zoom out", LENS + "M8 10.5h5")
     val ZoomOff = glyph("Zoom off", LENS + "M8.7 8.7l3.6 3.6M12.3 8.7l-3.6 3.6")

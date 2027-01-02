@@ -13,7 +13,8 @@ if TYPE_CHECKING:
 
 
 class SubPage:
-    def __init__(self, window: PcRemoteWindow, settings: Any, *, section: str, icon: str, title: str) -> None:
+    def __init__(self, window: PcRemoteWindow, settings: Any, *, section: str | None = None,
+                 icon: str, title: str) -> None:
         from . import gui_window as gw
 
         self._gw, self._window, self._cfg = gw, window, window.cfg
@@ -61,19 +62,38 @@ class SubPage:
         canvas.bind("<FocusOut>", lambda _: menu.configure(button_color=gw.BUTTON))
         return menu
 
-    def _entry_row(self, settings: Any, section: str, icon: str, title: str) -> None:
+    def _entry_row(self, settings: Any, section: str | None, icon: str, title: str) -> None:
         gw, window = self._gw, self._window
-        window._divider(settings, pady=(7, 0))
-        window._eyebrow(settings, section, gap=8)
-        row = gw._frame(settings)
-        row.pack(fill="x", pady=(6, 1))
-        window._icon_label(row, icon, gw.MUTED, 18, 20, 20).pack(side="left", padx=(0, 9))
-        self.open_button = window._button(row, "Open", self.open, width=66, height=30)
-        self.open_button.pack(side="right", padx=(8, 0))
-        texts = gw._frame(row)
+        if section:
+            window._divider(settings, pady=(7, 0))
+            window._eyebrow(settings, section, gap=8)
+        row = gw._frame(settings, corner_radius=8)
+        row.pack(fill="x", pady=(4, 1))
+        self.entry_row = row
+        inner = gw._frame(row)
+        inner.pack(fill="x", padx=4, pady=5)
+        icon_lbl = window._icon_label(inner, icon, gw.MUTED, 18, 20, 20)
+        icon_lbl.pack(side="left", padx=(0, 9))
+        self.open_button = window._button(inner, "", self.open, width=32, height=30, icon="chevright")
+        self.open_button.configure(fg_color="transparent", hover_color=gw.SELECTED)
+        self.open_button._base_fg = "transparent"
+        self.open_button.pack(side="right", padx=(6, 0))
+        texts = gw._frame(inner)
         texts.pack(fill="x", expand=True)
-        window._line(texts, title, window.f_bold, inset=106)
-        self.summary = window._line(texts, "", gap=2, inset=106)
+        self.entry_title = window._line(texts, title, window.f_bold, inset=78)
+        self.summary = window._line(texts, "", gap=2, inset=78)
+
+        def hover(active: bool) -> None:
+            row.configure(fg_color=gw.ROW_HOVER if active else "transparent")
+
+        for target in (row, inner, icon_lbl, texts, self.entry_title, self.summary):
+            target.bind("<Button-1>", lambda _: self.open())
+            target.bind("<Enter>", lambda _: hover(True), add="+")
+            target.bind("<Leave>", lambda _: hover(False), add="+")
+            try:
+                target.configure(cursor="hand2")
+            except tk.TclError:
+                pass
 
     def open(self) -> None:
         self._switch(True)

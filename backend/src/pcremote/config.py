@@ -15,6 +15,12 @@ from tempfile import NamedTemporaryFile
 from threading import Lock
 from typing import Any, Sequence
 
+from .app_profile import (
+    appdata_dir_name,
+    default_discovery_port,
+    default_ws_port,
+    is_preview,
+)
 from .apps import AppEntry, apps_to_json, read_apps
 from .display_profiles import DisplayProfile, profiles_to_json, read_profiles
 from .net_policy import is_shared_address
@@ -43,8 +49,8 @@ class BallisticsConfig:
 @dataclass
 class ServerConfig:
     host: str = "0.0.0.0"
-    ws_port: int = 9876
-    discovery_port: int = 9877
+    ws_port: int = field(default_factory=default_ws_port)
+    discovery_port: int = field(default_factory=default_discovery_port)
     auth_enabled: bool = True
     clipboard_enabled: bool = False
     pin: str = ""
@@ -99,12 +105,15 @@ def generate_pin() -> str:
 def candidate_paths() -> list[Path]:
     """PcRemote.exe: only %APPDATA%, so its start folder never changes the settings.
 
+    Preview builds always isolate settings under %APPDATA%\\PcRemote-Preview.
     From source: ``./config.json`` first (developer convenience).
     """
     appdata = os.environ.get("APPDATA")
-    user = [Path(appdata) / "PcRemote" / "config.json"] if appdata else []
-    if getattr(sys, "frozen", False) and user:
+    user = [Path(appdata) / appdata_dir_name() / "config.json"] if appdata else []
+    if (getattr(sys, "frozen", False) or is_preview()) and user:
         return user
+    if is_preview():
+        return [Path.cwd() / "config.preview.json"]
     return [Path.cwd() / "config.json", *user]
 
 

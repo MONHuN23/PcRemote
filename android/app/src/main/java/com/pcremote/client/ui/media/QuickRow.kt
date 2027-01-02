@@ -46,7 +46,7 @@ internal fun QuickRow(
     Row(modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.Bottom) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             BoxWithConstraints(Modifier.weight(1f).clip(controlShape).background(PanelSurface)
-                .testTag("quick_playback").padding(4.dp)) {
+                .testTag("quick_playback").padding(horizontal = 4.dp, vertical = 3.dp)) {
                 val measure = widths(Control)
                 val count = media.jumpRows().size
                 val choice = media.hasJumpChoice
@@ -66,13 +66,13 @@ internal fun QuickRow(
                             false -> "Enter fullscreen"
                             null -> "Toggle fullscreen"
                         },
-                        Modifier.width(FULLSCREEN_WIDTH),
+                        Modifier.width(FULLSCREEN_WIDTH).height(52.dp),
                         if (full == true) Glyphs.FullscreenExit else Glyphs.Fullscreen, flat = true,
                     ) { onFullscreen(full == true) }
                 }
                 val jump: @Composable (Dp) -> Unit = { width ->
                     if (choice) JumpChoice(width, countWidth, count, listOpen, onJump, onToggleList)
-                    else ActionTile("Jump to media", Modifier.width(width), Glyphs.Jump,
+                    else ActionTile("Jump to media", Modifier.width(width).height(52.dp), Glyphs.Jump,
                         "Jump".takeIf { measure(it) + 36.dp <= width }, style = Control, padding = 4.dp,
                         fill = ControlSurface, iconTint = StatusNoteBlue, shape = RoundedCornerShape(14.dp), click = onJump)
                 }
@@ -94,7 +94,7 @@ private fun SeekButton(forward: Boolean, text: Boolean, width: Dp, enabled: Bool
     val label = if (forward) "+15s" else "−15s"
     ActionTile(
         if (forward) "Forward 15 seconds" else "Back 15 seconds",
-        Modifier.width(width),
+        Modifier.width(width).height(52.dp),
         if (text) null else if (forward) Glyphs.Forward15 else Glyphs.Back15,
         label.takeIf { text }, enabled, flat = true, padding = 0.dp, style = Control, click = click,
     )
@@ -105,7 +105,7 @@ private fun PlayButton(target: MediaSessionInfo, click: () -> Unit) {
     val usable = canAct(target.canPlayPause)
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
-    Box(Modifier.size(PLAY_WIDTH, 48.dp).semantics { contentDescription = if (target.isPlaying) "Pause" else "Play" }
+    Box(Modifier.size(PLAY_WIDTH, 52.dp).semantics { contentDescription = if (target.isPlaying) "Pause" else "Play" }
         .clickable(source, null, usable, role = Role.Button, onClick = click), Alignment.Center) {
         Box(Modifier.size(44.dp).background(
             if (!usable) ControlSurface else if (pressed) PressBlue else AccentBlue, CircleShape), Alignment.Center) {
@@ -117,7 +117,7 @@ private fun PlayButton(target: MediaSessionInfo, click: () -> Unit) {
 
 @Composable
 private fun JumpChoice(width: Dp, countWidth: Dp, count: Int, open: Boolean, onJump: () -> Unit, onToggle: () -> Unit) {
-    Row(Modifier.width(width).height(48.dp).clip(RoundedCornerShape(14.dp)).background(ControlDivider)) {
+    Row(Modifier.width(width).height(52.dp).clip(RoundedCornerShape(14.dp)).background(ControlDivider)) {
         val usable = canAct()
         Box(Modifier.weight(1f).fillMaxHeight().background(ControlSurface)
             .semantics { contentDescription = "Jump to media" }
@@ -154,7 +154,7 @@ internal val LastButton.icon
     get() = when (this) {
         LastButton.DOUBLE_CLICK -> Glyphs.DoubleClick
         LastButton.ZOOM -> Glyphs.Zoom
-        LastButton.CONTROLS -> Glyphs.Controls
+        LastButton.CONTROLS -> Glyphs.Apps
     }
 
 /** Double click, Zoom 2× or Controls, as chosen in Settings. [outlined] marks it in the preview there. */
@@ -177,7 +177,7 @@ internal fun LastButtonTile(
     // Controls only opens a panel.
     val usable = kind == LastButton.CONTROLS || canAct()
     Box(
-        modifier.size(48.dp, 56.dp).clip(controlShape).background(if (lit) Selected else ControlSurface)
+        modifier.size(48.dp, 58.dp).clip(controlShape).background(if (lit) Selected else ControlSurface)
             .testTag(when (kind) {
                 LastButton.DOUBLE_CLICK -> "double_click"
                 LastButton.ZOOM -> "zoom_2x"

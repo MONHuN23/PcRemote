@@ -55,10 +55,11 @@ def remote_state(cfg: ServerConfig, shared: list[str] | None, refused: str | Non
 
 class RemotePage(SubPage):
     def __init__(self, window: PcRemoteWindow, settings: Any) -> None:
-        super().__init__(window, settings, section="REMOTE ACCESS", icon="route", title="Tailscale")
+        super().__init__(window, settings, icon="route", title="Tailscale")
         gw = self._gw
         self._shared: list[str] | None = None
         self._refused: str | None = None
+        self._saved_note: str = ""
         content = self._card(self.frame)
 
         actions = window.actions
@@ -67,14 +68,23 @@ class RemotePage(SubPage):
             lambda on: self._apply(actions.set_remote_enabled, on))
         self.hint = window._line(content, "", gap=6)
         window._divider(content)
-        self.address = window._line(content, "", color=gw.LOGO_ICON)
+        addr_row = gw._frame(content)
+        addr_row.pack(fill="x")
+        self.copy_address = window._button(addr_row, "Copy", self._copy_pc_address,
+                                           width=gw.COPY_BTN_WIDTH, height=32, icon="copy")
+        self.copy_address.pack(side="right", padx=(8, 0))
+        addr_texts = gw._frame(addr_row)
+        addr_texts.pack(side="left", fill="x", expand=True)
+        self.address = window._line(addr_texts, "", color=gw.LOGO_ICON, inset=gw.COPY_BTN_WIDTH + 16)
         window._line(content, "Approved phone address", window.f_bold, gap=10)
         window._line(content, "The phone's own address in the Tailscale app.", gap=2)
         row = gw._frame(content)
         row.pack(fill="x", pady=(6, 0))
-        self.phone = ctk.CTkEntry(row, height=32, corner_radius=7, font=window.f_body,
-                                  fg_color=gw.CONTROL, border_color=gw.BORDER, text_color=gw.TEXT)
-        self.phone.insert(0, self._cfg.remote_phone)
+        self.phone = ctk.CTkEntry(row, placeholder_text="100.x.y.z", height=32, corner_radius=7,
+                                  font=window.f_body, fg_color=gw.CONTROL, border_color=gw.BORDER,
+                                  text_color=gw.TEXT)
+        if self._cfg.remote_phone:
+            self.phone.insert(0, self._cfg.remote_phone)
         self.approve = window._button(row, "Approve", self._approve, width=88, height=32)
         self.approve.pack(side="right", padx=(8, 0))
         self.phone.pack(side="left", fill="x", expand=True)
@@ -104,7 +114,15 @@ class RemotePage(SubPage):
 
     def _apply(self, action: Any, on: bool) -> None:
         action(on)  # a failure flips the switch back (``_switch_row``)
+        if self._cfg.remote_enabled:
+            self._saved_note = ""
         self.render()
+
+    def _copy_pc_address(self) -> None:
+        ip = pc_address(self._shared)
+        if ip:
+            self._window._copy_labels[self.copy_address] = "Copy"
+            self._window._copy(ip, self.copy_address)
 
     def _approve(self) -> None:
         if self.approve.cget("state") != "normal":
@@ -119,6 +137,10 @@ class RemotePage(SubPage):
             self._window._error(self.phone, f"Could not approve this phone\n{exc}")
             return
         self._refused = None
+        self._saved_note = (
+            f"Saved {phone} · turn on Allow remote access to enable."
+            if phone and not self._cfg.remote_enabled else ""
+        )
         self.render()
 
     def update(self, *, shared: list[str] | None = None, status: ServerStatus | None = None) -> None:
@@ -127,6 +149,8 @@ class RemotePage(SubPage):
             self._shared = list(shared)
         if status is not None:
             self._refused = status.refused
+            if status.refused is not None:
+                self._saved_note = ""
         self.render()
 
     def render(self) -> None:
@@ -135,11 +159,19 @@ class RemotePage(SubPage):
         color = gw.WARNING if attention else gw.MUTED
         self.summary.configure(text=text, text_color=color)
         if self._refused is not None:
-            text += (" If this is your phone, compare the address with the Tailscale app, "
-                     "then approve it here.")
-        self.state.configure(text=text, text_color=color)
+            state_text = text + (" If this is your phone, compare the address with the Tailscale app, "
+                                 "then approve it here.")
+            state_color = color
+        elif self._saved_note and not cfg.remote_enabled:
+            state_text = self._saved_note
+            state_color = gw.ACCENT
+        else:
+            state_text = text
+            state_color = color
+        self.state.configure(text=state_text, text_color=state_color)
         self.hint.configure(text=SETUP_HINT.format(port=cfg.ws_port))
         self.address.configure(text=address_text(self._shared))
+        self._window._enable(self.copy_address, pc_address(self._shared) is not None)
         pin = cfg.auth_enabled
         self.sw_remote.detail.configure(
             text="Needs an approved phone and the PIN." if pin else "Turn on Require PIN first.")

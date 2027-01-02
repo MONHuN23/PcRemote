@@ -1,6 +1,8 @@
 package com.pcremote.client.ui.windows
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -10,6 +12,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -19,6 +22,7 @@ import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.protocol.ListedWindow
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.apps.AppIcon
+import com.pcremote.client.ui.connection.SpinningLoader
 import com.pcremote.client.ui.theme.*
 
 /** The Windows page of Controls: which window is in front, and where it should be. */
@@ -45,7 +49,7 @@ internal fun WindowsPanel(
             return
         }
     }
-    ActiveWindow(desk, displays, hapticsEnabled, onKey, onMove, numbers = list.allowed == true)
+    ActiveWindow(desk, displays, hapticsEnabled, onKey, onMove, list, onWindow)
     ManageDisplays(displays, onOpenDisplays)
 }
 
@@ -60,8 +64,15 @@ private fun ManageDisplays(displays: DisplayUiState, open: () -> Unit) {
 @Composable
 private fun ActiveWindow(
     desk: DeskUiState, displays: DisplayUiState, hapticsEnabled: Boolean, onKey: (KeyMessage) -> Boolean,
-    onMove: (to: DisplayInfo, from: DisplayInfo?) -> Unit, numbers: Boolean,
+    onMove: (to: DisplayInfo, from: DisplayInfo?) -> Unit,
+    list: WindowListUiState, onWindow: (ListedWindow) -> Unit,
 ) {
+    val numbers = list.allowed == true
+    val frontListed = if (list.allowed == true && list.canAct == true) {
+        list.windows.firstOrNull { it.front }
+    } else {
+        null
+    }
     val haptic = LocalHapticFeedback.current
     fun felt() {
         if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -72,12 +83,19 @@ private fun ActiveWindow(
 
     if (desk.offered) {
         CategoryLabel("Foreground window")
-        OutlineCard(Modifier.testTag("windows_front").semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+        val frontMod = Modifier.testTag("windows_front")
+            .then(if (frontListed != null) Modifier.clickable(role = Role.Button) { onWindow(frontListed) } else Modifier)
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+        OutlineCard(frontMod) {
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 if (desk.window != null) AppIcon(desk.window.iconKey, running = true)
+                else if (!desk.loaded) SpinningLoader(TextSecondary, 16.dp)
                 Column(Modifier.weight(1f)) {
                     Text(desk.window?.let { windowName(it.name, it.number.takeIf { numbers }) } ?: if (desk.loaded) "Desktop" else "Asking the PC…", style = Body)
                     if (here != null) Text(here, color = TextSecondary, style = Detail)
+                }
+                if (frontListed != null) {
+                    Icon(Glyphs.ChevronRight, null, Modifier.size(19.dp), TextSecondary)
                 }
             }
         }
@@ -90,13 +108,18 @@ private fun ActiveWindow(
             }
         }
     }
-    Grid(2, listOf(
-        key(KeyboardShortcut.PREVIOUS_APP, Glyphs.Stack, true),
-        key(KeyboardShortcut.SHOW_DESKTOP, Glyphs.Displays, true),
-        key(KeyboardShortcut.MOVE_WINDOW_LEFT, Glyphs.ArrowLeft, canMove),
-        key(KeyboardShortcut.MOVE_WINDOW_RIGHT, Glyphs.ArrowRight, canMove),
-    ))
-    if (desk.offered && displays.hasList) {
+    val showExplicitDestinations = desk.offered && displays.hasList
+    val actions = buildList {
+        add(key(KeyboardShortcut.PREVIOUS_APP, Glyphs.Stack, true))
+        add(key(KeyboardShortcut.SHOW_DESKTOP, Glyphs.Displays, true))
+        // F-09: Keep blind Move left/right only as compatibility fallback when explicit display buttons are unavailable.
+        if (!showExplicitDestinations) {
+            add(key(KeyboardShortcut.MOVE_WINDOW_LEFT, Glyphs.ArrowLeft, canMove))
+            add(key(KeyboardShortcut.MOVE_WINDOW_RIGHT, Glyphs.ArrowRight, canMove))
+        }
+    }
+    Grid(2, actions)
+    if (showExplicitDestinations) {
         val all = displays.displays
         CategoryLabel("Move active window to")
         Grid(all.size.coerceIn(1, 3), all.map { display ->

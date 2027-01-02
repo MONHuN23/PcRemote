@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.pcremote.client.ui.connection.SpinningLoader
 import com.pcremote.client.ui.theme.*
 import java.util.Locale
 
@@ -55,6 +56,14 @@ internal fun Rule(modifier: Modifier = Modifier) =
 internal fun Hint(text: String, tag: String, color: Color = TextSecondary, modifier: Modifier = Modifier) =
     Text(text, modifier.testTag(tag).semantics { liveRegion = LiveRegionMode.Polite }, color, style = Detail)
 
+/** A loading line paired with a rotating indicator (F-16). */
+@Composable
+internal fun LoadingHint(text: String, tag: String, modifier: Modifier = Modifier) =
+    Row(modifier, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        SpinningLoader(TextSecondary, 16.dp)
+        Hint(text, tag)
+    }
+
 /** An amber note in a box of its own. */
 @Composable
 internal fun Caution(text: String, modifier: Modifier = Modifier) =
@@ -71,10 +80,11 @@ internal fun OutlineButton(label: String, modifier: Modifier = Modifier, enabled
 internal fun LinkButton(label: String, modifier: Modifier = Modifier, enabled: Boolean = true, click: () -> Unit) =
     ActionTile(label, modifier, enabled = enabled, flat = true, ink = StatusNoteBlue, padding = 6.dp, click = click)
 
-/** An icon over its name. */
+/** An icon over its name, with an optional concise subtitle. */
 @Composable
 internal fun TileButton(
     label: String, modifier: Modifier, enabled: Boolean = true, name: String = label,
+    detail: String = "",
     icon: @Composable () -> Unit, click: () -> Unit,
 ) {
     val usable = canAct(enabled)
@@ -88,16 +98,21 @@ internal fun TileButton(
             .semantics(mergeDescendants = true) { if (name != label) contentDescription = name }
             .clickable(source, null, usable, role = Role.Button, onClick = click)
             .padding(horizontal = 4.dp, vertical = 10.dp),
-        Arrangement.spacedBy(5.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
+        Arrangement.spacedBy(if (detail.isNotEmpty()) 3.dp else 5.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
     ) {
         icon()
         Text(label, style = Compact, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (detail.isNotEmpty()) {
+            Text(detail, color = TextSecondary, style = Detail.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
 @Composable
-internal fun TileButton(label: String, icon: ImageVector, modifier: Modifier, enabled: Boolean = true, click: () -> Unit) =
-    TileButton(label, modifier, enabled, icon = { Icon(icon, null, Modifier.size(24.dp), TextPrimary) }, click = click)
+internal fun TileButton(
+    label: String, icon: ImageVector, modifier: Modifier, enabled: Boolean = true, detail: String = "", click: () -> Unit,
+) = TileButton(label, modifier, enabled, detail = detail, icon = { Icon(icon, null, Modifier.size(24.dp), TextPrimary) }, click = click)
 
 /** Rows of [columns] equal parts, fewer where large text needs the room. */
 @Composable
@@ -174,7 +189,7 @@ internal fun SwitchRow(name: String, detail: String, tag: String, checked: Boole
 /** One of a few, all in sight. The tag of a choice is [tag]_ and its name in lower case. */
 @Composable
 internal fun <T> Segments(options: List<Pair<String, T>>, chosen: T, tag: String, optionTag: (T) -> String, choose: (T) -> Unit,
-    height: Dp = 46.dp) {
+    height: Dp = 48.dp) {
     Row(
         Modifier.fillMaxWidth().testTag(tag).background(SegmentSurface, RoundedCornerShape(15.dp)).padding(3.dp).selectableGroup(),
         Arrangement.spacedBy(2.dp),

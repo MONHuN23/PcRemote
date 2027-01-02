@@ -61,7 +61,7 @@ internal fun TopStatusBar(
             DisplaysButton(displays, isDisplaysOpen, onToggleDisplays)
         }
         HeaderButton("Media", Glyphs.Media, isMediaOpen, Modifier.testTag("btn_media"), onClick = onToggleMedia)
-        HeaderButton("Controls", Glyphs.Controls, isControlsOpen, Modifier.testTag("btn_controls"), badge = hasUpdate, onClick = onToggleControls)
+        HeaderButton("Controls", Glyphs.Apps, isControlsOpen, Modifier.testTag("btn_controls"), badge = hasUpdate, onClick = onToggleControls)
         if (connected && connectionState.power.isNotEmpty()) {
             HeaderButton("Power", Glyphs.Power, isPowerOpen, Modifier.testTag("btn_power"), onClick = onTogglePower)
         }

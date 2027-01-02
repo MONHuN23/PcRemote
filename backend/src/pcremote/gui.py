@@ -19,6 +19,13 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from .app_profile import (
+    app_name,
+    app_user_model_id,
+    default_instance_port,
+    ico_filename,
+    is_preview,
+)
 from .autostart import Autostart
 from .autostart import is_supported as autostart_supported
 from .config import ServerConfig
@@ -56,7 +63,7 @@ def show_error_box(message: str) -> None:
 
         root = tkinter.Tk()
         root.withdraw()
-        messagebox.showerror("PcRemote", message, parent=root)
+        messagebox.showerror(app_name(), message, parent=root)
         root.destroy()
     except Exception:  # no Tk / no display: stderr already has it
         pass
@@ -79,7 +86,7 @@ def _windows_tweaks() -> None:
     try:
         import ctypes
 
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_user_model_id())
     except (AttributeError, OSError):
         pass
 
@@ -94,7 +101,7 @@ def _set_window_icon(root: Any) -> Any | None:
         from .app_icon import icon_png_base64, make_icon, write_ico
 
         if sys.platform == "win32":
-            ico = Path(tempfile.gettempdir()) / "pcremote-icon.ico"
+            ico = Path(tempfile.gettempdir()) / ico_filename()
             write_ico(ico)
             root.iconbitmap(str(ico))  # also stops customtkinter's own default icon
         photo = tkinter.PhotoImage(master=root, data=icon_png_base64(64))
@@ -107,17 +114,19 @@ def _set_window_icon(root: Any) -> Any | None:
 
 
 def run_gui(cfg: ServerConfig, backend: InputBackend, config_path: Path, *, runner: Runner,
-            start_hidden: bool = False, instance_port: int = INSTANCE_PORT) -> int:
+            start_hidden: bool = False, instance_port: int | None = None) -> int:
     """Run the desktop app until Quit. A second launch just shows the first one's window."""
+    if instance_port is None:
+        instance_port = default_instance_port()
     events: queue.Queue[Event] = queue.Queue()
     lock = SingleInstance(lambda: events.put("show"), instance_port)
     held = lock.acquire()
     if not held:
         if notify_running_instance(instance_port):
-            log.info("PcRemote is already running: showed its window instead")
+            log.info("%s is already running: showed its window instead", app_name())
             return 0
-        log.warning("port %d is busy (not PcRemote); running without the single-instance guard",
-                    instance_port)
+        log.warning("port %d is busy (not %s); running without the single-instance guard",
+                    instance_port, app_name())
     try:
         return _run_window(cfg, backend, config_path, runner, start_hidden, events)
     finally:
@@ -128,6 +137,10 @@ def run_gui(cfg: ServerConfig, backend: InputBackend, config_path: Path, *, runn
 def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, runner: Runner,
                 start_hidden: bool, events: queue.Queue[Event]) -> int:
     try:
+        # Windowed PyInstaller builds have sys.stderr = None; guard against library warnings calling .write().
+        if sys.stderr is None:
+            import io
+            sys.stderr = io.StringIO()
         import customtkinter as ctk  # type: ignore[import-not-found, import-untyped, unused-ignore]
 
         from .gui_window import PcRemoteWindow
@@ -140,7 +153,7 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
         return _run_headless(cfg, backend, runner)
 
     server = ServerThread(cfg, backend, runner)
-    autostart = Autostart() if autostart_supported() else None
+    autostart = None if is_preview() else (Autostart() if autostart_supported() else None)
     if autostart is not None and getattr(sys, "frozen", False):
         autostart.repair()
     actions = SettingsActions(cfg, config_path, server, autostart, pc_files(cfg.dry_run))
@@ -154,7 +167,7 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
         root.withdraw()
         if not state["hidden_once"]:
             state["hidden_once"] = True
-            _notify(tray, "PcRemote keeps running here. Right-click the icon to quit.")
+            _notify(tray, f"{app_name()} keeps running here. Right-click the icon to quit.")
 
     next_lookup: float | None = 0.0  # None while a lookup is running
 
@@ -321,7 +334,7 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
 
 def _notify(tray: Any, text: str) -> None:
     try:
-        tray.notify(text, "PcRemote")
+        tray.notify(text, app_name())
     except Exception:  # notifications are optional per backend
         pass
 

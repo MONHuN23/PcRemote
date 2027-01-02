@@ -169,17 +169,18 @@ class TwoPhonesTest {
         press("btn_controls")
         node("favorite_brave").assertIsNotEnabled()
         for ((entry, resting) in listOf("controls_apps" to "app_brave", "controls_windows" to "controls_minimize_window",
-            "controls_power" to "power_lock")) {
+            "controls_timer" to "timer_review")) {
             tap(entry)
             if (rule.onAllNodesWithTag(resting).fetchSemanticsNodes().isNotEmpty()) node(resting).assertIsNotEnabled()
             press("controls_back")
         }
-        tap("controls_power")
+        press("controls_close")
+        press("btn_power")
         for (action in PowerAction.entries) node("power_${action.name.lowercase()}").assertIsNotEnabled()
-        tap("controls_timer")
+        press("power_timer")
         node("timer_review").assertIsNotEnabled()
         press("controls_back")
-        press("controls_back")
+        press("btn_controls")
         tap("controls_displays")
         node("display_jump_1").performScrollTo().assertIsNotEnabled()
         node("display_lock_1").performScrollTo().assertIsNotEnabled()
@@ -356,7 +357,6 @@ class TwoPhonesTest {
         assertEquals(NOT_DONE, state.desk.problem)
         press("controls_back")
 
-        tap("controls_power")
         tap("controls_timer")
         tap("timer_review")
         press("timer_start_confirm")
@@ -506,8 +506,8 @@ class TwoPhonesTest {
         shoot("busy$size")
         press("btn_controls")
         shoot("controls$size")
-        tap("controls_power")
-        shoot("power$size")
+        tap("controls_timer")
+        shoot("timer$size")
         press("controls_close")
         press("btn_media")
         shoot("media$size")

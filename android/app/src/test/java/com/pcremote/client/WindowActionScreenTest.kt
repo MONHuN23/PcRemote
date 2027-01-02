@@ -370,9 +370,8 @@ class WindowActionScreenTest {
         list(listOf(w4))
         rule.onNodeWithTag("window_details").assertTextContains("Spotify")
         press("controls_back")
-        tap("app_yt") // a start is still asked about
-        rule.onNodeWithTag("app_launch_dialog").assertIsDisplayed()
-        press("app_launch_confirm")
+        tap("app_yt") // F-13*: local network launches immediately in one tap (matching Favorites)
+        rule.onNodeWithTag("app_launch_dialog").assertDoesNotExist()
         assertEquals(true to "tv", sent<AppLaunchMessage>().last().let { it.start to it.displayId })
         assertEquals(2, sent<AppLaunchMessage>().size)
     }

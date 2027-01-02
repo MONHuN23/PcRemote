@@ -67,7 +67,7 @@ internal fun ActionTile(
     }
     Row(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).alpha(if (usable) 1f else DISABLED_ALPHA)
         .background(color, shape)
-        .then(if (outlined) Modifier.border(1.dp, CardEdge, shape) else Modifier)
+        .then(if (outlined) Modifier.border(1.dp, OutlineEdge, shape) else Modifier)
         .then(if (focused) Modifier.border(2.dp, if (primary) OnAccent else AccentBlue, shape) else Modifier)
         .semantics {
             if (name != label) contentDescription = name

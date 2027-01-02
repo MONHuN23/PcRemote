@@ -73,7 +73,7 @@ internal fun VolumeSection(
 @Composable
 private fun RowScope.Segment(label: String, chosen: Boolean, modifier: Modifier, click: () -> Unit) {
     Box(
-        modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp))
+        modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
             .background(if (chosen) Selected else Color.Transparent)
             .selectable(chosen, role = Role.RadioButton) { if (!chosen) click() }
             .padding(horizontal = 14.dp, vertical = 6.dp),

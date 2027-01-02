@@ -58,8 +58,10 @@ UI_ICON_NAMES = (
     "chevdown",
     "route",
     "back",
+    "chevright",
     "chevup",
     "plus",
+    "search",
     "app",
     "apps",
     "browser",
@@ -229,6 +231,8 @@ def make_ui_icon(name: str, color: str | tuple[int, int, int] | tuple[int, int, 
         poly([(7.0, 5.8), (15.2, 5.8)])
     elif name == "back":
         poly([(14.8, 6.0), (8.8, 12.0), (14.8, 18.0)])
+    elif name == "chevright":
+        poly([(9.2, 6.0), (15.2, 12.0), (9.2, 18.0)])
     elif name == "chevdown":
         poly([(6.0, 9.2), (12.0, 15.2), (18.0, 9.2)])
     elif name == "chevup":
@@ -236,6 +240,9 @@ def make_ui_icon(name: str, color: str | tuple[int, int, int] | tuple[int, int, 
     elif name == "plus":
         poly([(12.0, 5.0), (12.0, 19.0)])
         poly([(5.0, 12.0), (19.0, 12.0)])
+    elif name == "search":
+        d.ellipse((*pt(3.5, 3.5), *pt(17.5, 17.5)), outline=ink, width=w)
+        poly([(15.6, 15.6), (20.8, 20.8)])
     elif name == "app":
         rrect(3.0, 4.0, 21.0, 20.0, 2.2)
         poly([(3.6, 9.0), (20.4, 9.0)])

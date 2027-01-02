@@ -92,8 +92,10 @@ class ConnectionSheetTest {
         composeRule.onNodeWithTag("btn_manual_connect").performScrollTo().performClick()
         assertEquals(Triple("192.168.1.99", 9880, null), connectedArgs)
 
-        composeRule.onNodeWithTag("btn_reconnect").performScrollTo().performClick()
-        assertEquals(1, reconnectClicks)
+        // F-03: Redundant Reconnect button is hidden while already connected and healthy.
+        composeRule.onNodeWithTag("btn_reconnect").assertDoesNotExist()
+        // Connected LAN host in Nearby PCs is badged as "Connected".
+        composeRule.onNodeWithTag("discovered_host_connected_badge", useUnmergedTree = true).assertExists()
         // Disconnect
         composeRule.onNodeWithTag("btn_disconnect").performScrollTo().performClick()
         assertEquals(1, disconnectCount)
@@ -165,7 +167,9 @@ class ConnectionSheetTest {
         composeRule.onNodeWithTag("slider_scroll_speed").assertIsDisplayed()
         composeRule.onNodeWithTag("switch_natural_scroll").performScrollTo().performClick()
         composeRule.onNodeWithTag("switch_haptics").performScrollTo().performClick()
-        composeRule.onNodeWithTag("btn_switch_pc").performScrollTo().performClick()
+        // F-08: Single Connect to PC row opens ConnectionSheet directly; redundant Switch PC removed.
+        composeRule.onNodeWithTag("btn_switch_pc").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn_connect").performScrollTo().performClick()
 
         assertEquals(false, naturalScrollSet)
         assertEquals(false, hapticsSet)
@@ -333,13 +337,15 @@ class ConnectionSheetTest {
                 })
             }
         }
-        // Offline, on the way and connected: always there, next to Disconnect and not instead of it.
+        // F-03: Active paired Tailscale alternate route is managed via Local | Tailscale & Remote access,
+        // so it isn't duplicated in Saved PCs while active. Forgetting the active PC works in every state,
+        // and forgetting the Tailscale route works from Remote access.
         for (now in listOf(ConnectionState.Disconnected, ConnectionState.Connecting(), ConnectionState.Reconnecting(2), ConnectionState.Unreachable,
             ConnectionState.PinRequired("TV-PC"), ConnectionState.NoPinConfirmation("TV-PC"), ConnectionState.ReplacedElsewhere,
             ConnectionState.Authenticating("TV-PC"), ConnectionState.Connected("TV-PC", "s"))) {
             state = state.copy(connectionState = now)
             composeRule.onNodeWithTag("btn_forget").performScrollTo().assertIsEnabled()
-            composeRule.onNodeWithTag("btn_forget_${away.host}_9876").performScrollTo().assertIsEnabled()
+            composeRule.onNodeWithTag("saved_${away.host}_9876").assertDoesNotExist()
         }
         composeRule.onNodeWithTag("btn_disconnect").assertExists()
 
@@ -351,11 +357,13 @@ class ConnectionSheetTest {
         composeRule.onNodeWithTag("forget_dialog").assertDoesNotExist()
         assertTrue(forgot.isEmpty() && sent.isEmpty())
 
-        composeRule.onNodeWithTag("btn_forget_${away.host}_9876").performScrollTo().performClick()
+        composeRule.onNodeWithTag("remote_access").performScrollTo().performClick()
+        composeRule.onNodeWithTag("btn_forget_remote").performScrollTo().performClick()
         composeRule.onNode(hasText("Tailscale · ${away.address}") and hasAnyAncestor(hasTestTag("forget_dialog"))).assertIsDisplayed()
         composeRule.onNodeWithText("The connection ends.", substring = true).assertDoesNotExist()
         composeRule.onNodeWithTag("forget_confirm").performClick()
         assertEquals(listOf(away), forgot)
+        composeRule.onNodeWithTag("connection_back").performClick()
         composeRule.onNodeWithTag("saved_${away.host}_9876").assertDoesNotExist()
 
         // Another PC is chosen: the saved one stays in reach. A failure is told.

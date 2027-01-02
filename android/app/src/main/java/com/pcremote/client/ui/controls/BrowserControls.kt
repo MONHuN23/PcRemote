@@ -9,6 +9,7 @@ import androidx.compose.ui.platform.testTag
 import com.pcremote.client.data.BrowserAction
 import com.pcremote.client.data.BrowserSettings
 import com.pcremote.client.protocol.BrowserActionMessage
+import com.pcremote.client.protocol.KeyMessage
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.theme.*
 
@@ -21,8 +22,8 @@ private val BrowserAction.icon get() = when (this) {
     BrowserAction.PREVIOUS_TAB -> Glyphs.Previous
     BrowserAction.NEXT_TAB -> Glyphs.Next
     BrowserAction.REFRESH -> Glyphs.Restart
-    BrowserAction.ADDRESS -> Glyphs.Pencil
-    BrowserAction.FIND -> Glyphs.Zoom
+    BrowserAction.ADDRESS -> Glyphs.Link
+    BrowserAction.FIND -> Glyphs.Search
     BrowserAction.DOWNLOADS -> Glyphs.Download
     BrowserAction.HISTORY -> Glyphs.Clock
     BrowserAction.MENU -> Glyphs.Menu
@@ -30,12 +31,25 @@ private val BrowserAction.icon get() = when (this) {
 
 @Composable
 internal fun RowScope.BrowserButtons(
-    settings: BrowserSettings, ref: String, more: () -> Unit, send: (BrowserActionMessage) -> Boolean,
+    settings: BrowserSettings,
+    ref: String,
+    more: () -> Unit,
+    fallbackGlobal: Boolean = false,
+    sendKey: (KeyMessage) -> Boolean = { false },
+    send: (BrowserActionMessage) -> Boolean,
 ) {
-    key(ref, settings.quick) {
+    key(ref, settings.quick, fallbackGlobal) {
         for (action in settings.quick) {
-            GroupButton(action.label, action.icon, Modifier.weight(1f).testTag("browser_" + action.wire), ref.isNotEmpty()) {
-                send(BrowserActionMessage(action.wire, ref))
+            val globalKey = when {
+                ref.isNotEmpty() || !fallbackGlobal -> null
+                action == BrowserAction.BACK -> KeyMessage("browser_back")
+                action == BrowserAction.FORWARD -> KeyMessage("browser_forward")
+                else -> null
+            }
+            val usable = ref.isNotEmpty() || globalKey != null
+            GroupButton(action.label, action.icon, Modifier.weight(1f).testTag("browser_" + action.wire), usable) {
+                if (globalKey != null) sendKey(globalKey)
+                else send(BrowserActionMessage(action.wire, ref))
             }
         }
         GroupButton("More browser shortcuts", Glyphs.More, Modifier.weight(1f).testTag("browser_more")) {

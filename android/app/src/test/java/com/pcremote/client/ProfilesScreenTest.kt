@@ -204,17 +204,26 @@ class ProfilesScreenTest {
         receive(DisplayDesk.displays(desk, "reverted"))
         looked()
 
-        // The same from the current layout: with a profile on, it is that profile's display.
+        // F-12: Selecting a new primary stages confirmation before sending SetDisplayConfigMessage.
         link.clearSentMessages()
         tap("profiles_primary")
         rule.onNodeWithText("1 · DELL U2719D").performClick()
         rule.waitForIdle()
+        assertTrue(sent<SetDisplayConfigMessage>().isEmpty())
+        tap("profiles_primary_cancel")
+        rule.onNodeWithTag("profiles_primary_apply").assertDoesNotExist()
+        tap("profiles_primary")
+        rule.onNodeWithText("1 · DELL U2719D").performClick()
+        rule.waitForIdle()
+        tap("profiles_primary_apply")
         assertEquals(listOf(SetDisplayConfigMessage("profile", "desktop", "r1", "left")), sent<SetDisplayConfigMessage>())
         receive(DisplayDesk.displays(desk, "rejected"))
         looked(profiles = listOf(DisplayDesk.all))
         tap("profiles_primary")
         rule.onNodeWithText("1 · DELL U2719D").performClick()
         rule.waitForIdle()
+        assertTrue(sent<SetDisplayConfigMessage>().isEmpty())
+        tap("profiles_primary_apply")
         assertEquals(listOf(SetDisplayConfigMessage("set_primary", "left")), sent<SetDisplayConfigMessage>())
     }
 
@@ -362,9 +371,9 @@ class ProfilesScreenTest {
         controller.recreate()
         rule.waitForIdle()
         rule.onNodeWithTag("profile_preview").assertIsDisplayed()
+        // F-04: Cancelling a Controls -> Presets preview returns straight to Controls!
         press("profile_preview_cancel")
-        back()
-        back()
+        rule.onNodeWithTag("controls_sheet").assertIsDisplayed()
         tap("controls_desktop")
         looked(profiles = listOf(DisplayDesk.all))
         rule.onNodeWithTag("profile_preview").assertDoesNotExist()

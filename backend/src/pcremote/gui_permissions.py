@@ -27,7 +27,7 @@ def permissions_state(cfg: ServerConfig) -> str:
 
 class PermissionsPage(SubPage):
     def __init__(self, window: PcRemoteWindow, settings: Any) -> None:
-        super().__init__(window, settings, section="OPEN WINDOWS", icon="shield", title="Permissions")
+        super().__init__(window, settings, icon="shield", title="Open windows")
         content = self._card(self.frame)
         window._eyebrow(content, "WINDOWS · LOCAL PIN ONLY")
         self.sw_list = window._switch_row(

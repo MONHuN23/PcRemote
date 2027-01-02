@@ -19,7 +19,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.*
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.pcremote.client.BuildConfig
 import com.pcremote.client.data.SavedPc
 import com.pcremote.client.data.transport.ConnectionState
 import com.pcremote.client.ui.*
@@ -79,19 +82,40 @@ fun ConnectionSheetContent(
                 if (remotePage) RemoteAccessPage(uiState, busy, { h, p -> remotePage = false; onConnectToHost(h, p, null) }) {
                     asking = uiState.saved.find { it.remote }?.address
                 } else {
-                    CurrentPc(uiState, busy, onConnectToHost, onSubmitPin, onDisconnect, onReconnect, onAcceptNoPin,
-                        onSelectRoute, { onRescan(); scope.launch { others.bringIntoView() } }) { asking = it.address }
-                    Entry("Remote access", uiState.remote?.let { "Tailscale · ${it.host}" } ?: "Tailscale · not set up",
-                        Glyphs.Route, "remote_access") { remotePage = true }
-                    val otherPcs = uiState.saved.filterNot { it.isAt(uiState.currentHost, uiState.currentPort) }
-                    Column(Modifier.bringIntoViewRequester(others), Arrangement.spacedBy(8.dp)) {
-                    if (otherPcs.isNotEmpty()) {
-                        Text("Saved PCs", Modifier.padding(top = 8.dp).semantics { heading() }, style = Body)
-                        for (pc in otherPcs) key(pc.address) {
-                            SavedRow(pc, { onConnectToHost(pc.host, pc.port, null) }) { asking = pc.address }
+                    val firstLaunch = uiState.currentHost == null && uiState.saved.isEmpty()
+                    if (firstLaunch) {
+                        uiState.errorMessage?.let {
+                            Text(it, Modifier.testTag("connection_error"), StatusErrorColor, style = Detail)
                         }
-                    }
-                    NearbyPcs(uiState, busy, onRescan) { h, p -> onConnectToHost(h, p, null) }
+                        NearbyPcs(uiState, busy, onRescan) { h, p -> onConnectToHost(h, p, null) }
+                        Rule()
+                        Entry("Remote access", uiState.remote?.let { "Tailscale · ${it.host}" } ?: "Tailscale · not set up",
+                            Glyphs.Route, "remote_access") { remotePage = true }
+                    } else {
+                        CurrentPc(uiState, busy, onConnectToHost, onSubmitPin, onDisconnect, onReconnect, onAcceptNoPin,
+                            onSelectRoute, { onRescan(); scope.launch { others.bringIntoView() } }) { asking = it.address }
+                        Entry("Remote access", uiState.remote?.let { "Tailscale · ${it.host}" } ?: "Tailscale · not set up",
+                            Glyphs.Route, "remote_access") { remotePage = true }
+                        val activeIsPaired = uiState.remote != null && uiState.localHost != null && (
+                            (uiState.currentHost == uiState.localHost && uiState.currentPort == uiState.localPort) ||
+                                (uiState.currentHost == uiState.remote.host && uiState.currentPort == uiState.remote.port)
+                            )
+                        val otherPcs = uiState.saved.filterNot { pc ->
+                            pc.isAt(uiState.currentHost, uiState.currentPort) ||
+                                (activeIsPaired && (
+                                    pc.isAt(uiState.localHost, uiState.localPort) ||
+                                        pc.isAt(uiState.remote?.host, uiState.remote?.port ?: -1)
+                                    ))
+                        }
+                        Column(Modifier.bringIntoViewRequester(others), Arrangement.spacedBy(8.dp)) {
+                            if (otherPcs.isNotEmpty()) {
+                                Text("Saved PCs", Modifier.padding(top = 8.dp).semantics { heading() }, style = Body)
+                                for (pc in otherPcs) key(pc.address) {
+                                    SavedRow(pc, { onConnectToHost(pc.host, pc.port, null) }) { asking = pc.address }
+                                }
+                            }
+                            NearbyPcs(uiState, busy, onRescan) { h, p -> onConnectToHost(h, p, null) }
+                        }
                     }
                     ManualConnection(uiState, busy) { h, p -> onConnectToHost(h, p, null) }
                     Troubleshooting()
@@ -152,7 +176,7 @@ private fun CurrentPc(
             ActionTile("Connect to new address", Modifier.fillMaxWidth().testTag("btn_moved_host"),
                 primary = true) { onConnectToHost(pc.host, pc.port, null) }
         }
-        val reconnect: (@Composable (Modifier) -> Unit)? = if (uiState.currentHost == null) null else ({
+        val reconnect: (@Composable (Modifier) -> Unit)? = if (uiState.currentHost == null || activeSession) null else ({
             ActionTile(if (lost) "Retry" else "Reconnect", it.testTag("btn_reconnect"), fill = Selected, ink = OnSelectedBlue,
                 padding = 4.dp, click = onReconnect)
         })
@@ -196,8 +220,16 @@ private fun PinEntry(state: ConnectionState, value: TextFieldValue, change: (Tex
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { verify() }), shape = fieldShape, colors = fieldColors())
         }
-        (state as? ConnectionState.PinRequired)?.errorMessage?.let {
-            Text(it.ifBlank { "Check the PC PIN and try again." }, Modifier.testTag("pin_error_text"), StatusErrorColor, style = Detail)
+        (state as? ConnectionState.PinRequired)?.errorMessage?.let { raw ->
+            val msg = when {
+                raw.isBlank() ||
+                    raw.equals("Invalid PIN", ignoreCase = true) ||
+                    raw.equals("Wrong PIN", ignoreCase = true) ||
+                    raw.equals("Authentication failed", ignoreCase = true) ->
+                    "Wrong PIN — check the PcRemote window or system tray on the PC."
+                else -> raw
+            }
+            Text(msg, Modifier.testTag("pin_error_text"), StatusErrorColor, style = Detail)
         }
         SideBySide(listOf(
             { ActionTile("Cancel", it.testTag("btn_cancel_pin"), click = onCancel) },
@@ -223,11 +255,41 @@ private fun NearbyPcs(uiState: UiState, busy: Boolean, onRescan: () -> Unit, onC
     if (uiState.scanFailed) Hint("Scan failed. Try again or enter an address.", "scan_failed", StatusErrorColor)
     else if (uiState.discoveredHosts.isEmpty()) Hint(if (uiState.isScanning) "Searching Wi-Fi…"
         else "No PCs found. Check the same Wi-Fi or enter an address below.", "scan_empty")
+    val activeSession = uiState.connectionState is ConnectionState.Connected && uiState.power.stage == null
     for (pc in uiState.discoveredHosts.distinctBy { it.host to it.port }) key(pc.host, pc.port) {
         val same = pc.host == uiState.currentHost && pc.port == uiState.currentPort
-        Entry(pc.hostname, "${pc.host}:${pc.port}" + if (pc.authRequired) "" else " · No PIN",
-            "discovered_host_${pc.host}_${pc.port}", Modifier.semantics { selected = same }, enabled = !(same && busy),
-            icon = { RowIcon(Glyphs.Displays) }, end = { Chevron(Glyphs.ChevronRight) }) { onConnect(pc.host, pc.port) }
+        val connectedHere = same && activeSession && !uiState.onRemote
+        if (connectedHere) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                    .background(ControlSurface, buttonShape)
+                    .border(1.dp, FrontEdge, buttonShape)
+                    .semantics(mergeDescendants = true) { selected = true }
+                    .testTag("discovered_host_${pc.host}_${pc.port}")
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                Arrangement.spacedBy(13.dp), Alignment.CenterVertically,
+            ) {
+                RowIcon(Glyphs.Displays)
+                Column(Modifier.weight(1f)) {
+                    Text(pc.hostname, style = Body.copy(lineHeight = 19.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("${pc.host}:${pc.port}" + if (pc.authRequired) "" else " · No PIN",
+                        Modifier.padding(top = 2.dp), TextSecondary, style = Detail)
+                }
+                Text(
+                    "Connected",
+                    Modifier.background(Selected, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                        .testTag("discovered_host_connected_badge"),
+                    StatusConnectedColor,
+                    style = Detail.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                    maxLines = 1,
+                )
+            }
+        } else {
+            Entry(pc.hostname, "${pc.host}:${pc.port}" + if (pc.authRequired) "" else " · No PIN",
+                "discovered_host_${pc.host}_${pc.port}", Modifier.semantics { selected = same }, enabled = !(same && busy),
+                icon = { RowIcon(Glyphs.Displays) }, end = { Chevron(Glyphs.ChevronRight) }) { onConnect(pc.host, pc.port) }
+        }
     }
 }
 
@@ -238,7 +300,8 @@ private fun ManualConnection(uiState: UiState, busy: Boolean, onConnect: (String
     val savedPort = if (uiState.onRemote) uiState.localPort else uiState.currentPort
     var host by remember(savedHost) { mutableStateOf(savedHost.orEmpty()) }
     var port by remember(savedPort) { mutableStateOf(savedPort.toString()) }
-    val number = if (port.isEmpty()) 9876 else port.takeIf { it.all { c -> c in '0'..'9' } }
+    val defaultPort = BuildConfig.DEFAULT_WS_PORT
+    val number = if (port.isEmpty()) defaultPort else port.takeIf { it.all { c -> c in '0'..'9' } }
         ?.toIntOrNull()?.takeIf { it in 1..65535 }
     // The PC window shows "ip:port": accept that pasted into the address field as is.
     val pasted = addressWithPort.matchEntire(host.trim())
@@ -258,7 +321,7 @@ private fun ManualConnection(uiState: UiState, busy: Boolean, onConnect: (String
     val portField: @Composable (Modifier) -> Unit = { mod ->
         Column(mod) {
             LabeledField("Port", port, { port = it }, "manual_port_input", isError = number == null,
-                field = Modifier.focusRequester(portFocus).onFocusChanged { if (!it.hasFocus && port.isEmpty()) port = "9876" },
+                field = Modifier.focusRequester(portFocus).onFocusChanged { if (!it.hasFocus && port.isEmpty()) port = defaultPort.toString() },
                 keyboard = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                 actions = KeyboardActions(onDone = { connect() }))
             if (number == null) Text("Enter 1–65535", color = StatusErrorColor, style = Detail)
@@ -278,7 +341,7 @@ private fun ManualConnection(uiState: UiState, busy: Boolean, onConnect: (String
 @Composable
 private fun Troubleshooting() {
     if (foldout("Troubleshooting", Glyphs.Help, "troubleshooting")) Hint(
-        "Check Windows sign-in, PcRemote startup and port 9876. For Tailscale check the approved phone, firewall, VPN and " +
+        "Check Windows sign-in, PcRemote startup and port ${BuildConfig.DEFAULT_WS_PORT}. For Tailscale check the approved phone, firewall, VPN and " +
             "DNS. Try the paired IP if DNS is unavailable.", "troubleshooting_text")
 }
 

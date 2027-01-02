@@ -46,27 +46,56 @@ internal fun ProfilesSheet(
     var deleting by rememberSaveable { mutableStateOf<String?>(null) }
     val usable = state.ready && displays.switching == null && !LocalBlocked.current
     val now = displays.displays
+    val activePrimaryId = now.find { it.primary }?.id
+    var pendingPrimary by rememberSaveable(activePrimaryId, now.size) { mutableStateOf<String?>(null) }
     fun label(id: String) = now.find { it.id == id }?.label
         ?: state.setup?.targets?.find { it.id == id }?.label ?: "Display"
 
     WorkPanel(modifier.testTag("profiles_sheet"), notice = LocalNotice.current ?: displayNotice(displays),
-        noticeTag = "display_result", header = {
+        noticeTag = "display_result", onClose = onClose, header = {
             ActionTile("Back", Modifier.testTag("profiles_back"), Glyphs.ArrowLeft, flat = true, click = onBack)
             Text("Display profiles", Modifier.weight(1f).semantics { heading() }, style = Title)
             Close("profiles_close", onClose)
         }) {
         if (now.isNotEmpty()) {
-            PrimaryPicker("Primary display · Current layout", now, usable && displays.canSwitch, "profiles_primary") { id ->
-                // While a profile is on, Keep makes this its default, too.
-                val profile = state.activeProfile
-                if (profile != null) onSwitch("profile", profile.id, id) else onSwitch("set_primary", id, null)
+            PrimaryPicker(
+                name = "Primary display · Current layout",
+                displays = now,
+                enabled = usable && displays.canSwitch,
+                tag = "profiles_primary",
+                selectedId = pendingPrimary,
+            ) { id ->
+                pendingPrimary = id.takeIf { it != activePrimaryId }
+            }
+            if (now.size > 1 && displays.canSwitch) {
+                val staged = pendingPrimary
+                if (staged == null) {
+                    Hint("Choose a screen, then confirm to start a 15 s trial.", "profiles_primary_hint")
+                } else {
+                    Row(Modifier.fillMaxWidth().testTag("profiles_primary_confirm"), Arrangement.spacedBy(8.dp)) {
+                        OutlineButton("Cancel", Modifier.weight(1f).testTag("profiles_primary_cancel"), enabled = usable) {
+                            pendingPrimary = null
+                        }
+                        ActionTile(
+                            name = "Try primary change (15 s)",
+                            modifier = Modifier.weight(1.6f).testTag("profiles_primary_apply"),
+                            enabled = usable,
+                            primary = true,
+                        ) {
+                            val profile = state.activeProfile
+                            pendingPrimary = null
+                            if (profile != null) onSwitch("profile", profile.id, staged)
+                            else onSwitch("set_primary", staged, null)
+                        }
+                    }
+                }
             }
             LayoutMap(now, "Current layout", "profiles_map")
         }
         val setup = state.setup
         if (setup?.available != true) {
             if (state.loading) {
-                Hint("Asking the PC…", "profiles_loading")
+                LoadingHint("Asking the PC…", "profiles_loading")
             } else {
                 Hint("The PC can’t read its displays now.", "profiles_unavailable", WarningColor)
                 OutlineButton("Try again", Modifier.fillMaxWidth().testTag("profiles_refresh"), click = onRefresh)

@@ -177,8 +177,8 @@ class MockupMatchTest {
         assertTrue(model.uiState.value.connectionState is com.pcremote.client.data.transport.ConnectionState.Connected)
         press("forget_confirm")
         rule.onNodeWithTag("btn_forget").assertDoesNotExist()
-        rule.onNodeWithTag("connection_state").assertTextEquals("Disconnected")
-        rule.onNodeWithText("No saved PC").assertExists()
+        // F-03: With no saved PC remaining, Connect to PC promotes Nearby PCs to the top cleanly.
+        rule.onNodeWithTag("btn_rescan").assertExists()
         press("close_connection")
         rule.onNodeWithTag("connection_status_badge").assertExists()
         assertTrue(model.uiState.value.saved.isEmpty())
@@ -283,8 +283,7 @@ class MockupMatchTest {
     @Test
     fun sleepTimer() {
         press("btn_controls")
-        tap("controls_power")
-        shoot("power-0")
+        // F-07*: Sleep timer is directly on Controls HOME (no redundant Power & timer sub-page).
         tap("controls_timer")
         shoot("timer-0")
         rule.onNodeWithTag("timer_preset_30_min").assertIsSelected()
@@ -297,7 +296,6 @@ class MockupMatchTest {
             timer = TimerInfo("t", 1, "running", "sleep", 1800, 1_799_500)))
         shoot("timer-running-0")
         press("controls_back")
-        press("controls_back")
         shoot("controls-timer-0")
         press("controls_close")
         press("btn_power")
@@ -305,9 +303,13 @@ class MockupMatchTest {
     }
 
     @Test
-    fun goodNightOnlyFillsInTheForm() {
+    fun goodNightConfirmsDirectlyWithCustomizeEscapeHatch() {
         press("btn_controls")
         tap("controls_good_night")
+        // F-07: Good Night jumps directly to confirmation dialog with a customize escape hatch.
+        rule.onNodeWithTag("good_night_dialog").assertIsDisplayed()
+        assertTrue(sent<TimerSetMessage>().isEmpty())
+        press("good_night_customize")
         rule.onNodeWithTag("timer_action").assertContentDescriptionEquals("Action, Sleep")
         rule.onNodeWithTag("timer_preset_30_min").assertIsSelected()
         assertTrue(sent<TimerSetMessage>().isEmpty())
@@ -320,7 +322,7 @@ class MockupMatchTest {
         shootDialogOrActivity("settings-0")
         rule.onNodeWithTag("popup_mode_picker").performScrollTo()
         shootDialogOrActivity("settings-1")
-        rule.onNodeWithTag("btn_switch_pc").performScrollTo()
+        rule.onNodeWithTag("btn_connect").performScrollTo()
         shootDialogOrActivity("settings-2")
         tap("switch_auto_enter")
         assertEquals(false, model.uiState.value.autoEnter)

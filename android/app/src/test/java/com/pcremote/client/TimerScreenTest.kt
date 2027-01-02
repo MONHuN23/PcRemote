@@ -93,7 +93,6 @@ class TimerScreenTest {
 
     private fun openTimer() {
         press("btn_controls")
-        tap("controls_power")
         tap("controls_timer")
     }
 
@@ -101,9 +100,8 @@ class TimerScreenTest {
 
     private fun walkThrough(size: String) {
         press("btn_controls")
-        tap("controls_power")
         rule.onNodeWithTag("controls_timer").performScrollTo().assertIsDisplayed()
-        shoot("timer-power$size")
+        shoot("timer-controls-home$size")
         tap("controls_timer")
         for (tag in listOf("timer_action", "timer_preset_15_min", "timer_preset_60_min", "timer_amount", "timer_unit",
             "timer_review")) target(tag)
@@ -122,7 +120,6 @@ class TimerScreenTest {
         target("timer_cancel")
         rule.onNodeWithTag("timer_running").performScrollTo()
         shoot("timer-running$size")
-        press("controls_back")
         press("controls_back")
         rule.onNodeWithTag("timer_card").performScrollTo().assertIsDisplayed()
         shoot("timer-home$size")

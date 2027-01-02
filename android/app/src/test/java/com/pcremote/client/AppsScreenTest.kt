@@ -146,8 +146,32 @@ class AppsScreenTest {
         assertEquals(2, launches.size)
     }
 
+    private fun connectRemote() {
+        rule.runOnIdle {
+            link.mockSessionId = "remote-session"
+            ViewModelProvider(controller.get())[RemoteViewModel::class.java].connectToHost("100.84.0.10", 9876, null)
+        }
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        rule.waitForIdle()
+        list()
+        link.clearSentMessages()
+    }
+
     @Test
     fun aStartIsConfirmedAndARunningAppIsNot() {
+        // F-13*: Local network launches on 1 tap without a confirmation modal (consistent with Favorites).
+        press("btn_controls")
+        tap("controls_apps")
+        tap("app_vlc")
+        rule.onNodeWithTag("app_launch_dialog").assertDoesNotExist()
+        assertEquals("vlc", launches.single().id)
+        answer("opened")
+        tap("app_brave")
+        rule.onNodeWithTag("app_launch_dialog").assertDoesNotExist()
+        assertEquals("brave", launches.last().id)
+
+        // Tailscale preserves explicit launch confirmation.
+        connectRemote()
         press("btn_controls")
         tap("controls_apps")
         tap("app_vlc")
@@ -241,6 +265,8 @@ class AppsScreenTest {
 
     @Test
     fun rotationKeepsTheQuestion() {
+        // F-13*: Confirmation modal is preserved on Tailscale connections and survives rotation.
+        connectRemote()
         press("btn_controls")
         tap("controls_apps")
         tap("app_vlc")

@@ -2,6 +2,7 @@ package com.pcremote.client.ui
 
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.*
@@ -14,6 +15,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.Dp
@@ -21,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pcremote.client.ui.*
 import com.pcremote.client.ui.theme.*
+import kotlinx.coroutines.launch
 
 internal val LocalNotice = compositionLocalOf<String?> { null }
 internal val LocalBlocked = compositionLocalOf { false }
@@ -46,7 +49,9 @@ internal fun Notice(message: String, modifier: Modifier = Modifier) {
 @Composable
 internal fun WorkPanel(
     modifier: Modifier, keyboard: Boolean = false, notice: String? = LocalNotice.current,
-    noticeTag: String = "notice", scroll: ScrollState = rememberScrollState(), header: @Composable RowScope.() -> Unit,
+    noticeTag: String = "notice", scroll: ScrollState = rememberScrollState(),
+    onClose: (() -> Unit)? = null,
+    header: @Composable RowScope.() -> Unit,
     body: @Composable ColumnScope.() -> Unit,
 ) {
     BoxWithConstraints(modifier, contentAlignment = Alignment.BottomCenter) {
@@ -58,17 +63,55 @@ internal fun WorkPanel(
         val short = cap < 260.dp
         val cover = LocalPanelCover.current
         DisposableEffect(cover) { onDispose { cover(0) } }
+        val density = LocalDensity.current
+        val dismissThresholdPx = with(density) { 56.dp.toPx() }
+        val dragOffsetY = remember { Animatable(0f) }
+        val scope = rememberCoroutineScope()
+        val currentOnClose by rememberUpdatedState(onClose)
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             // Over the touchpad, where it moves nothing in the panel.
             if (!short && notice != null) Notice(notice, Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp).testTag(noticeTag))
             Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()
                 .heightIn(min = minOf(cap, dock), max = cap)
-                .onSizeChanged { cover(it.height) }.graphicsLayer { this.alpha = fade.value }
+                .onSizeChanged { cover(it.height) }
+                .graphicsLayer {
+                    this.alpha = fade.value
+                    this.translationY = dragOffsetY.value
+                }
                 .background(PanelSurface, panelShape).pointerInput(Unit) { awaitPointerEventScope {
                     while (true) awaitPointerEvent()
                 } }.padding(horizontal = side).padding(bottom = 16.dp)) {
-                if (!keyboard) GrabBar(if (short) 4.dp else 7.dp)
-                OnThisPhone { PanelHeader(if (keyboard || short) 48.dp else 52.dp, header) }
+                val dragModifier = if (!keyboard && currentOnClose != null) {
+                    Modifier.testTag("panel_drag_header").pointerInput(dismissThresholdPx) {
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { change, dragAmount ->
+                                val next = (dragOffsetY.value + dragAmount).coerceAtLeast(0f)
+                                if (next > 0f || dragAmount > 0f) {
+                                    change.consume()
+                                    scope.launch { dragOffsetY.snapTo(next) }
+                                }
+                            },
+                            onDragEnd = {
+                                val closeAction = currentOnClose
+                                if (dragOffsetY.value >= dismissThresholdPx && closeAction != null) {
+                                    scope.launch { dragOffsetY.snapTo(0f) }
+                                    closeAction()
+                                } else {
+                                    scope.launch { dragOffsetY.animateTo(0f, tween(160)) }
+                                }
+                            },
+                            onDragCancel = {
+                                scope.launch { dragOffsetY.animateTo(0f, tween(160)) }
+                            },
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+                Column(Modifier.fillMaxWidth().then(dragModifier)) {
+                    if (!keyboard) GrabBar(if (short) 4.dp else 7.dp)
+                    OnThisPhone { PanelHeader(if (keyboard || short) 48.dp else 52.dp, header) }
+                }
                 Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll),
                     verticalArrangement = Arrangement.spacedBy(if (keyboard) 4.dp else 9.dp)) {
                     if (short && notice != null) {
@@ -82,9 +125,9 @@ internal fun WorkPanel(
     }
 }
 
-/** Shows that this lies over the touchpad. Closing it is the X's job. */
+/** Shows that this lies over the touchpad and can be dragged down to dismiss (F-14). */
 @Composable
-internal fun GrabBar(top: Dp = 7.dp) = Box(Modifier.fillMaxWidth().padding(top = top), Alignment.Center) {
+internal fun GrabBar(top: Dp = 7.dp) = Box(Modifier.fillMaxWidth().padding(top = top, bottom = 2.dp), Alignment.Center) {
     Box(Modifier.size(32.dp, 4.dp).background(GrabHandle, RoundedCornerShape(4.dp)).testTag("grab_handle"))
 }
 

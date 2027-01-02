@@ -9,9 +9,9 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.pcremote.client.BuildConfig
 import com.pcremote.client.data.transport.isRemoteAddress
 import com.pcremote.client.protocol.KeyboardPopupMode
-import com.pcremote.client.protocol.ProtocolConstants
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,7 +63,7 @@ data class AppSettings(
     val lastHost: String? = null,
     /** Name the PC at [lastHost] gave, to find it again at a new address. */
     val lastHostname: String? = null,
-    val lastPort: Int = ProtocolConstants.DEFAULT_WS_PORT,
+    val lastPort: Int = BuildConfig.DEFAULT_WS_PORT,
     val savedPin: String? = null,
     val remote: RemoteEndpoint? = null,
     /** The last connection used [remote]. */
@@ -182,7 +182,7 @@ class DataStoreSettingsStore(
                 ThreeSwipe.entries.find { it.name == prefs[Keys.THREE_SWIPE] } ?: ThreeSwipe.OFF,
             ),
             dragLockEnabled = prefs[Keys.DRAG_LOCK] ?: prefs[Keys.LAST_HOST].isNullOrBlank(),
-            lastPort = prefs[Keys.LAST_PORT] ?: ProtocolConstants.DEFAULT_WS_PORT,
+            lastPort = prefs[Keys.LAST_PORT] ?: BuildConfig.DEFAULT_WS_PORT,
             savedPin = prefs[Keys.SAVED_PIN],
             remote = remoteEndpoint(prefs),
             useRemote = prefs[Keys.USE_REMOTE] ?: false,
@@ -379,7 +379,7 @@ class InMemorySettingsStore(
         state.update { curr ->
             val home = if (curr.lastHost?.let(::isRemoteAddress) == true) {
                 curr.copy(lastHost = null, lastHostname = null, savedPin = null,
-                    lastPort = ProtocolConstants.DEFAULT_WS_PORT)
+                    lastPort = BuildConfig.DEFAULT_WS_PORT)
             } else curr
             home.copy(remote = value, useRemote = true)
         }

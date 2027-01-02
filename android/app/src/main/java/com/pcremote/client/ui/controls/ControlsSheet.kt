@@ -108,19 +108,20 @@ internal fun ControlsSheet(
     // Ends with the timer it belongs to: a new revision shows the new countdown.
     var editTimer by rememberSaveable(timer.running?.id, timer.running?.revision) { mutableStateOf(false) }
     var goodNight by rememberSaveable { mutableStateOf(false) }
+    var confirmGoodNight by rememberSaveable { mutableStateOf(false) }
     var destination by rememberSaveable { mutableStateOf<String?>(null) }
     fun openTimer(edit: Boolean, night: Boolean = false) {
         editTimer = edit
         goodNight = night
         onPage(ControlsPage.TIMER)
     }
-    val night = ({ openTimer(timer.running != null, night = true) }).takeIf { TimerAction.SLEEP in timer.actions.orEmpty() }
+    val night = ({ confirmGoodNight = true }).takeIf { TimerAction.SLEEP in timer.actions.orEmpty() }
 
     // A new page starts at its top, and Back finds the one before where it was scrolled to.
     val places = remember { HashMap<ControlsPage, ScrollState>() }
     places.keys.retainAll(trail.toSet() + shown)
     val scroll = places.getOrPut(shown) { ScrollState(0) }
-    key(shown) { WorkPanel(modifier.testTag("controls_sheet"), scroll = scroll, header = {
+    key(shown) { WorkPanel(modifier.testTag("controls_sheet"), scroll = scroll, onClose = onClose, header = {
         if (shown != ControlsPage.HOME) {
             ActionTile("Back", Modifier.testTag("controls_back"), Glyphs.ArrowLeft, flat = true,
                 click = onBack)
@@ -139,8 +140,8 @@ internal fun ControlsSheet(
                 if (timer.running != null && timer.stale != timerReachable) {
                     TimerCard(timer, timerClock, onEdit = { openTimer(true) }, onCancelTimer)
                 }
-                Home(connected, status, displays, power, timer, apps, { onOpenApp(it, null, true) }, onPage, onOpenDisplays, onDesktop, onCinema,
-                    night, onOpenSettings, onConnect, hasUpdate, updateVersion, onOpenUpdates)
+                Home(connected, status, displays, power, timer, timerClock, apps, { onOpenApp(it, null, true) }, onPage, onOpenDisplays, onDesktop, onCinema,
+                    night, { openTimer(false) }, onOpenSettings, onConnect, hasUpdate, updateVersion, onOpenUpdates)
             }
             ControlsPage.APPS -> AppsPanel(apps, displays, onOpenApp, { onPage(ControlsPage.FAVORITES) }, onRefreshApps, windows, onAppWindows,
                 destination) { destination = it }
@@ -151,9 +152,8 @@ internal fun ControlsSheet(
                 if (timer.actions != null) {
                     Rule()
                     CategoryLabel("Later")
-                    OnThisPhone { // each opens the form
+                    OnThisPhone { // opens the sleep timer form
                         Entry("Sleep timer", timerDetail(timer, timerClock), Glyphs.Timer, "controls_timer") { openTimer(false) }
-                        if (night != null) Entry("Good Night", "Sleep in 30 minutes", Glyphs.Sleep, "controls_night", click = night)
                     }
                 }
             }
@@ -163,10 +163,35 @@ internal fun ControlsSheet(
                 windows, onWindowView, onRefreshWindows, onWindow)
             ControlsPage.APP_WINDOWS -> AppWindows(windows, apps.apps.find { it.id == windows.app }, displays, onRefreshWindows, onWindow)
             ControlsPage.WINDOW -> windows.picked?.let {
-                WindowDetails(it, windows.canAct == true, displays, hapticsEnabled, onFocusWindow, onMoveListed, onManageWindow)
+                WindowDetails(
+                    it, windows.canAct == true, displays, hapticsEnabled, onFocusWindow, onMoveListed, onManageWindow,
+                    onExitFullscreen = { onKey(KeyMessage("escape")) },
+                )
             }
         }
     } }
+    if (confirmGoodNight && connected && TimerAction.SLEEP in timer.actions.orEmpty()) {
+        val replacing = timer.running?.takeUnless { timer.stale }
+        ConfirmDialog(
+            question = if (replacing != null) "Replace active timer?" else "Start Good Night timer?",
+            text = "${countdown(GOOD_NIGHT.second)} from confirmation · Ends around ${timeOfDayIn(GOOD_NIGHT.second)}",
+            yes = if (replacing != null) "Replace" else "Start timer",
+            tag = "good_night",
+            danger = false,
+            subject = "${GOOD_NIGHT.first.label} · ${countdown(GOOD_NIGHT.second)}",
+            caution = "Save your work. Apps can block sleep. The PC timer continues if your phone disconnects.",
+            extra = {
+                LinkButton("Change duration or action", Modifier.fillMaxWidth().testTag("good_night_customize")) {
+                    confirmGoodNight = false
+                    openTimer(replacing != null, night = true)
+                }
+            },
+            onCancel = { confirmGoodNight = false },
+        ) {
+            confirmGoodNight = false
+            onSetTimer(GOOD_NIGHT.first, GOOD_NIGHT.second, replacing)
+        }
+    }
 }
 
 @Composable
@@ -176,6 +201,7 @@ private fun Home(
     displays: DisplayUiState,
     power: List<PowerAction>,
     timer: TimerUiState,
+    timerClock: () -> Long,
     apps: AppsUiState,
     onOpenApp: (AppInfo) -> Unit,
     onPage: (ControlsPage) -> Unit,
@@ -183,6 +209,7 @@ private fun Home(
     onDesktop: (() -> Unit)?,
     onCinema: (() -> Unit)?,
     onGoodNight: (() -> Unit)?,
+    onOpenTimer: () -> Unit,
     onOpenSettings: () -> Unit,
     onConnect: () -> Unit,
     hasUpdate: Boolean = false,
@@ -206,19 +233,25 @@ private fun Home(
                 }
                 add { TileButton("Windows", Glyphs.Windows, it.testTag("controls_windows")) { onPage(ControlsPage.WINDOWS) } }
             })
-            if (power.isNotEmpty()) {
-                Entry(if (timer.actions != null) "Power & timer" else "Power", "", Glyphs.Power, "controls_power") {
-                    onPage(ControlsPage.POWER)
+            if (timer.actions != null) {
+                Entry("Sleep timer", timerDetail(timer, timerClock), Glyphs.Timer, "controls_timer", click = onOpenTimer)
+            } else if (power.isNotEmpty()) {
+                Entry("Power", "", Glyphs.Power, "controls_power") { onPage(ControlsPage.POWER) }
+            }
+            val presets = buildList<@Composable (Modifier) -> Unit> {
+                if (onCinema != null) add {
+                    TileButton("Cinema", Glyphs.Cinema, it.testTag("controls_cinema"), detail = "Preview layout", click = onCinema)
+                }
+                if (onDesktop != null) add {
+                    TileButton("Desktop", Glyphs.Displays, it.testTag("controls_desktop"), detail = "Preview layout", click = onDesktop)
+                }
+                if (onGoodNight != null) add {
+                    TileButton("Good Night", Glyphs.Sleep, it.testTag("controls_good_night"), detail = "Sleep · 30 min", click = onGoodNight)
                 }
             }
-            val quick = buildList<@Composable (Modifier) -> Unit> {
-                if (onCinema != null) add { TileButton("Cinema", Glyphs.Cinema, it.testTag("controls_cinema"), click = onCinema) }
-                if (onDesktop != null) add { TileButton("Desktop", Glyphs.Displays, it.testTag("controls_desktop"), click = onDesktop) }
-                if (onGoodNight != null) add { TileButton("Good Night", Glyphs.Sleep, it.testTag("controls_good_night"), click = onGoodNight) }
-            }
-            if (quick.isNotEmpty()) {
-                CategoryLabel("Quick actions")
-                Grid(quick.size, quick)
+            if (presets.isNotEmpty()) {
+                CategoryLabel("Presets")
+                Grid(presets.size, presets)
             }
         } else {
             Hint("Controls for the PC return when you can control it again.", "controls_offline")

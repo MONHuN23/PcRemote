@@ -86,7 +86,7 @@ internal fun TimerPanel(
             Hint(OFF_ON_PC, "timer_off")
             OutlineButton("Check again", Modifier.fillMaxWidth().testTag("timer_refresh"), click = onRefresh)
         }
-        state.stale -> Hint("Asking the PC…", "timer_loading")
+        state.stale -> LoadingHint("Asking the PC…", "timer_loading")
         else -> Form(state, timer, preset, onSet, onDiscard = { onEdit(false) })
     }
 }
@@ -139,7 +139,7 @@ private fun TimerButtons(timer: PcTimer, state: TimerUiState, now: () -> Long, u
 @Composable
 internal fun timerDetail(state: TimerUiState, now: () -> Long): String {
     val timer = state.running?.takeUnless { state.stale }
-        ?: return if (state.actions.orEmpty().isEmpty()) "Off on the PC" else "Sleep or shut down later"
+        ?: return if (state.actions.orEmpty().isEmpty()) "Off on the PC" else "Schedule PC sleep or shutdown"
     val left = secondsLeft(timer, now)
     return if (timer.executing) "${timer.action.label} · starting now" else "${timer.action.label} in ${countdown(left)}"
 }

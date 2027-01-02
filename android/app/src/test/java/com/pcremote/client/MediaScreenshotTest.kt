@@ -129,7 +129,7 @@ class MediaScreenshotTest {
                         "connect" -> ConnectionSheetContent(state, {}, { _, _, _ -> }, {}, {}, sheet)
                         "settings", "settings-end" -> SettingsSheetContent(state.copy(dragLockEnabled = false),
                             {}, {}, {}, {}, {}, {}, sheet)
-                        "shortcuts" -> ShortcutSettings(KeyboardShortcut.defaults, {}, {})
+                        "shortcuts" -> ShortcutSettings(KeyboardShortcut.defaults, {})
                         "keyboard" -> KeyboardSheet(false, { false }, {}, Modifier.align(Alignment.BottomCenter))
                     }
                 }

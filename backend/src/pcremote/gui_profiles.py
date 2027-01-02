@@ -40,15 +40,23 @@ HOW_TO_SAVE = ("Arrange your displays, then save the layout. For example only th
 
 class ProfilesPage(SubPage):
     def __init__(self, window: PcRemoteWindow, settings: Any) -> None:
-        super().__init__(window, settings, section="DISPLAYS", icon="monitor", title="Display profiles")
+        super().__init__(window, settings, icon="monitor", title="Display profiles")
         self.setup: DisplaySetupMessage | None = None
         self.view: ProfileView | None = None
         self._waiting: Future[Any] | None = None
         self._trying = False
+        self._pending_primary: Any = None
         content = self._card(self.frame)
         window._line(content, "On now", window.f_section)
         self.map = self.map_frame(content)
         self.primary: Any = self._option_menu(content, [""], self._new_primary)
+        self.primary_hint = window._line(content, "Choose a screen, then confirm to start a 15 s trial.", gap=4)
+        self.primary_confirm_row = self._gw._frame(content)
+        self.primary_cancel = window._button(self.primary_confirm_row, "Cancel", self._cancel_primary, width=76, height=32)
+        self.primary_cancel.pack(side="left")
+        self.primary_apply = window._button(self.primary_confirm_row, "Try change (15 s)", self._apply_primary,
+                                            primary=True, width=136, height=32)
+        self.primary_apply.pack(side="left", padx=(8, 0))
         self.message = window._line(content, "", gap=6)
         self.card = self._card(self.frame, gap=9)
         top = self._gw._frame(self.card)
@@ -133,6 +141,7 @@ class ProfilesPage(SubPage):
 
     def close(self) -> None:
         self._waiting = None
+        self._pending_primary = None
         super().close()
 
     def escape(self) -> None:
@@ -156,11 +165,15 @@ class ProfilesPage(SubPage):
         self.rows.pack(fill="x")
         on = active_layout(setup) if setup is not None else []
         draw_map(window, self.map, on)
+        self._pending_primary = None
         self.primary.pack_forget()
+        self.primary_hint.pack_forget()
+        self.primary_confirm_row.pack_forget()
         if len(on) > 1:
             self.primary.configure(values=[numbered(n, d) for n, d in enumerate(on, start=1)])
             self.primary.set("Primary display: " + next((d.name for d in on if d.primary), "?"))
             self.primary.pack(fill="x", pady=(8, 0), before=self.message)
+            self.primary_hint.pack(fill="x", pady=(4, 0), before=self.message)
         if setup is not None:
             for profile in setup.profiles:
                 self._show_row(setup, profile)
@@ -190,21 +203,46 @@ class ProfilesPage(SubPage):
         enable = self._window._enable
         enable(self.save, free)
         self.primary.configure(state="normal" if free else "disabled")
+        enable(self.primary_cancel, free)
+        enable(self.primary_apply, free and self._pending_primary is not None)
         for (profile_id, key), button in self.row_buttons.items():
             ready = self.setup is not None and any(
                 p.id == profile_id and p.state == "ready" for p in self.setup.profiles)
             enable(button, free and (ready or key == "edit"))
 
     def _new_primary(self, choice: str) -> None:
-        """Of what is on now. If that is a profile, Keep also changes its default."""
+        """Hold the chosen primary display until the owner confirms starting a 15 s trial."""
         setup = self.setup
         if setup is None:
             return
         on = active_layout(setup)
-        display = next(d for n, d in enumerate(on, start=1) if numbered(n, d) == choice)
-        self.primary.set("Primary display: " + next((d.name for d in on if d.primary), "?"))
-        if display.primary:
+        display = next((d for n, d in enumerate(on, start=1) if numbered(n, d) == choice), None)
+        if display is None or display.primary:
+            self._cancel_primary()
             return
+        self._pending_primary = display
+        self.primary.set("Primary display: " + display.name)
+        self.primary_hint.pack_forget()
+        if not self.primary_confirm_row.winfo_manager():
+            self.primary_confirm_row.pack(fill="x", pady=(6, 0), before=self.message)
+        self._enable()
+
+    def _cancel_primary(self) -> None:
+        self._pending_primary = None
+        self.primary_confirm_row.pack_forget()
+        on = active_layout(self.setup) if self.setup is not None else []
+        if len(on) > 1:
+            self.primary.set("Primary display: " + next((d.name for d in on if d.primary), "?"))
+            if not self.primary_hint.winfo_manager():
+                self.primary_hint.pack(fill="x", pady=(4, 0), before=self.message)
+        self._enable()
+
+    def _apply_primary(self) -> None:
+        """Apply the pending primary change. If a profile is active, Keep also changes its default."""
+        setup, display = self.setup, self._pending_primary
+        if setup is None or display is None or display.primary:
+            return
+        self._cancel_primary()
         profile = next((p for p in setup.profiles if p.active), None)
         self.try_layout(SetDisplayConfigMessage("set_primary", display.id) if profile is None else
                         SetDisplayConfigMessage("profile", profile.id, setup.revision, display.id))

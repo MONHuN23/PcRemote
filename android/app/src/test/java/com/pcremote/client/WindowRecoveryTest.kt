@@ -124,7 +124,8 @@ class WindowRecoveryTest {
     @Test
     fun oneScreenHasNowhereToMoveAWindowTo() {
         windows(desk, state = DeskUiState(true, DeskWindow("Brave", "a-1"), loaded = true))
-        rule.onNodeWithTag("controls_move_window_left").performScrollTo().assertIsNotEnabled()
+        // F-09: Blind Move left/right are hidden when explicit display destinations are offered.
+        rule.onNodeWithTag("controls_move_window_left").assertDoesNotExist()
         rule.onNodeWithTag("windows_to_a-1").performScrollTo().assertIsNotEnabled()
         rule.onNodeWithTag("controls_show_desktop").performScrollTo().assertIsEnabled()
     }

@@ -20,6 +20,7 @@ internal fun ConfirmDialog(
     question: String, text: String, yes: String, tag: String, no: String = "Cancel", danger: Boolean = true,
     /** What it is about, in bold, and what to look out for, in amber. */
     subject: String? = null, caution: String? = null,
+    extra: (@Composable () -> Unit)? = null,
     onCancel: () -> Unit, onConfirm: () -> Unit,
 ) {
     val shape = RoundedCornerShape(20.dp)
@@ -35,6 +36,7 @@ internal fun ConfirmDialog(
                 if (subject != null) Text(subject, style = Section)
                 Text(text, color = TextSecondary, style = Body.copy(fontWeight = FontWeight.Normal))
                 if (caution != null) Caution(caution)
+                extra?.invoke()
                 val buttons: @Composable (Modifier) -> Unit = { place ->
                     val button = place
                     OnThisPhone { ActionTile(no, button.testTag("${tag}_cancel"), click = onCancel) }
