@@ -282,7 +282,7 @@ class DisplaySheetTest {
     @Test
     fun invalidLevelHiddenAndCancelDoesNotMoveOrRename() {
         show(state.copy(displays = listOf(tv.copy(canRename = true, brightness = 101))))
-        composeRule.onNodeWithTag("display_map").assertDoesNotExist()
+        composeRule.onNodeWithTag("display_map").assertIsDisplayed()
         composeRule.onNodeWithTag("slider_brightness_0").assertDoesNotExist()
         composeRule.onNodeWithTag("display_rename_0").performClick()
         composeRule.onNodeWithTag("display_nickname").performTextReplacement("Private")

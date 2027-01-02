@@ -242,6 +242,21 @@ def test_closed_window_is_incomplete_and_a_late_tab_strip_is_asked_again() -> No
     browser.assert_no_leaks()
 
 
+def test_fullscreen_root_view_cannot_confirm_background_tabs(monkeypatch: pytest.MonkeyPatch) -> None:
+    song = Node(PANE, "Song - YouTube - Audio playing -- Brave", cls=tl.ROOT_VIEW_CLASS)
+    browser = FakeBrowser({10: Node(PANE, "", song)})
+    finder = browser.client()
+    monkeypatch.setattr(tl, "Win32TabList", lambda: finder)
+    monkeypatch.setattr(tl, "chromium_windows", lambda: (True, [(10, "Brave")]))
+    monkeypatch.setattr(tl, "_window_api", lambda: SimpleNamespace(user32=SimpleNamespace(
+        IsHungAppWindow=lambda h: False, IsIconic=lambda h: False)))
+    monkeypatch.setattr(tl, "is_fullscreen", lambda h, api: True)
+    scan = tl.Win32BrowserTabs().scan()
+    assert [title for _, title, _ in sounding_tabs(scan.tabs)] == ["Song - YouTube"]
+    assert scan.hidden and not scan.searched
+    browser.assert_no_leaks()
+
+
 def test_window_without_tab_strip_gives_its_visible_tab_by_the_root_view_name() -> None:
     song = Node(PANE, "Song - YouTube - Audio playing - Brave", Node(PANE), cls=tl.ROOT_VIEW_CLASS)
     quiet = Node(PANE, "Mail - Brave", Node(PANE), cls=tl.ROOT_VIEW_CLASS)

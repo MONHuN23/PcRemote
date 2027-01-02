@@ -177,7 +177,7 @@ private fun ClassicNavigationRow(
 }
 
 @Composable
-private fun RowScope.GlobalNavButtons(live: Boolean, send: (ClientMessage) -> Boolean) {
+internal fun RowScope.GlobalNavButtons(live: Boolean, send: (KeyMessage) -> Boolean) {
     GroupButton("Back", Glyphs.ArrowLeft, Modifier.weight(1f).testTag("btn_back"), live) {
         send(KeyMessage("browser_back"))
     }

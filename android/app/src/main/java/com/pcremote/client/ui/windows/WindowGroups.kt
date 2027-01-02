@@ -94,7 +94,7 @@ internal fun AppWindows(list: WindowListUiState, app: AppInfo?, displays: Displa
         else if (!list.loaded) LoadingHint("Asking the PC…", "windows_list_loading")
         if (list.partial) PartialList()
         for (window in list.windows) WindowRow(window, displays.numbered(window.displayId) ?: UNKNOWN_DISPLAY, onWindow.takeIf { list.canAct != null })
-        if (list.loaded && list.windows.isEmpty()) Hint("No windows found. Go back to Apps to launch.", "windows_none")
+        if (list.loaded && list.windows.isEmpty()) Hint("No windows found. Open Apps to launch.", "windows_none")
     }
 }
 

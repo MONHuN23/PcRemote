@@ -109,7 +109,8 @@ class MockupMatchTest {
         fun profile(id: String, name: String, primary: DisplayInfo, vararg shown: DisplayInfo) = DisplayProfile(id, name, "ready",
             on.map { it.id } == shown.map { it.id }, primary.id, shown.map { ProfilePlace(it.id, it.x, it.y, it.width, it.height) })
         receive(DisplaySetupMessage(ask.requestId, true, null, "r1", listOf(main, side, tv).map {
-            DisplayTarget(it.id, it.name, it.nickname, if (it in on) "active" else "available", it.primary, it.x, it.y, it.width, it.height)
+            val active = on.any { display -> display.id == it.id }
+            DisplayTarget(it.id, it.name, it.nickname, if (active) "active" else "available", it.primary, it.x, it.y, it.width, it.height)
         }, listOf(profile("desktop", "Desktop", main, main, side), profile("cinema", "Cinema", tv, tv),
             profile("all", "All displays", main, main, side, tv))))
     }
@@ -262,6 +263,18 @@ class MockupMatchTest {
         rule.onNodeWithTag("display_row_status_2", useUnmergedTree = true).assertTextEquals("Cursor here")
         press("display_close")
         assertEquals(false, sent<CursorWatchMessage>().last().on)
+    }
+
+    @Test
+    fun singleDisplayWithNoBrightnessProvider() {
+        val laptop = main.copy(name = "Laptop", nickname = null, brightness = null)
+        receive(DisplaysMessage(true, listOf(laptop)))
+        press("btn_displays")
+        receive(DisplaysMessage(true, listOf(laptop)))
+        answerSetup(listOf(laptop))
+        rule.onNodeWithTag("display_map").assertIsDisplayed()
+        rule.onNodeWithTag("slider_brightness_0").assertDoesNotExist()
+        shoot("single-display")
     }
 
     @Test

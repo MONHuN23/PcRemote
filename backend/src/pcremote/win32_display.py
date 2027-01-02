@@ -29,7 +29,7 @@ from typing import Any, TypeVar
 
 from .display_backend import Layout, Rect, sort_displays
 from .protocol import DisplayInfo, DisplayTarget
-from .win32_brightness import brightness, forget_ranges
+from .win32_brightness import brightness, forget_ranges, panel_brightness, panel_instance
 
 log = logging.getLogger("pcremote.display")
 
@@ -179,6 +179,7 @@ class PathRecord:
     friendly_name: str  # EDID name, "" for many laptop panels
     refresh_hz: float | None = None
     stable_key: str | None = None
+    output_technology: int = -1
 
 
 @dataclass(frozen=True)
@@ -316,23 +317,33 @@ class Win32DisplayProvider:
         self.user32 = user32
         self.shcore = shcore
         self._clock = clock
-        self._brightness: dict[str, int | None] = {}
+        self._brightness: dict[tuple[str, str | None], int | None] = {}
+        self._wmi: dict[str, str] = {}
         self._skip_until: dict[str, float] = {}  # monitors that failed slowly
         self._monitor_lock = threading.Lock()  # one caller at a time talks to the monitors
 
     def list_displays(self, *, refresh_brightness: bool = True) -> list[DisplayInfo]:
         """``refresh_brightness=False`` never waits for a monitor and changes no stored value."""
         if not refresh_brightness:
-            return self._with_brightness(lambda display, _handle: self._brightness.get(display.id))
+            return self._with_brightness(lambda d, _handle, _panel: self._brightness.get((d.id, d.stable_key)))
         with self._monitor_lock:
             forget_ranges()
+            self._wmi.clear()
             return self._remember(self._with_brightness(self._read))
 
     def set_brightness(self, display_id: str, value: int) -> list[DisplayInfo]:
-        def write(display: DisplayInfo, handle: int) -> int | None:
+        def write(display: DisplayInfo, handle: int, panel: str | None) -> int | None:
+            previous = self._brightness.get((display.id, display.stable_key))
             if display.id != display_id:
-                return self._brightness.get(display.id)
-            level = brightness(handle, value)
+                return previous
+            if display.id in self._wmi:
+                if not panel or panel != self._wmi[display.id] or previous is None:
+                    return None
+                level = panel_brightness(panel, value)
+            elif panel and previous is None:
+                return None
+            else:
+                level = brightness(handle, value)
             if level is not None:
                 self._skip_until.pop(display.id, None)
             return level
@@ -340,12 +351,16 @@ class Win32DisplayProvider:
         with self._monitor_lock:
             return self._remember(self._with_brightness(write))
 
-    def _read(self, display: DisplayInfo, handle: int) -> int | None:
+    def _read(self, display: DisplayInfo, handle: int, panel: str | None) -> int | None:
         start = self._clock()
         if start < self._skip_until.get(display.id, start):
             return None
         self._skip_until.pop(display.id, None)
         level = brightness(handle)
+        if level is None and panel:
+            level = panel_brightness(panel)
+            if level is not None:
+                self._wmi[display.id] = panel
         now = self._clock()
         if level is None and now - start >= SLOW_READ_S:
             log.info("%s answers brightness requests slowly; not asking again for %.0f s",
@@ -354,10 +369,10 @@ class Win32DisplayProvider:
         return level
 
     def _remember(self, displays: list[DisplayInfo]) -> list[DisplayInfo]:
-        self._brightness = {d.id: d.brightness for d in displays}
+        self._brightness = {(d.id, d.stable_key): d.brightness for d in displays}
         return displays
 
-    def _with_brightness(self, level: Callable[[DisplayInfo, int], int | None]) -> list[DisplayInfo]:
+    def _with_brightness(self, level: Callable[[DisplayInfo, int, str | None], int | None]) -> list[DisplayInfo]:
         """The current displays, with ``level(display, handle)`` for each unambiguous panel."""
         monitors = self.monitors()
         try:
@@ -366,13 +381,15 @@ class Win32DisplayProvider:
             log.warning("display names unavailable (CCD failed: %s); using Display 1/2/3", exc)
             paths = []
         displays = build_displays(paths, monitors)
+        outputs = {path_id(p.adapter, p.target_id): p.output_technology for p in paths}
         counts = Counter((d.x, d.y) for d in displays)
         handles = {m.rect[:2]: m.handle for m in monitors}
         for i, display in enumerate(displays):
             pos = display.x, display.y
             handle = handles.get(pos)
             if handle and counts[pos] == 1:
-                displays[i] = replace(display, brightness=level(display, handle))
+                panel = panel_instance(display.stable_key, outputs.get(display.id, -1))
+                displays[i] = replace(display, brightness=level(display, handle, panel))
         return displays
 
     # -- CCD -----------------------------------------------------------------------
@@ -389,6 +406,7 @@ class Win32DisplayProvider:
                 friendly_name=name,
                 refresh_hz=refresh_hz(tgt.refreshRate),
                 stable_key=key,
+                output_technology=int(tgt.outputTechnology),
             ))
         return out
 

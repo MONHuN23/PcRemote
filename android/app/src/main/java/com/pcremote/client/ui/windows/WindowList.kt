@@ -61,6 +61,8 @@ internal class WindowListLink(
     private var wait: Job? = null
     private var view = WindowView.NONE
     private var skipChoice = false
+    // Only the first complete, empty answer to a favorite tap may start the app.
+    private var ifEmpty: (() -> Unit)? = null
     private var away = false
     private var retries = 0
     private var byHand = false
@@ -87,11 +89,12 @@ internal class WindowListLink(
     }
 
     /** The app's windows, to choose from. If the last list has exactly one, that one is returned and nothing changes. */
-    fun choose(app: String): ListedWindow? {
+    fun choose(app: String, onEmpty: (() -> Unit)? = null): ListedWindow? {
         val list = state()
         val own = list.windows.filter { app in it.appIds }
-        if (list.app == null && list.loaded && !list.partial && !list.asking && own.size == 1) return own.single()
+        if (onEmpty == null && list.app == null && list.loaded && !list.partial && !list.asking && own.size == 1) return own.single()
         filter(app)
+        ifEmpty = onEmpty
         skipChoice = true
         return null
     }
@@ -115,6 +118,7 @@ internal class WindowListLink(
     }
 
     private fun filter(app: String?) {
+        ifEmpty = null
         asked = null
         wait?.cancel()
         skipChoice = false
@@ -135,6 +139,7 @@ internal class WindowListLink(
 
     fun refresh() {
         if (state().asking) return
+        ifEmpty = null
         ask()
         byHand = asked != null
     }
@@ -162,6 +167,10 @@ internal class WindowListLink(
             return
         }
         if (msg.requestId != asked) return
+        if (!msg.allowed) {
+            forget(false, state().canAct?.let { false })
+            return
+        }
         asked = null
         wait?.cancel()
         if (msg.result == "busy" && retries < MAX_RETRIES) {
@@ -169,18 +178,25 @@ internal class WindowListLink(
             later(RETRY_MS) { sendAsk() }
             return
         }
-        val done = msg.allowed && msg.result == "ok"
+        val launch = ifEmpty
+        ifEmpty = null
+        val done = msg.result == "ok"
         val all = state().app == null
         update(state().copy(allowed = msg.allowed, windows = if (done) msg.windows else emptyList(), loaded = done,
-            partial = done && msg.partial, asking = false, problem = if (msg.allowed) problem(msg.result) else null,
+            partial = done && msg.partial, asking = false, problem = problem(msg.result),
             counts = if (!done) emptyMap() else if (!all || msg.partial) state().counts else msg.windows.flatMap { it.appIds }.groupingBy { it }.eachCount()))
         allow(msg)
         if (!done) return
-        val choice = msg.windows.singleOrNull().takeIf { skipChoice && !msg.partial }
+        val choice = when {
+            !skipChoice || msg.partial -> null
+            launch != null -> msg.windows.singleOrNull { it.actions.isNotEmpty() }
+            else -> msg.windows.singleOrNull()
+        }
         skipChoice = false
         pictures(msg.windows.mapNotNull { it.iconKey })
         listed()
         if (choice != null) only(choice)
+        else if (msg.windows.isEmpty() && !msg.partial && msg.canAct) launch?.invoke()
         else if (byHand) notify("Window list refreshed")
     }
 
@@ -199,8 +215,10 @@ internal class WindowListLink(
     private fun sendAsk() {
         val id = newId()
         asked = id.takeIf { send(WindowListGetMessage(id, appId = state().app)) }
-        update(state().copy(asking = asked != null, problem = null))
+        if (asked == null) ifEmpty = null
+        update(state().copy(asking = asked != null, problem = if (asked == null) problem("failed") else null))
         if (asked != null) later(ANSWER_WAIT_MS) {
+            ifEmpty = null
             asked = null
             update(state().copy(windows = emptyList(), loaded = false, partial = false, asking = false,
                 problem = "The PC didn’t answer. Refresh to try again."))
@@ -208,6 +226,7 @@ internal class WindowListLink(
     }
 
     private fun forget(allowed: Boolean? = state().allowed, canAct: Boolean? = state().canAct) {
+        ifEmpty = null
         asked = null
         wait?.cancel()
         skipChoice = false

@@ -85,7 +85,10 @@ internal fun JumpList(
             Arrangement.spacedBy(4.dp)) {
             for (row in rows) key(row.tag, row.id) { Place(row) { onPick(row, it) } }
             if (media.tabsLoading && media.tabs.isEmpty() && media.canListTabs) Line("Looking for playing tabs…", busy = true)
-            else if (!media.tabsLoading && !media.tabsComplete) Line("Some tabs could not be checked.")
+            else if (!media.tabsLoading && !media.tabsComplete) {
+                Line(if (media.videoFullscreen == true) "Exit fullscreen to check hidden tabs."
+                    else "Some tabs could not be checked.")
+            }
         }
     }
 }

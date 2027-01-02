@@ -67,6 +67,7 @@ internal fun ControlsSheet(
     onRefreshTimer: () -> Unit = {},
     apps: AppsUiState = AppsUiState(),
     onOpenApp: (app: AppInfo, display: String?, start: Boolean) -> Unit = { _, _, _ -> },
+    onFavorite: (AppInfo) -> Unit = { onOpenApp(it, null, true) },
     /** The visible favorites in their new order. */
     onFavorites: (List<String>) -> Unit = {},
     onRefreshApps: () -> Unit = {},
@@ -92,6 +93,9 @@ internal fun ControlsSheet(
     updateVersion: String? = null,
     onOpenUpdates: () -> Unit = {},
 ) {
+    // Keep the favorite in place while checking. A one-window answer skips the picker entirely.
+    val checking = page == ControlsPage.APP_WINDOWS && trail.lastOrNull() == ControlsPage.HOME &&
+        windows.app != null && !windows.loaded && windows.problem == null
     // A page that the PC no longer offers falls back to the list.
     val shown = when (page) {
         ControlsPage.POWER -> page.takeIf { connected && power.isNotEmpty() }
@@ -99,7 +103,7 @@ internal fun ControlsSheet(
         ControlsPage.TIMER -> page.takeIf { timerReachable && timer.actions != null }
         ControlsPage.APPS -> page.takeIf { connected && apps.allowed != null }
         ControlsPage.FAVORITES -> page.takeIf { connected && apps.allowed == true }
-        ControlsPage.APP_WINDOWS -> page.takeIf { connected && windows.allowed == true && windows.app != null }
+        ControlsPage.APP_WINDOWS -> page.takeIf { !checking && connected && windows.allowed == true && windows.app != null }
         ControlsPage.WINDOW -> page.takeIf { connected && windows.picked != null }
         ControlsPage.BROWSER -> page.takeIf { connected && browserRef != null }
         ControlsPage.HOME -> page
@@ -122,7 +126,7 @@ internal fun ControlsSheet(
     places.keys.retainAll(trail.toSet() + shown)
     val scroll = places.getOrPut(shown) { ScrollState(0) }
     key(shown) { WorkPanel(modifier.testTag("controls_sheet"), scroll = scroll, onClose = onClose, header = {
-        if (shown != ControlsPage.HOME) {
+        if (shown != ControlsPage.HOME || checking) {
             ActionTile("Back", Modifier.testTag("controls_back"), Glyphs.ArrowLeft, flat = true,
                 click = onBack)
         }
@@ -133,14 +137,12 @@ internal fun ControlsSheet(
         when (shown) {
             ControlsPage.BROWSER -> BrowserPanel(browserRef.orEmpty(), onBrowser)
             ControlsPage.HOME -> {
-                if (connected && !browserRef.isNullOrEmpty()) {
-                    Entry("Browser shortcuts", "Active window", Glyphs.Browser, "controls_browser") { onPage(ControlsPage.BROWSER) }
-                }
                 // Offline it is what was known last. While the PC is being asked, nothing.
                 if (timer.running != null && timer.stale != timerReachable) {
                     TimerCard(timer, timerClock, onEdit = { openTimer(true) }, onCancelTimer)
                 }
-                Home(connected, status, displays, power, timer, timerClock, apps, { onOpenApp(it, null, true) }, onPage, onOpenDisplays, onDesktop, onCinema,
+                val visibleApps = if (checking) apps.copy(opening = windows.app, done = null, problem = null) else apps
+                Home(connected, status, displays, power, timer, timerClock, visibleApps, onFavorite, onPage, onOpenDisplays, onDesktop, onCinema,
                     night, { openTimer(false) }, onOpenSettings, onConnect, hasUpdate, updateVersion, onOpenUpdates)
             }
             ControlsPage.APPS -> AppsPanel(apps, displays, onOpenApp, { onPage(ControlsPage.FAVORITES) }, onRefreshApps, windows, onAppWindows,

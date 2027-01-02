@@ -1,7 +1,7 @@
 package com.pcremote.client.data
 
 enum class BrowserPlacement(val label: String) {
-    DOCK("Navigation row"), OVERLAY("Touchpad overlay"), PANEL("Controls only")
+    DOCK("Navigation row"), OVERLAY("Touchpad overlay"), PANEL("More button only")
 }
 
 enum class BrowserAction(val label: String) {

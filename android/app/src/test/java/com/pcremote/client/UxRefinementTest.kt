@@ -355,6 +355,29 @@ class UxRefinementTest {
     }
 
     @Test
+    fun singleDisplayKeepsMapAndVisibilityChoiceAcrossTopologyChanges() {
+        val laptop = DisplayInfo("internal", "Laptop", 0, 0, 1920, 1080, primary = true, cursor = true)
+        var screens by mutableStateOf(listOf(laptop))
+        rule.setContent {
+            PcRemoteTheme {
+                DisplaySheet(DisplayUiState(available = true, displays = screens), false,
+                    { true }, { _, _ -> true }, { _, _ -> }, {})
+            }
+        }
+        val map = rule.onNodeWithTag("display_map")
+        val toggle = rule.onNodeWithTag("display_layout_toggle")
+        map.assertIsDisplayed()
+        toggle.performClick()
+        map.assertDoesNotExist()
+        rule.runOnIdle { screens = listOf(laptop, laptop.copy(id = "tv", x = 1920, primary = false)) }
+        map.assertDoesNotExist()
+        toggle.performClick()
+        map.assertIsDisplayed()
+        rule.runOnIdle { screens = listOf(laptop) }
+        map.assertIsDisplayed()
+    }
+
+    @Test
     fun f14_workPanelHeaderSwipeDismisses() {
         var closed = 0
         rule.setContent {
@@ -376,6 +399,16 @@ class UxRefinementTest {
             moveBy(Offset(0f, 20f))
             up()
         }
+        assertEquals(0, closed)
+
+        // Reversing past the starting point before release must cancel dismissal.
+        rule.onNodeWithTag("panel_drag_header").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, 105f))
+            moveBy(Offset(0f, -110f))
+            up()
+        }
+        rule.waitForIdle()
         assertEquals(0, closed)
 
         // Clear downward swipe (> 56 dp) dismisses the panel.

@@ -103,8 +103,8 @@ fun TouchpadScreen(
     // A PC that is locked or going off counts as gone, even if the connection still lives.
     val session = (uiState.connectionState as? ConnectionState.Connected)?.sessionId.takeIf { stage == null }
     val browser = uiState.browser.takeIf {
-        session != null && !uiState.onRemote && it.enabled && it.placement != BrowserPlacement.PANEL &&
-            (!it.automatic || uiState.browserRef.isNotEmpty())
+        session != null && !uiState.onRemote && it.enabled &&
+            (uiState.browserRef.isNotEmpty() || (!it.automatic && it.placement != BrowserPlacement.PANEL))
     }
     val overlay = browser?.placement == BrowserPlacement.OVERLAY
     val turns = LocalTurns.current

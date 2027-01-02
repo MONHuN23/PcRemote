@@ -7,6 +7,7 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import com.pcremote.client.data.BrowserAction
+import com.pcremote.client.data.BrowserPlacement
 import com.pcremote.client.data.BrowserSettings
 import com.pcremote.client.protocol.BrowserActionMessage
 import com.pcremote.client.protocol.KeyMessage
@@ -39,7 +40,9 @@ internal fun RowScope.BrowserButtons(
     send: (BrowserActionMessage) -> Boolean,
 ) {
     key(ref, settings.quick, fallbackGlobal) {
-        for (action in settings.quick) {
+        if (settings.placement == BrowserPlacement.PANEL) {
+            GlobalNavButtons(true, sendKey)
+        } else for (action in settings.quick) {
             val globalKey = when {
                 ref.isNotEmpty() || !fallbackGlobal -> null
                 action == BrowserAction.BACK -> KeyMessage("browser_back")

@@ -282,6 +282,7 @@ class MainActivity : ComponentActivity() {
                                     onRefreshTimer = viewModel::refreshTimer,
                                     apps = uiState.apps,
                                     onOpenApp = viewModel::openApp,
+                                    onFavorite = viewModel::openFavorite,
                                     onFavorites = viewModel::setFavorites,
                                     onRefreshApps = viewModel::refreshApps,
                                     onDesktop = if (uiState.displaySetup.offered) viewModel::openDesktopFromControls else null,

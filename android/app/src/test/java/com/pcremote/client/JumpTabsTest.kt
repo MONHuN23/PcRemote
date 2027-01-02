@@ -19,6 +19,7 @@ import com.pcremote.client.protocol.ServerMessage
 import com.pcremote.client.ui.MediaUiState
 import com.pcremote.client.ui.RemoteViewModel
 import com.pcremote.client.ui.media.isTabOf
+import com.pcremote.client.ui.media.jumpRows
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -127,6 +128,61 @@ class JumpTabsTest {
         assertFalse(isTabOf(aurora, brave.copy(app = "Chrome")))
         assertFalse(isTabOf(aurora, brave.copy(title = "")))
         assertFalse(isTabOf(aurora, brave.copy(title = "Aurora")))
+    }
+
+    @Test
+    fun fullscreenChangesRefreshTabsEvenWithTheSameWindowsSession() {
+        val vm = viewModel()
+        vm.clockMs = { mainDispatcherRule.dispatcher.scheduler.currentTime }
+        val normal = snapshot.copy(sessions = listOf(brave), videoFullscreen = false)
+        receive(normal)
+        receive(MediaTabsMessage(true, tabs = listOf(aurora, football)))
+        assertEquals(2, vm.uiState.value.media.jumpRows().size)
+        repeat(3) { receive(normal.copy(videoFullscreen = true)) }
+        advance(RemoteViewModel.MEDIA_TABS_REFRESH_MS)
+        assertEquals(2, sent(MediaSessionAction.LIST_TABS).size)
+        receive(MediaTabsMessage(true, complete = false, tabs = listOf(aurora)))
+        assertEquals(listOf(aurora.id), vm.uiState.value.media.jumpRows().map { it.id })
+        assertFalse(vm.jumpToTab(football.id, false, session))
+        repeat(3) { receive(normal) }
+        advance(RemoteViewModel.MEDIA_TABS_REFRESH_MS)
+        assertEquals(3, sent(MediaSessionAction.LIST_TABS).size)
+        receive(MediaTabsMessage(true, tabs = listOf(aurora, football.copy(id = "fresh"))))
+        assertEquals(listOf(aurora.id, "fresh"), vm.uiState.value.media.jumpRows().map { it.id })
+    }
+
+    @Test
+    fun incompleteTabScanKeepsADistinctSecondSessionTargetable() {
+        val vm = viewModel()
+        val other = brave.copy(id = "Brave#2", title = "Football highlights")
+        receive(snapshot.copy(sessions = listOf(brave, other), videoFullscreen = true))
+        receive(MediaTabsMessage(true, complete = false, tabs = listOf(aurora)))
+        assertEquals(listOf(aurora.id, other.id), vm.uiState.value.media.jumpRows().map { it.id })
+        assertTrue(vm.chooseMedia(other.id, false, session))
+        assertEquals(other.id, sent(MediaSessionAction.JUMP).single().session)
+    }
+
+    @Test
+    fun lateTabsCannotResurrectAfterCapabilityLoss() {
+        val vm = viewModel()
+        receive(snapshot)
+        receive(snapshot.copy(canListTabs = false))
+        receive(MediaTabsMessage(true, tabs = listOf(football)))
+        assertTrue(vm.uiState.value.media.tabs.isEmpty())
+        assertFalse(vm.uiState.value.media.tabsLoading)
+    }
+
+    @Test
+    fun manualListSatisfiesDelayedRefresh() {
+        val vm = viewModel()
+        vm.clockMs = { mainDispatcherRule.dispatcher.scheduler.currentTime }
+        receive(snapshot)
+        receive(MediaTabsMessage(true))
+        receive(snapshot.copy(sessions = listOf(brave)))
+        vm.requestMediaTabs(session)
+        receive(MediaTabsMessage(true, tabs = listOf(aurora)))
+        advance(RemoteViewModel.MEDIA_TABS_REFRESH_MS)
+        assertEquals(2, sent(MediaSessionAction.LIST_TABS).size)
     }
 
     @Test

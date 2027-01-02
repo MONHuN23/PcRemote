@@ -132,7 +132,7 @@ internal fun DisplaySheet(
             }
 
             var expanded by rememberSaveable(short) { mutableStateOf(!short) }
-            val map = expanded && several
+            val map = expanded && state.displays.isNotEmpty()
             if (setup.offered) OnThisPhone { ProfilesEntry(setup, onProfiles) }
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                 Hint(
@@ -141,7 +141,7 @@ internal fun DisplaySheet(
                     "display_helper_text",
                     modifier = Modifier.weight(1f),
                 )
-                if (several) OnThisPhone {
+                if (state.displays.isNotEmpty()) OnThisPhone {
                     LinkButton(if (expanded) "Hide map" else "Show map", Modifier.testTag("display_layout_toggle")) {
                         expanded = !expanded
                     }

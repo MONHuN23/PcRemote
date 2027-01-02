@@ -222,7 +222,7 @@ class Win32TabList(Win32TabFinder):
             com_release(walker)
 
     def list_tabs(self, windows: Sequence[tuple[int, str]],
-                  no_strip: Container[int] = ()) -> TabScan:
+                  no_strip: Container[int] = (), *, fullscreen: Container[int] = ()) -> TabScan:
         """The tabs of all ``(hwnd, app)`` windows; ``no_strip`` = the minimized and fullscreen ones."""
         uia = self._ensure_uia() if windows else None
         walker = self._control_walker(uia) if uia is not None else None
@@ -249,6 +249,10 @@ class Win32TabList(Win32TabFinder):
                 if not found.get(hwnd):  # no tab strip: at least the visible tab
                     found[hwnd] = visible.get(hwnd, [])
                     hidden = hidden or hwnd in no_strip
+                    # The root can match the browser's only media session even with
+                    # several playing tabs. It cannot certify a complete search.
+                    if hwnd in fullscreen:
+                        done[hwnd] = False
         finally:
             com_release(walker)
         return TabScan([t for tabs in found.values() for t in tabs], all(done.values()), hidden)
@@ -343,8 +347,10 @@ class Win32BrowserTabs:
         complete = complete and len(responding) == len(windows)
         finder = Win32TabList()
         try:
+            minimized = {h for h, _ in responding if user32.IsIconic(h)}
+            fullscreen = {h for h, _ in responding if h not in minimized and is_fullscreen(h, api)}
             tabs, searched, hidden = finder.list_tabs(
-                responding, no_strip={h for h, _ in responding if user32.IsIconic(h) or is_fullscreen(h, api)})
+                responding, no_strip=minimized | fullscreen, fullscreen=fullscreen)
         finally:
             finder.close()
         return TabScan(tabs, complete and searched, hidden)

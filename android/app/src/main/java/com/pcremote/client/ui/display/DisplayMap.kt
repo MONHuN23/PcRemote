@@ -67,7 +67,9 @@ internal fun DisplayMap(
     val selectedIndex = displays.indexOfFirst { it.id == selectedId }
     val arrowOn by remember { derivedStateOf { pointerPlace(currentCursor(), currentDisplays)?.index } }
     val arrow = rememberPointer()
-    val mapDescription = if (selectedIndex >= 0) {
+    val mapDescription = if (displays.size == 1) {
+        "Display arrangement: 1 display. Tap to move the cursor there."
+    } else if (selectedIndex >= 0) {
         "Display arrangement: ${displays.size} displays, display ${selectedIndex + 1} selected. Tap a screen to select and move the cursor there."
     } else {
         "Display arrangement: ${displays.size} displays. Tap a screen to select and move the cursor there."

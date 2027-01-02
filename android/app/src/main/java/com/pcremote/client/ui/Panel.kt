@@ -65,7 +65,7 @@ internal fun WorkPanel(
         DisposableEffect(cover) { onDispose { cover(0) } }
         val density = LocalDensity.current
         val dismissThresholdPx = with(density) { 56.dp.toPx() }
-        val dragOffsetY = remember { Animatable(0f) }
+        var dragOffsetY by remember { mutableFloatStateOf(0f) }
         val scope = rememberCoroutineScope()
         val currentOnClose by rememberUpdatedState(onClose)
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -76,33 +76,33 @@ internal fun WorkPanel(
                 .onSizeChanged { cover(it.height) }
                 .graphicsLayer {
                     this.alpha = fade.value
-                    this.translationY = dragOffsetY.value
+                    this.translationY = dragOffsetY
                 }
                 .background(PanelSurface, panelShape).pointerInput(Unit) { awaitPointerEventScope {
                     while (true) awaitPointerEvent()
                 } }.padding(horizontal = side).padding(bottom = 16.dp)) {
                 val dragModifier = if (!keyboard && currentOnClose != null) {
                     Modifier.testTag("panel_drag_header").pointerInput(dismissThresholdPx) {
+                        var returning: kotlinx.coroutines.Job? = null
+                        fun returnToTop() {
+                            returning = scope.launch {
+                                animate(dragOffsetY, 0f, animationSpec = tween(160)) { value, _ -> dragOffsetY = value }
+                            }
+                        }
                         detectVerticalDragGestures(
+                            onDragStart = { returning?.cancel() },
                             onVerticalDrag = { change, dragAmount ->
-                                val next = (dragOffsetY.value + dragAmount).coerceAtLeast(0f)
-                                if (next > 0f || dragAmount > 0f) {
-                                    change.consume()
-                                    scope.launch { dragOffsetY.snapTo(next) }
-                                }
+                                change.consume()
+                                dragOffsetY = (dragOffsetY + dragAmount).coerceAtLeast(0f)
                             },
                             onDragEnd = {
                                 val closeAction = currentOnClose
-                                if (dragOffsetY.value >= dismissThresholdPx && closeAction != null) {
-                                    scope.launch { dragOffsetY.snapTo(0f) }
+                                if (dragOffsetY >= dismissThresholdPx && closeAction != null) {
+                                    dragOffsetY = 0f
                                     closeAction()
-                                } else {
-                                    scope.launch { dragOffsetY.animateTo(0f, tween(160)) }
-                                }
+                                } else returnToTop()
                             },
-                            onDragCancel = {
-                                scope.launch { dragOffsetY.animateTo(0f, tween(160)) }
-                            },
+                            onDragCancel = ::returnToTop,
                         )
                     }
                 } else {

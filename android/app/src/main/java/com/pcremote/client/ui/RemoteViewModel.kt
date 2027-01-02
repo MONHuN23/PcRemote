@@ -463,7 +463,7 @@ class RemoteViewModel(
     private var tabsAskedAtMs: Long? = null
 
     /** The players the last list of tabs was asked for: another set means other tabs. */
-    private var tabsAskedFor: Set<Pair<String, String>>? = null
+    private var tabsAskedFor: Pair<Set<Pair<String, String>>, Boolean>? = null
     private var jumpNotice: Job? = null
     private var volumeCheck: Job? = null
 
@@ -1416,6 +1416,32 @@ class RemoteViewModel(
         appsLink.open(app, _uiState.value.displays.displays.find { it.id == display }, start)
     }
 
+    /** Check current windows even if Apps last saw it closed. Never restart a green-dot favorite. */
+    fun openFavorite(app: AppInfo) {
+        val state = _uiState.value
+        if (!state.isControlsSheetOpen || state.controlsPage != ControlsPage.HOME ||
+            state.power.stage != null || !state.apps.canOpen || app !in state.apps.favorites || turns.busy) return
+        if (!app.canSwitch || state.onRemote || state.windows.allowed != true || state.windows.canAct != true) {
+            openApp(app, start = app.running != true)
+            return
+        }
+        val lost = turns.lost
+        windowListLink.choose(app.id) {
+            val now = _uiState.value
+            val current = now.apps.favorites.find { it.id == app.id && it.canSwitch }
+            if (now.isControlsSheetOpen && now.controlsPage == ControlsPage.APP_WINDOWS &&
+                now.windows.app == app.id && now.power.stage == null && !turns.busy && turns.lost == lost &&
+                current != null) {
+                controlsBack()
+                if (app.running == true || current.running == true) {
+                    appsLink.refresh()
+                    _videoFeedback.tryEmit("Window gone. Tap again to launch.")
+                } else openApp(current)
+            }
+        }
+        openFromHere(ControlsPage.APP_WINDOWS)
+    }
+
     fun refreshApps() {
         appsLink.shown()
         windowListLink.changed()
@@ -1795,8 +1821,10 @@ class RemoteViewModel(
         )
     }
 
-    /** The players, by what they play: the browser's title follows the tab that started last. */
-    private fun tabsKey() = _uiState.value.media.jumpSources.map { it.id to it.title }.toSet()
+    /** A fullscreen transition can hide or restore a tab strip without changing the player. */
+    private fun tabsKey() = _uiState.value.media.run {
+        jumpSources.map { it.id to it.title }.toSet() to (videoFullscreen == true)
+    }
 
     /**
      * The quick row shows how many places there are, so the tabs are also listed when the set of
@@ -1806,6 +1834,7 @@ class RemoteViewModel(
         if (!_uiState.value.media.canListTabs) {
             tabsAskedFor = null
             tabsRefresh?.cancel()
+            tabsTimeout?.cancel()
             return
         }
         if (tabsKey() == tabsAskedFor || tabsRefresh?.isActive == true) return
@@ -1814,14 +1843,14 @@ class RemoteViewModel(
         if (wait <= 0) requestMediaTabs(session)
         else tabsRefresh = viewModelScope.launch {
             delay(wait)
-            requestMediaTabs(session)
+            if (tabsKey() != tabsAskedFor) requestMediaTabs(session)
         }
     }
 
     /** Ask for the browser tabs with sound; the last answer stays until the new one arrives. */
     fun requestMediaTabs(expectedSession: String?) {
         val media = _uiState.value.media
-        if (!media.canListTabs || media.tabsLoading) return
+        if (!foreground.value || !media.canListTabs || media.tabsLoading) return
         val sent = expectedSession != null &&
             sendTransportMessage(MediaSessionMessage(MediaSessionAction.LIST_TABS), expectedSession)
         tabsAskedFor = tabsKey()
@@ -1835,6 +1864,7 @@ class RemoteViewModel(
     }
 
     private fun onMediaTabs(msg: MediaTabsMessage) {
+        if (!_uiState.value.media.canListTabs) return
         tabsTimeout?.cancel()
         _uiState.update {
             it.copy(media = it.media.copy(tabs = msg.tabs, tabsLoading = false,
@@ -1909,6 +1939,7 @@ class RemoteViewModel(
                 receivedAtMs = now,
                 canListTabs = msg.canListTabs,
                 tabs = if (msg.canListTabs) state.media.tabs else emptyList(),
+                tabsLoading = msg.canListTabs && state.media.tabsLoading,
                 tabsComplete = !msg.canListTabs || state.media.tabsComplete,
                 systemMuted = msg.systemMuted,
             )

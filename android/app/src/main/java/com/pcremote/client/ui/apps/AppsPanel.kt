@@ -19,7 +19,7 @@ import com.pcremote.client.ui.theme.*
 import com.pcremote.client.ui.windows.WindowListUiState
 import com.pcremote.client.ui.windows.numbered
 
-/** On the first page of Controls: one tap opens the app or brings it forward. */
+/** On the first page of Controls: open the app or inspect its windows. */
 @Composable
 internal fun FavoriteTiles(state: AppsUiState, onOpen: (AppInfo) -> Unit) = Grid(MAX_FAVORITES, state.favorites.map { app ->
     { place ->

@@ -1,5 +1,7 @@
 package com.pcremote.client
 
+import androidx.compose.ui.test.assertIsEnabled
+
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.geometry.Offset
@@ -72,6 +74,11 @@ class TouchpadLockTest {
             msg.action
         })
         rule.runOnIdle { state = state.copy(browser = state.browser.copy(placement = com.pcremote.client.data.BrowserPlacement.PANEL)) }
+        rule.onNodeWithTag("browser_more").performClick()
+        assertEquals(2, more)
+        rule.onNodeWithTag("btn_back").assertIsEnabled()
+        rule.onNodeWithTag("browser_close_tab").assertDoesNotExist()
+        rule.runOnIdle { state = state.copy(browserRef = "") }
         rule.onNodeWithTag("browser_more").assertDoesNotExist()
     }
 

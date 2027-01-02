@@ -129,6 +129,96 @@ class WindowActionScreenTest {
         }
     }
 
+    @Test
+    fun favoriteChecksCurrentWindowsBeforeTakingAnyAction() {
+        press("btn_controls")
+        tap("favorite_spotify")
+        shoot("favorite-tap")
+        rule.onNodeWithText("Choose a window").assertDoesNotExist()
+        assertTrue(sent<AppLaunchMessage>().isEmpty())
+        assertEquals("spotify", sent<WindowListGetMessage>().single().appId)
+        list(listOf(w4))
+        assertEquals("w4", sent<WindowListGetMessage>().last().ref)
+        list(listOf(w4))
+        rule.onNodeWithText("Window details").assertExists()
+        shoot("favorite-single")
+        press("controls_back")
+        tap("favorite_brave")
+        val tvWindow = w2.copy(displayId = "tv")
+        list(listOf(w1, tvWindow))
+        shoot("favorite-two")
+        details(tvWindow)
+        assertEquals("w2", sent<WindowListGetMessage>().last().ref)
+        rule.onNodeWithText("Window details").assertExists()
+        press("controls_back")
+        list(listOf(w1, tvWindow))
+        rule.onNodeWithTag("window_w1").assertExists()
+        press("controls_back")
+        assertTrue(sent<WindowActionMessage>().isEmpty())
+        assertTrue(sent<AppLaunchMessage>().isEmpty())
+        tap("favorite_vlc")
+        list(emptyList())
+        assertEquals("vlc", sent<AppLaunchMessage>().single().id)
+        rule.onNodeWithTag("controls_apps").assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun favoriteRespectsRunningBadgeAndIgnoresUnmanageableSiblings() {
+        press("btn_controls")
+        tap("favorite_spotify")
+        list(emptyList())
+        assertTrue(sent<AppLaunchMessage>().isEmpty())
+        rule.onNodeWithTag("controls_apps").assertExists()
+        tap("favorite_brave")
+        list(listOf(w1.copy(actions = emptyList()), w2))
+        assertEquals("w2", sent<WindowListGetMessage>().last().ref)
+        list(listOf(w2))
+        rule.onNodeWithText("Window details").assertExists()
+        shoot("favorite-tiny")
+        press("controls_back")
+        rule.onNodeWithTag("favorite_brave").assertExists()
+    }
+
+    @Test
+    fun deniedLookupReturnsToControlsWithoutAnInvisibleBackStep() {
+        press("btn_controls")
+        tap("favorite_vlc")
+        receive(WindowListMessage(false, requestId = sent<WindowListGetMessage>().last().requestId))
+        tap("favorite_vlc")
+        assertEquals("vlc", sent<AppLaunchMessage>().single().id)
+    }
+
+    @Test
+    fun canceledOrIncompleteFavoriteLookupNeverLaunches() {
+        press("btn_controls")
+        tap("favorite_vlc")
+        val request = sent<WindowListGetMessage>().single()
+        press("controls_back")
+        receive(WindowListMessage(true, emptyList(), request.requestId, "ok", canAct = true))
+        tap("favorite_vlc")
+        list(emptyList(), partial = true)
+        rule.onNodeWithTag("windows_partial").assertExists()
+        press("windows_refresh")
+        list(emptyList())
+        assertTrue(sent<AppLaunchMessage>().isEmpty())
+    }
+
+    @Test
+    fun browserMoreOwnsTheFullMenuAndReturnsToThePad() {
+        receive(MediaStateMessage(true, browserRef = "0123456789abcdef"))
+        press("btn_controls")
+        shoot("browser-home")
+        rule.onNodeWithTag("controls_browser").assertDoesNotExist()
+        press("controls_close")
+        press("browser_more")
+        for (action in com.pcremote.client.data.BrowserAction.entries) {
+            rule.onNodeWithTag("panel_" + action.wire).performScrollTo().assertIsEnabled()
+        }
+        press("controls_back")
+        rule.onNodeWithTag("controls_sheet").assertDoesNotExist()
+    }
+
     private fun byDisplay() {
         press("btn_controls")
         tap("controls_windows")
