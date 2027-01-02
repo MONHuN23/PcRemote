@@ -25,6 +25,7 @@ from .app_profile import (
     default_instance_port,
     ico_filename,
     is_preview,
+    profile_name,
 )
 from .autostart import Autostart
 from .autostart import is_supported as autostart_supported
@@ -230,7 +231,11 @@ def _run_window(cfg: ServerConfig, backend: InputBackend, config_path: Path, run
     window = PcRemoteWindow(root, cfg, actions, on_hide=hide, on_quit=request_quit,
                             icon_image=_set_window_icon(root))
     root.protocol("WM_DELETE_WINDOW", hide)
-    log.info("desktop window ready (config: %s)", config_path)
+    log.info(
+        "desktop window ready (app: %s, profile: %s, config: %s, ws_port: %d, discovery_port: %d, autostart: %s)",
+        app_name(), profile_name(), config_path, cfg.ws_port, cfg.discovery_port,
+        "available" if autostart is not None else "unavailable",
+    )
     server.start()
     tray = start_tray(
         socket.gethostname(), lambda: cfg.pin if cfg.auth_enabled else None,

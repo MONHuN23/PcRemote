@@ -957,6 +957,8 @@ PcRemote/
 
 ## 10. Current Project Status
 
+**[PcRemote v1.5.3 release notes](docs/releases/v1.5.3.md) (2 January 2027 — urgent production fix).** Audited published `v1.5.2` assets against `v1.5.1`. Verified `v1.5.2` `PcRemote.apk` was a clean production release (`com.pcremote.client`, `105029`, `IS_PREVIEW=false`, persistent RSA-4096 cert `a9bbbc84...`) and `v1.5.2` `PcRemote.exe` packaged `pcremote_exe.py` with production PE metadata, but `app_profile.is_preview()` dynamically trusted `os.environ["PCREMOTE_PREVIEW"]` even inside frozen `PcRemote.exe` while `win32_launcher.clean_environment()` failed to strip `PCREMOTE_PREVIEW` from child apps launched by `PcRemote-Preview.exe`. Locked production mode in frozen binaries and `pcremote_exe.py`, stripped `PCREMOTE_PREVIEW` in `clean_environment()`, preserved explicit `pcremote_preview_exe.py` isolation, and added backend/Windows/Android CI release guards. Tag `v1.5.3` supplies `1.5.3` and Android version code `105039`.
+
 **[PcRemote v1.5.2 release notes](docs/releases/v1.5.2.md).** The production release combines the Antigravity UX baseline and Astra validation changes, including the experimental split browser dock. The tag supplies `1.5.2` to both production builds and Android version code `105029`.
 
 **2 January 2027 — [Post-UX validation](docs/post-ux-validation.md).** Preserved Antigravity's preview in `4ef01f0`. Changes on `codex/post-ux-validation` at `1e876dc` reuse v1 for contextual Favorites, the single-screen map, WMI fallback, browser access through More, Jump refresh on fullscreen transitions and reversible header swipes. The [checkpoint](docs/post-ux-progress.md) covers the preview upgrade and hardware limits.

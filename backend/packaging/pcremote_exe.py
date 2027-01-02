@@ -15,6 +15,7 @@ import traceback
 
 from pcremote import __version__
 from pcremote.__main__ import main
+from pcremote.app_profile import PREVIEW_ENV, app_name, lock_profile
 
 
 def _ensure_console() -> bool:
@@ -44,12 +45,19 @@ def _pause() -> None:
             pass
 
 
-def launch() -> int:
+def launch(*, preview: bool = False) -> int:
+    if preview:
+        os.environ[PREVIEW_ENV] = "1"
+    else:
+        os.environ.pop(PREVIEW_ENV, None)
+    lock_profile(preview=preview)
+
     argv = sys.argv[1:]
     console = "--no-gui" in argv or "-h" in argv or "--help" in argv
     own_console = _ensure_console() if console else False
+    label = app_name()
     if console:
-        print(f"PcRemote {__version__} (console mode) - stop it with Ctrl+C.", flush=True)
+        print(f"{label} {__version__} (console mode) - stop it with Ctrl+C.", flush=True)
     try:
         code = main(argv, default_gui=True)
     except SystemExit as exc:  # argparse --help / bad flags
@@ -60,7 +68,7 @@ def launch() -> int:
         if not console:
             from pcremote.gui import show_error_box
 
-            show_error_box("PcRemote could not start:\n\n" + traceback.format_exc(limit=3))
+            show_error_box(f"{label} could not start:\n\n" + traceback.format_exc(limit=3))
         code = 1
     if code and own_console:
         _pause()
@@ -68,7 +76,9 @@ def launch() -> int:
 
 
 if __name__ == "__main__":
-    exit_code = launch()
+    os.environ.pop(PREVIEW_ENV, None)
+    lock_profile(preview=False)
+    exit_code = launch(preview=False)
     # The server is closed and input released by now. Don't let Python wait for a
     # worker thread stuck in a Windows call: the process would never end.
     logging.shutdown()
